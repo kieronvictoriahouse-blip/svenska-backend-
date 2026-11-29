@@ -885,12 +885,21 @@ export default function CommandesPage() {
     if (!selected) return;
     setLsRetrying(true);
     try {
-      const res = await adminFetch(`/api/orders/${selected.id}/logspher-label`, {
+      const envoyer = (remplacer: boolean) => adminFetch(`/api/orders/${selected.id}/logspher-label`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ weight_grams: parseInt(lsWeight) || undefined }),
+        body: JSON.stringify({ weight_grams: parseInt(lsWeight) || undefined, ...(remplacer ? { remplacer: true } : {}) }),
       });
-      const data = await res.json();
+      let res = await envoyer(false);
+      let data = await res.json();
+      /* Envoi déjà réservé chez Upela (au paiement, poids estimé) et pas
+         payé : on propose de l'annuler et de le recréer avec le poids saisi. */
+      if (res.status === 409 && data.reserve) {
+        const ok = window.confirm(`Un envoi ${data.reference} est déjà réservé chez Upela (non payé, poids estimé).\n\nL’annuler et en créer un nouveau avec ${parseInt(lsWeight) || 'le poids estimé'} g ?`);
+        if (!ok) { showToast('Rien n’a été modifié'); return; }
+        res = await envoyer(true);
+        data = await res.json();
+      }
       if (!res.ok) {
         if (data.logspher_error) setSelected(s => s ? { ...s, logspher_error: data.logspher_error } : s);
         showToast('❌ ' + (data.error || 'Erreur LogSpher'));

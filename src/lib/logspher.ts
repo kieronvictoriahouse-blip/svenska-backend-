@@ -221,6 +221,17 @@ export async function referenceUgo(orderNumber: string): Promise<{ active: strin
   throw new Error(`Déjà 9 étiquettes UGO annulées pour ${orderNumber} : crée la suivante sur upelgo.com.`);
 }
 
+/** Première référence jamais utilisée chez UGO (SD-0326, SD-0326-2…),
+    en sautant les actives comme les annulées : pour recréer un envoi
+    quand l'actif est une réservation non payée qu'on remplace. */
+export async function referenceLibreUgo(orderNumber: string): Promise<string> {
+  for (let i = 1; i <= 9; i++) {
+    const ref = i === 1 ? orderNumber : `${orderNumber}-${i}`;
+    if ((await etatReferenceUgo(ref)) === 'inconnue') return ref;
+  }
+  throw new Error(`Déjà 9 envois UGO pour ${orderNumber} : crée le suivant sur upelgo.com.`);
+}
+
 /** Annule l'étiquette UGO d'une commande (passage en Click & Collect,
     commande annulée). UGO l'identifie par l'order_id envoyé à /ship :
     notre numéro de commande, ou SD-0238-2… (voir referenceUgo). */

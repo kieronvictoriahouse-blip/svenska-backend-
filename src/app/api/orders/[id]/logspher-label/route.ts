@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { getWlConfig } from '@/lib/mailer';
-import { createLogspherRelayLabel, createLogspherChronoFraisLabel, cancelLogspherLabel, referenceUgo, estimerPoidsColis } from '@/lib/logspher';
+import { createLogspherRelayLabel, createLogspherChronoFraisLabel, cancelLogspherLabel, referenceUgo, referenceLibreUgo, estimerPoidsColis } from '@/lib/logspher';
 import { attachExistingLogspherLabel } from '@/lib/logspher-sync';
 
 /* Relance l'étiquette point relais UGO d'une commande.
@@ -46,6 +46,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
      consommé le numéro (UGO refuse alors de le réutiliser : 412).
      Un envoi encore actif sous l'une de ces références (402 réglé via le
      lien, cas SD-0146) est relu et rattaché, sans rien refacturer. */
+  // Poids réel pesé, facultatif (sinon estimation catalogue + tare).
+  const body = await req.json().catch(() => ({}));
+  const weightGrams = Number(body?.weight_grams) > 0 ? Number(body.weight_grams) : undefined;
+
   let ref: { active: string | null; libre: string | null };
   try {
     ref = await referenceUgo(order.order_number);
@@ -64,7 +68,22 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     } catch (e: any) {
       console.error('[logspher-label] relecture UGO :', e?.message || e);
     }
-    return NextResponse.json({ error: `Un envoi UGO ${ref.active} existe déjà pour cette commande, sans étiquette prête (paiement en attente ?) : vois upelgo.com, section Envois.` }, { status: 409 });
+    /* Réservation non payée (402) faite au paiement avec un poids estimé
+       faux : sur demande explicite (« remplacer »), on l'annule chez UGO
+       et on recrée l'envoi, sous la référence libre suivante, avec le
+       poids pesé. Rien n'est facturé tant que la réservation n'est pas
+       payée ; si l'annulation est refusée, la réservation reste impayée. */
+    if (body?.remplacer === true) {
+      try { await cancelLogspherLabel(ref.active); }
+      catch (e: any) { console.error('[logspher-label] annulation réservation UGO :', e?.message || e); }
+      try { ref = { active: null, libre: await referenceLibreUgo(order.order_number) }; }
+      catch (e: any) { return NextResponse.json({ error: String(e?.message || e).slice(0, 300) }, { status: 409 }); }
+    } else {
+      return NextResponse.json({
+        error: `Un envoi UGO ${ref.active} est déjà réservé pour cette commande, sans étiquette payée.`,
+        reserve: true, reference: ref.active,
+      }, { status: 409 });
+    }
   }
   const ugoReference = ref.libre || order.order_number;
 
@@ -72,10 +91,6 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const lines = order.lines
     ? (typeof order.lines === 'string' ? JSON.parse(order.lines) : order.lines)
     : [];
-
-  // Poids réel pesé, facultatif (sinon estimation catalogue + tare).
-  const body = await req.json().catch(() => ({}));
-  const weightGrams = Number(body?.weight_grams) > 0 ? Number(body.weight_grams) : undefined;
 
   try {
     const cfg = await getWlConfig();
