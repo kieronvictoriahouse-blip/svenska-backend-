@@ -221,6 +221,33 @@ export async function referenceUgo(orderNumber: string): Promise<{ active: strin
   throw new Error(`Déjà 9 étiquettes UGO annulées pour ${orderNumber} : crée la suivante sur upelgo.com.`);
 }
 
+/** Prix réellement payé chez Upela pour une commande, en € TTC : somme
+    des envois PAYÉS (étiquette générée, is_shipped) et non annulés sous
+    SD-0326, SD-0326-2… Une réservation 402 non réglée ou annulée ne compte
+    pas. null si aucun envoi payé (ou étiquette achetée hors API, sur
+    app.upela.com : à saisir à la main). Sert la marge de la commande. */
+export async function coutTransportUgo(orderNumber: string): Promise<number | null> {
+  if (!orderNumber) return null;
+  let total = 0;
+  let trouve = false;
+  for (let i = 1; i <= 9; i++) {
+    const ref = i === 1 ? orderNumber : `${orderNumber}-${i}`;
+    const res = await fetch(`${API_URL}/api/order/reference/${encodeURIComponent(ref)}`, {
+      headers: { Authorization: `Bearer ${getApiKey()}`, Accept: 'application/json' },
+    });
+    if (res.status === 404) break;
+    const text = await res.text();
+    if (!res.ok) throw new Error(`LogSpher /api/order/reference → ${res.status}: ${text.slice(0, 200)}`);
+    let j: any;
+    try { j = JSON.parse(text); } catch { break; }
+    if (!j || !j.order_id) break;
+    if (j.is_cancel || !j.is_shipped) continue;
+    const prix = Number(j.price_ti);
+    if (prix > 0) { total += prix; trouve = true; }
+  }
+  return trouve ? Math.round(total * 100) / 100 : null;
+}
+
 /** Première référence jamais utilisée chez UGO (SD-0326, SD-0326-2…),
     en sautant les actives comme les annulées : pour recréer un envoi
     quand l'actif est une réservation non payée qu'on remplace. */

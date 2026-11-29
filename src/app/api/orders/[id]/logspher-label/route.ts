@@ -3,7 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { getWlConfig } from '@/lib/mailer';
 import { createLogspherRelayLabel, createLogspherChronoFraisLabel, cancelLogspherLabel, referenceUgo, referenceLibreUgo, estimerPoidsColis } from '@/lib/logspher';
-import { attachExistingLogspherLabel } from '@/lib/logspher-sync';
+import { attachExistingLogspherLabel, majCoutTransportUgo } from '@/lib/logspher-sync';
 
 /* Relance l'étiquette point relais UGO d'une commande.
    Le webhook Stripe ne tente l'étiquette qu'une fois, au paiement :
@@ -119,7 +119,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         updated_at:            new Date().toISOString(),
       };
       await supabaseAdmin.from('orders').update(patchFrais).eq('id', order.id);
-      return NextResponse.json({ success: true, ...patchFrais });
+      // Prix payé chez Upela → marge (null tant que l'envoi n'est pas payé).
+      const coutFrais = await majCoutTransportUgo(order, true);
+      return NextResponse.json({ success: true, ...patchFrais, ...(coutFrais != null ? { transport_cost_real: coutFrais } : {}) });
     }
     const label = await createLogspherRelayLabel({
       order_number:        order.order_number || '',
@@ -154,7 +156,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       updated_at:            new Date().toISOString(),
     };
     await supabaseAdmin.from('orders').update(patch).eq('id', order.id);
-    return NextResponse.json({ success: true, ...patch });
+    const cout = await majCoutTransportUgo(order, true);
+    return NextResponse.json({ success: true, ...patch, ...(cout != null ? { transport_cost_real: cout } : {}) });
   } catch (e: any) {
     const msg = String(e?.message || e).slice(0, 500);
     await supabaseAdmin.from('orders').update({

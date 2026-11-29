@@ -239,6 +239,7 @@ export default function CommandesPage() {
   const [lsWeight, setLsWeight] = useState('');
   // Saisie manuelle d'une étiquette déjà payée chez UGO (récupérée sur upelgo.com).
   const [lblUrlInput, setLblUrlInput] = useState('');
+  const [lblPrixInput, setLblPrixInput] = useState('');
   const [lsSavingManual, setLsSavingManual] = useState(false);
   const [transportInput, setTransportInput] = useState('');
   const [packagingInput, setPackagingInput] = useState('');
@@ -907,6 +908,7 @@ export default function CommandesPage() {
       }
       setSelected(s => s ? { ...s, ...data, logspher_error: undefined } : s);
       if (data.tracking_number) setTrackingInput(data.tracking_number);
+      if (data.transport_cost_real) setTransportInput(String(data.transport_cost_real));
       showToast(data.recovered
         ? `✅ Étiquette récupérée chez UGO${data.emailed ? ' · suivi envoyé au client' : ''}`
         : '✅ Étiquette créée');
@@ -925,12 +927,14 @@ export default function CommandesPage() {
     const url = lblUrlInput.trim();
     const trk = trackingInput.trim();
     if (!url && !trk) { showToast('Colle au moins l’URL du PDF ou le numéro de suivi'); return; }
+    const prix = parseFloat(lblPrixInput.replace(',', '.'));
     setLsSavingManual(true);
     const token = localStorage.getItem('sd_admin_token') || '';
     const patch: any = { logspher_error: null };
     if (url) patch.logspher_label_url = url;
     if (trk) { patch.tracking_number = trk; patch.logspher_tracking = trk; }
     if (!selected.logspher_carrier_name) patch.logspher_carrier_name = 'UGO';
+    if (prix > 0) patch.transport_cost_real = Math.round(prix * 100) / 100;
     try {
       const res = await adminFetch(`/api/orders/${selected.id}`, {
         method: 'PUT',
@@ -945,8 +949,10 @@ export default function CommandesPage() {
         tracking_number: trk || s.tracking_number,
         logspher_carrier_name: s.logspher_carrier_name || 'UGO',
         logspher_error: undefined,
+        ...(patch.transport_cost_real ? { transport_cost_real: patch.transport_cost_real } : {}),
       } : s);
-      setLblUrlInput('');
+      if (patch.transport_cost_real) setTransportInput(String(patch.transport_cost_real));
+      setLblUrlInput(''); setLblPrixInput('');
       showToast('✅ Étiquette enregistrée');
       load();
     } finally {
@@ -1789,12 +1795,13 @@ export default function CommandesPage() {
                                 </div>
                               </div>
                             )}
-                            {o.delivery_mode === 'mondial_relay' && !o.logspher_label_url && (
+                            {['mondial_relay', 'domicile_frais'].includes(o.delivery_mode || '') && !o.logspher_label_url && (
                               <div style={{ background: '#F8FAFC', border: `1px solid ${TH.border}`, borderRadius: 7, padding: '10px 12px', marginBottom: 10, fontSize: 12 }}>
-                                <div style={{ fontWeight: 600, marginBottom: 2 }}>Étiquette déjà payée sur UGO ? Colle-la ici</div>
-                                <div style={{ color: TH.muted, marginBottom: 8 }}>upelgo.com → Envois → cette commande → récupère le PDF et le n° de suivi. Une fois le suivi enregistré, le client est prévenu automatiquement à l’arrivée au point relais.</div>
+                                <div style={{ fontWeight: 600, marginBottom: 2 }}>Étiquette déjà payée sur Upela ? Colle-la ici</div>
+                                <div style={{ color: TH.muted, marginBottom: 8 }}>Achetée sur app.upela.com (Colissimo…) ou réglée via le lien de paiement : récupère le PDF, le n° de suivi et le prix payé. Le prix va dans « Transport réel » pour la marge ; avec le suivi, le client est prévenu automatiquement.</div>
                                 <input className="sc-input" value={lblUrlInput} onChange={e => setLblUrlInput(e.target.value)} placeholder="URL du PDF de l’étiquette (https://…)" style={{ marginBottom: 6 }} />
-                                <input className="sc-input" value={trackingInput} onChange={e => setTrackingInput(e.target.value)} placeholder="Numéro de suivi" style={{ marginBottom: 8 }} />
+                                <input className="sc-input" value={trackingInput} onChange={e => setTrackingInput(e.target.value)} placeholder="Numéro de suivi" style={{ marginBottom: 6 }} />
+                                <input className="sc-input sc-num" type="number" inputMode="decimal" min="0" step="0.01" value={lblPrixInput} onChange={e => setLblPrixInput(e.target.value)} placeholder="Prix payé (€ TTC)" style={{ marginBottom: 8 }} />
                                 <button className="sc-btn sc-btn-secondary" onClick={saveLogspherManual} disabled={lsSavingManual}>
                                   <span className="ms">save</span>{lsSavingManual ? 'Enregistrement…' : 'Enregistrer l’étiquette payée'}
                                 </button>

@@ -119,6 +119,25 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  /* ── 0 bis. Prix réel du transport ────────────────────────────────
+     Étiquettes UGO dont le prix n'est pas encore dans la commande (payée
+     après coup, créée avant cette fonction) : on relit le prix payé chez
+     Upela pour que la marge soit juste. Ne remplit que les cases vides. */
+  const prixTransport = { remplis: 0 };
+  const { data: sansPrix } = await supabaseAdmin
+    .from('orders')
+    .select('id, order_number, transport_cost_real, is_test')
+    .in('delivery_mode', ['mondial_relay', 'domicile_frais'])
+    .not('logspher_label_url', 'is', null)
+    .or('transport_cost_real.is.null,transport_cost_real.eq.0')
+    .gte('created_at', limite)
+    .limit(80);
+  const { majCoutTransportUgo } = await import('@/lib/logspher-sync');
+  for (const o of ((sansPrix || []) as any[])) {
+    if (o.is_test) continue;
+    if ((await majCoutTransportUgo(o)) != null) prixTransport.remplis++;
+  }
+
   const { data: enTransit, error } = await supabaseAdmin
     .from('orders')
     /* `*` plutot qu'une liste : `relay_carrier_uuid` n'existe qu'apres
@@ -172,5 +191,5 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ ok: true, rattrapage_ugo: rattrapage, ...rapport });
+  return NextResponse.json({ ok: true, rattrapage_ugo: rattrapage, prix_transport: prixTransport, ...rapport });
 }

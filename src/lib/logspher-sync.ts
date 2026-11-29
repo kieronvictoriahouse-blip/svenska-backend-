@@ -1,5 +1,28 @@
 import { supabaseAdmin } from '@/lib/supabase';
-import { fetchLogspherOrder } from '@/lib/logspher';
+import { fetchLogspherOrder, coutTransportUgo } from '@/lib/logspher';
+
+/** Reporte le prix payé chez Upela dans « Transport réel » (marge de la
+ *  commande). `ecraser` : à la création / au rattachement d'une étiquette,
+ *  le prix Upela fait foi ; le cron, lui, ne remplit que les cases vides
+ *  pour ne pas écraser une saisie à la main. Ne lève jamais d'erreur. */
+export async function majCoutTransportUgo(
+  order: { id: string; order_number?: string | null; transport_cost_real?: number | null },
+  ecraser = false,
+): Promise<number | null> {
+  try {
+    if (!order?.order_number) return null;
+    if (!ecraser && Number(order.transport_cost_real) > 0) return null;
+    const cout = await coutTransportUgo(order.order_number);
+    if (cout == null) return null;
+    if (Number(order.transport_cost_real) === cout) return cout;
+    const { error } = await supabaseAdmin.from('orders').update({ transport_cost_real: cout }).eq('id', order.id);
+    if (error) throw new Error(error.message);
+    return cout;
+  } catch (e: any) {
+    console.error(`[logspher-sync] coût transport ${order?.order_number} :`, e?.message || e);
+    return null;
+  }
+}
 
 /* ═══════════════════════════════════════════════════════════════
    RATTRAPAGE D'UNE ÉTIQUETTE UGO DÉJÀ GÉNÉRÉE
@@ -48,6 +71,8 @@ export async function attachExistingLogspherLabel(order: any, opts: { sendEmail?
 
   const { error } = await supabaseAdmin.from('orders').update(patch).eq('id', order.id);
   if (error) throw new Error(`Mise à jour commande ${order.order_number} : ${error.message}`);
+  const cout = await majCoutTransportUgo(order, true);
+  if (cout != null) patch.transport_cost_real = cout;
 
   /* Email de suivi : seulement si la commande est déjà partie (le client a
      reçu un « expédié » sans numéro) et qu'on a un vrai suivi. Pour une
