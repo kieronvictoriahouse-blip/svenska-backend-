@@ -485,6 +485,13 @@ export async function createLogspherRelayLabel(
 /** Poche isotherme + pain de glace, en plus de la tare habituelle. */
 const TARE_FRAIS_G = Number(process.env.LOGSPHER_TARE_FRAIS_G) || 300;
 
+/** Poids estimé du colis (catalogue + tare, + poche froide pour le frais) :
+ *  pré-remplit la case « poids » de la fiche commande, que l'on corrige
+ *  après pesée. Même calcul que celui utilisé sans poids saisi. */
+export async function estimerPoidsColis(lines: Array<{ qty?: number; [k: string]: any }>, frais = false): Promise<number> {
+  return (await poidsDuColis(lines || [])) + (frais ? TARE_FRAIS_G : 0);
+}
+
 export interface LogspherChronoLabelResult extends LogspherLabelResult {
   /** carrier_id UGO de Chronopost : sert au suivi (is-delivered). */
   carrier_uuid: string;

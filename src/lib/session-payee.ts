@@ -467,7 +467,12 @@ export async function traiterSessionPayee(
          multi-rate et retient la meilleure offre pour la destination,
          ce qui redonne le bon réseau au lieu d'imposer le mauvais. */
       const relayCarrierUuid = existing?.relay_carrier_uuid || undefined;
-      if (!isTestEvent && !existing?.is_test && existing?.delivery_mode === 'mondial_relay') {
+      /* 29/11/2026 (Kieron) : l'étiquette ne se crée plus au paiement avec
+         un poids estimé. On pèse le colis, on saisit le poids sur la fiche
+         commande, puis on crée l'étiquette (bouton « Créer l'étiquette UGO »).
+         LOGSPHER_AUTO_LABEL=1 rétablit l'ancien fonctionnement. */
+      const etiquetteAuto = process.env.LOGSPHER_AUTO_LABEL === '1';
+      if (etiquetteAuto && !isTestEvent && !existing?.is_test && existing?.delivery_mode === 'mondial_relay') {
         try {
           const { createLogspherRelayLabel } = await import('@/lib/logspher');
           const label = await createLogspherRelayLabel({

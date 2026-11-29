@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { getWlConfig } from '@/lib/mailer';
-import { createLogspherRelayLabel, createLogspherChronoFraisLabel, cancelLogspherLabel, referenceUgo } from '@/lib/logspher';
+import { createLogspherRelayLabel, createLogspherChronoFraisLabel, cancelLogspherLabel, referenceUgo, estimerPoidsColis } from '@/lib/logspher';
 import { attachExistingLogspherLabel } from '@/lib/logspher-sync';
 
 /* Relance l'étiquette point relais UGO d'une commande.
@@ -10,6 +10,16 @@ import { attachExistingLogspherLabel } from '@/lib/logspher-sync';
    s'il échoue (ex. SD-0150, téléphone expéditeur vide), la commande
    garde `logspher_error` et rien ne la retente. Même charge que le
    webhook, déclenchée à la main depuis l'admin. */
+/* Poids estimé du colis, pour pré-remplir la saisie sur la fiche commande. */
+export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
+  if (!await requireAuth(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
+  const { data: order } = await supabaseAdmin.from('orders').select('lines, delivery_mode').eq('id', params.id).single();
+  if (!order) return NextResponse.json({ error: 'Commande introuvable' }, { status: 404 });
+  const lines = order.lines ? (typeof order.lines === 'string' ? JSON.parse(order.lines) : order.lines) : [];
+  const estimate = await estimerPoidsColis(lines, order.delivery_mode === 'domicile_frais');
+  return NextResponse.json({ estimate });
+}
+
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   if (!await requireAuth(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
 

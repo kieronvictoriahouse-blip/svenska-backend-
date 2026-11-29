@@ -302,6 +302,20 @@ export default function CommandesPage() {
     setArmed('');
   }, [mobDetail, mobile]);
   useEffect(() => { setArmed(''); setSheetOpen(false); }, [selected?.id]);
+  /* Poids du colis : pré-rempli avec l'estimation (catalogue + emballage),
+     à corriger après pesée. Remis à zéro à chaque commande : la valeur
+     d'une commande ne doit jamais partir sur l'étiquette d'une autre. */
+  const [lsEstimate, setLsEstimate] = useState<number | null>(null);
+  useEffect(() => {
+    setLsWeight(''); setLsEstimate(null);
+    const o = selected;
+    if (!o || o.logspher_label_url || !['mondial_relay', 'domicile_frais'].includes(o.delivery_mode || '')) return;
+    let vivant = true;
+    adminFetch(`/api/orders/${o.id}/logspher-label`).then(r => r.ok ? r.json() : null).then(d => {
+      if (vivant && d?.estimate) { setLsEstimate(d.estimate); setLsWeight(String(d.estimate)); }
+    }).catch(() => {});
+    return () => { vivant = false; };
+  }, [selected?.id]);
   useEffect(() => {
     if (!armed) return;
     const tm = setTimeout(() => setArmed(''), 4000);
@@ -1736,7 +1750,7 @@ export default function CommandesPage() {
                                           : part)}</>
                                     : o.delivery_mode === 'domicile_frais'
                                       ? <><b>Produits frais · Chronopost Chrono 18 à domicile.</b> Crée l’étiquette le jour du dépôt (du lundi au jeudi, pour qu’il ne passe pas le week-end en transit). Le poids estimé compte 300 g de poche isotherme et pain de glace : pèse le colis pour être exact.</>
-                                      : <>Pas d’étiquette UGO pour ce point relais.</>}
+                                      : <><b>Étiquette à créer.</b> Pèse le colis fermé, corrige le poids si besoin, puis crée l’étiquette.</>}
                                 <div style={{ marginTop: 8 }}>
                                   {o.logspher_label_url ? (
                                     <button className="sc-btn sc-btn-danger" onClick={cancelLogspherLabel} disabled={lsRetrying}>
@@ -1744,8 +1758,17 @@ export default function CommandesPage() {
                                     </button>
                                   ) : (
                                     <span style={{ display: mobile ? 'flex' : 'inline-flex', flexDirection: mobile ? 'column' : undefined, alignItems: mobile ? 'stretch' : 'center', gap: 8, flexWrap: 'wrap' }}>
-                                    <input className={mobile ? 'sc-input' : 'form-control'} type="number" inputMode="numeric" min={1} placeholder="Poids pesé (g), facultatif"
-                                      value={lsWeight} onChange={e => setLsWeight(e.target.value)} style={{ width: mobile ? '100%' : 200 }} />
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                                      Poids du colis
+                                      <input className={mobile ? 'sc-input' : 'form-control'} type="number" inputMode="numeric" min={1} placeholder="en grammes"
+                                        value={lsWeight} onChange={e => setLsWeight(e.target.value)} style={{ width: mobile ? '100%' : 120 }} />
+                                      g
+                                    </label>
+                                    {lsEstimate != null && (
+                                      <span style={{ fontSize: 11.5, color: TH.muted }}>
+                                        {Number(lsWeight) === lsEstimate ? `estimé (produits + emballage) — pèse pour être exact` : `estimation : ${lsEstimate} g`}
+                                      </span>
+                                    )}
                                     <button className="sc-btn sc-btn-secondary" onClick={retryLogspherLabel} disabled={lsRetrying}>
                                       {lsRetrying ? 'Création…'
                                         : o.delivery_mode === 'domicile_frais'
