@@ -92,6 +92,9 @@ function imageAbsolue(brut: unknown, vitrine: string): string | null {
 const uneLigne = (s: unknown, max = 300) =>
   String(s || '').replace(/\s*[\r\n]+\s*/g, ', ').replace(/\s{2,}/g, ' ').trim().slice(0, max);
 
+/* Nom affiché pour un article du panier qui n'existe plus du tout en base. */
+const ARTICLE_INCONNU = { fr: 'Un article de votre panier', en: 'An item in your basket', sv: 'En vara i din varukorg' };
+
 /* Messages renvoyés au panier, qui affiche `error` tel quel quand il ne
    connaît pas le `code`. Le détail technique reste dans les logs : un
    acheteur n'a rien à faire d'un message d'API. */
@@ -277,7 +280,22 @@ export async function POST(req: NextRequest) {
       let q = supabaseAdmin.from('products').select('*, product_variants(*), categories(discount_type, discount_value, discount_start, discount_end)').eq('is_active', true).eq('boutique_id', b);
       q = isUUID ? q.eq('id', item.id) : q.eq('sort_order', sortOrder);
       const { data: product } = await q.maybeSingle();
-      if (!product) continue;
+      if (!product) {
+        /* Article qui n'est plus en ligne (masqué à la rupture, désactivé) :
+           le panier du client en garde une copie et l'affiche toujours. Le
+           sauter faisait payer le reste sans prévenir, ou — seul au panier —
+           échouer le paiement sur un message générique (« réessayez »), sans
+           fin. On le signale comme épuisé : le panier sait l'afficher. */
+        let hl = supabaseAdmin.from('products').select('name_fr').eq('boutique_id', b);
+        hl = isUUID ? hl.eq('id', item.id) : hl.eq('sort_order', sortOrder);
+        const { data: horsLigne } = await hl.maybeSingle();
+        stockErrors.push({
+          name: horsLigne?.name_fr || ARTICLE_INCONNU[langue],
+          available: 0,
+          requested: item.quantity,
+        });
+        continue;
+      }
       if (product.pickup_only) hasPickupOnly = true;
       if (product.frais === true) hasFrais = true;
 
@@ -356,7 +374,8 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    if (lineItems.length === 0) {
+    // Panier fait seulement d'articles hors ligne : leur liste part plus bas (OUT_OF_STOCK).
+    if (lineItems.length === 0 && stockErrors.length === 0) {
       return NextResponse.json({ error: 'Produits introuvables' }, { status: 400, headers: CORS });
     }
 
