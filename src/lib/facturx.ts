@@ -65,6 +65,28 @@ export function paysAcheteur(inv: any): string {
   return /^[A-Z]{2}$/.test(fin) ? fin : 'FR';
 }
 
+/* Adresse de l'acheteur découpée (BT-50 à BT-55). Elle est stockée en
+   une chaîne « rue, [complément,] CP ville, PAYS » : envoyée d'un bloc,
+   la comptabilité en faisait une seule ligne de rue, sans code postal
+   ni ville. Le contact (e-mail) permet aussi à Odoo de retrouver un
+   client déjà connu au lieu d'en créer un second. */
+function adresseXml(texte: any, pays: string): string {
+  const morceaux = String(texte || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (morceaux.length && /^[A-Z]{2}$/.test(morceaux[morceaux.length - 1])) morceaux.pop();
+  let cp = '', ville = '';
+  const iCp = morceaux.findIndex(m => /^(\d{3}\s?\d{2}|\d{4,5})\s+\S/.test(m));
+  if (iCp >= 0) {
+    const m = morceaux[iCp].match(/^(\d{3}\s?\d{2}|\d{4,5})\s+(.+)$/)!;
+    cp = m[1]; ville = m[2];
+    morceaux.splice(iCp, 1);
+  }
+  const lignes = morceaux.length > 3 ? [...morceaux.slice(0, 2), morceaux.slice(2).join(', ')] : morceaux;
+  const balise = (nom: string, v: string) => v ? `\n          <ram:${nom}>${esc(v)}</ram:${nom}>` : '';
+  return `<ram:PostalTradeAddress>${balise('PostcodeCode', cp)}${balise('LineOne', lignes[0] || '')}${balise('LineTwo', lignes[1] || '')}${balise('LineThree', lignes[2] || '')}${balise('CityName', ville)}
+          <ram:CountryID>${esc(pays)}</ram:CountryID>
+        </ram:PostalTradeAddress>`;
+}
+
 /** Facture d'origine d'un avoir (BT-25 / BT-26), obligatoire sur un avoir. */
 export type FactureOrigine = { number: string; date?: string | null };
 
@@ -237,11 +259,11 @@ export function construireFacturX(inv0: any, repli: VendeurRepli = {}, origine: 
         ${inv.seller_email ? `<ram:URIUniversalCommunication><ram:URIID schemeID="EM">${esc(inv.seller_email)}</ram:URIID></ram:URIUniversalCommunication>` : ''}
       </ram:SellerTradeParty>
       <ram:BuyerTradeParty>
-        <ram:Name>${esc(inv.client_name || 'Client')}</ram:Name>
-        <ram:PostalTradeAddress>
-          <ram:LineOne>${esc(inv.client_address || '')}</ram:LineOne>
-          <ram:CountryID>${esc(paysAcheteur(inv))}</ram:CountryID>
-        </ram:PostalTradeAddress>
+        <ram:Name>${esc(inv.client_name || 'Client')}</ram:Name>${inv.client_email ? `
+        <ram:DefinedTradeContact>
+          <ram:EmailURIUniversalCommunication><ram:URIID>${esc(inv.client_email)}</ram:URIID></ram:EmailURIUniversalCommunication>
+        </ram:DefinedTradeContact>` : ''}
+        ${adresseXml(inv.client_address, paysAcheteur(inv))}
         ${inv.client_email ? `<ram:URIUniversalCommunication><ram:URIID schemeID="EM">${esc(inv.client_email)}</ram:URIID></ram:URIUniversalCommunication>` : ''}
       </ram:BuyerTradeParty>
     </ram:ApplicableHeaderTradeAgreement>
