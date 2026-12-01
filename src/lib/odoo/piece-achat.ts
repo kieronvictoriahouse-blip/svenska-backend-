@@ -37,6 +37,19 @@ export type PieceAchat = {
 
 const PAYS_DEVISE: Record<string, string> = { SEK: 'SE', DKK: 'DK', NOK: 'NO', EUR: 'FR' };
 
+/** Montant EUR de la pièce d'achat d'un ticket — le même calcul que la
+ *  pièce envoyée à Odoo (prix payés, moms comprise). Le sous-total de la
+ *  commande d'achat ne convient pas : sur les tickets d'avant le
+ *  correctif du coût, il excluait la moms. */
+export function montantPieceAchat(ticket: any): number {
+  const devise = String(ticket.currency || 'SEK').toUpperCase();
+  const taux = devise === 'EUR' ? 1 : Number(ticket.exchange_rate) || 0;
+  const lignes: any[] = Array.isArray(ticket.lines) ? ticket.lines
+    : (() => { try { return JSON.parse(ticket.lines || '[]'); } catch { return []; } })();
+  return round2(lignes.filter(l => !l.ignored).reduce((s, l) =>
+    s + Math.max(1, Math.round(Number(l.qty) || 1)) * round2((Number(l.unit_sek) || 0) * taux), 0));
+}
+
 export function pieceAchatDeTicket(ticket: any, numero: string, vendeur: Record<string, any>): PieceAchat {
   const devise = String(ticket.currency || 'SEK').toUpperCase();
   const taux = devise === 'EUR' ? 1 : Number(ticket.exchange_rate) || 0;

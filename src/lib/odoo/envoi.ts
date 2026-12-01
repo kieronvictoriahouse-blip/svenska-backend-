@@ -5,7 +5,7 @@ import { getWlConfig } from '@/lib/mailer';
 import { logSystemEvent } from '@/lib/system-events';
 import { toutLire } from '@/lib/finance/tout-lire';
 import { lireConfigOdoo, type ConfigOdoo } from './config';
-import { pieceAchatDeTicket, pdfPieceAchat } from './piece-achat';
+import { montantPieceAchat, pieceAchatDeTicket, pdfPieceAchat } from './piece-achat';
 
 /* ═══════════════════════════════════════════════════════════════
    ENVOI DES PIÈCES VERS ODOO (back-office → Odoo)
@@ -68,20 +68,20 @@ export async function piecesEnAttente(cfg: ConfigOdoo): Promise<Piece[]> {
 
   if (cfg.aliasAchats) {
     const tickets = await toutLire<any>(() => supabaseAdmin.from('purchase_tickets')
-      .select('id, purchased_at, status, purchase_order_id, created_at').eq('status', 'validated')
+      .select('id, purchased_at, status, purchase_order_id, created_at, lines, currency, exchange_rate').eq('status', 'validated')
       .not('purchase_order_id', 'is', null).order('created_at', { ascending: true }).order('id'));
     const recents = tickets.filter(t => String(t.purchased_at || t.created_at || '').slice(0, 10) >= cfg.depuis);
     const ids = recents.map(t => t.purchase_order_id);
     const numeros = new Map<string, any>();
     for (let i = 0; i < ids.length; i += 200) {
-      const { data } = await supabaseAdmin.from('purchase_orders').select('id, number, subtotal').in('id', ids.slice(i, i + 200));
+      const { data } = await supabaseAdmin.from('purchase_orders').select('id, number').in('id', ids.slice(i, i + 200));
       for (const po of data || []) numeros.set(po.id, po);
     }
     for (const t of recents) {
       if (!aFaire(envois.get(`achat:${t.id}`))) continue;
       const po = numeros.get(t.purchase_order_id);
       if (!po?.number) continue;
-      pieces.push({ type: 'achat', id: t.id, numero: po.number, date: String(t.purchased_at || t.created_at).slice(0, 10), montant: Number(po.subtotal) || 0 });
+      pieces.push({ type: 'achat', id: t.id, numero: po.number, date: String(t.purchased_at || t.created_at).slice(0, 10), montant: montantPieceAchat(t) });
     }
   }
 
