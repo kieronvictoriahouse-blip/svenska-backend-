@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
 import { ecrireConfigOdoo, genererJetonRetour, lireConfigOdoo } from '@/lib/odoo/config';
 import { piecesEnAttente } from '@/lib/odoo/envoi';
+import { adminOuConnecteur } from '@/lib/odoo/acces';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -10,8 +11,9 @@ export const maxDuration = 30;
 /* Comptabilité → Odoo : réglages, état des envois, retour d'Odoo
    (pièces confirmées, anomalies, factures fournisseurs reçues). */
 
+// Lecture : l'admin, ou la tâche Claude qui suit la reprise des pièces.
 export async function GET(req: NextRequest) {
-  if (!await requireAuth(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
+  if (!await adminOuConnecteur(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
   try {
     const cfg = await lireConfigOdoo();
     const [attente, { data: envois }, { data: fournisseurs }, { data: annulees }] = await Promise.all([

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
-import { jetonRetourValide, lireConfigOdoo, noterPassageRetour } from '@/lib/odoo/config';
+import { lireConfigOdoo, noterPassageRetour } from '@/lib/odoo/config';
+import { jetonConnecteur } from '@/lib/odoo/acces';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -19,10 +20,7 @@ export const maxDuration = 30;
    agent, pas d'un humain du back-office.
    ═══════════════════════════════════════════════════════════════ */
 
-async function autorise(req: NextRequest) {
-  const h = req.headers.get('authorization') || '';
-  return h.startsWith('Bearer ') && await jetonRetourValide(h.slice(7).trim());
-}
+const autorise = jetonConnecteur;
 
 export async function GET(req: NextRequest) {
   if (!await autorise(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
