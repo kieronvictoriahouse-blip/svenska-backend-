@@ -61,7 +61,7 @@ export async function GET(req: NextRequest) {
       if (!src || typeof src === 'string') return null;
       return id(src.payment_intent) || id(src.charge?.payment_intent) || null;
     };
-    const ordreIds = [...new Set(bruts.map(b => commandeDuPaiement.get(paiementDe(b) || '') || '').filter(Boolean))];
+    const ordreIds = Array.from(new Set(bruts.map(b => commandeDuPaiement.get(paiementDe(b) || '') || '').filter(Boolean)));
     const commandes = new Map<string, any>();
     const pieces = new Map<string, any[]>();
     for (let i = 0; i < ordreIds.length; i += 200) {
