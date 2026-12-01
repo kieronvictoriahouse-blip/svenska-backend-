@@ -5,7 +5,8 @@ export const maxDuration = 180;
 
 // Cron quotidien : filet de sécurité si un webhook Stripe a été manqué.
 // 1) réconcilie les commandes payées + marque les paniers abandonnés,
-// 2) synchronise la comptabilité (recettes/achats manquants).
+// 2) synchronise la comptabilité (recettes/achats manquants),
+// 3) envoie à Odoo les pièces de la veille (factures, avoirs, tickets).
 // Idempotent (les doublons sont bloqués en base).
 export async function GET(req: NextRequest) {
   const cronSecret = process.env.CRON_SECRET;
@@ -31,6 +32,8 @@ export async function GET(req: NextRequest) {
 
   const reconcile = await call('/api/admin/reconcile-orders');
   const accounting = await call('/api/accounting/sync');
+  // Après la synchro : les factures qu'elle vient de créer partent aussi.
+  const odoo = await call('/api/odoo/envoyer');
 
-  return NextResponse.json({ ok: true, ranAt: new Date().toISOString(), reconcile, accounting });
+  return NextResponse.json({ ok: true, ranAt: new Date().toISOString(), reconcile, accounting, odoo });
 }

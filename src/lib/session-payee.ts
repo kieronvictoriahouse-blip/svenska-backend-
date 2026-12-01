@@ -259,7 +259,17 @@ export async function traiterSessionPayee(
          la crée avec la contre-valeur. */
       if (enEuro || (reglement && champsEur.fx_rate != null)) {
         const { data: existingInv } = await supabaseAdmin
-          .from('invoices').select('id').eq('order_id', orderId).maybeSingle();
+          .from('invoices').select('id, status').eq('order_id', orderId).neq('status', 'avoir')
+          .order('created_at', { ascending: true }).limit(1).maybeSingle();
+
+        /* Commande manuelle : sa facture est née « brouillon » à la
+           création. Le lien de paiement réglé la solde ; elle restait
+           sinon due à jamais (Factur-X avec un reste à payer). */
+        if (existingInv?.status === 'draft') {
+          await supabaseAdmin.from('invoices')
+            .update({ status: 'paid', paid_at: new Date().toISOString(), payment_method: 'stripe' })
+            .eq('id', existingInv.id);
+        }
 
         if (!existingInv) {
           const { createInvoiceFromOrder } = await import('@/lib/invoice-utils');
@@ -273,6 +283,8 @@ export async function traiterSessionPayee(
             total,
             lines:            orderLines,
             status:           'paid',
+            // Payée par cette session : la facture porte « carte (Stripe) ».
+            stripe_session_id: session.id,
             // Vide en EUR : la facture SC reste identique.
             ...champsEur,
           });

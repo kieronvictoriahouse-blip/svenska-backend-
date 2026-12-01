@@ -36,7 +36,14 @@ export async function POST(req: NextRequest) {
       .eq('reference_type', 'order')
       .eq('reference_id', o.id)
       .select('id');
-    if (del && del.length) removed.push(o.order_number);
+    // Leurs remboursements suivent la vente hors du CA.
+    const { data: delRemb } = await supabaseAdmin
+      .from('accounting_entries')
+      .delete()
+      .eq('reference_type', 'refund')
+      .or(`reference_id.eq.${o.id},reference_id.like.${o.id}#*`)
+      .select('id');
+    if ((del && del.length) || (delRemb && delRemb.length)) removed.push(o.order_number);
   }
 
   // ── Sync orders → recettes + factures manquantes ────────────────────────
@@ -162,8 +169,12 @@ export async function POST(req: NextRequest) {
     if (existingRec && existingRec.length > 0) { skipped.push(rec.number); continue; }
 
     const lines: any[] = typeof rec.lines === 'string' ? JSON.parse(rec.lines) : rec.lines || [];
+    /* Coût en EUROS : les réceptions nées d'un ticket portaient le prix en
+       couronnes dans unit_cost (avant le correctif de cout-achat) — la
+       dépense sortait ~11 fois trop forte. unit_cost_eur d'abord. */
     const total = lines.reduce(
-      (s: number, l: any) => s + (parseFloat(l.received_qty) || 0) * (parseFloat(l.unit_cost) || 0),
+      (s: number, l: any) => s + (parseFloat(l.received_qty ?? l.qty_received) || 0)
+        * (parseFloat(l.unit_cost_eur ?? l.unit_cost) || 0),
       0,
     );
     if (total <= 0) { skipped.push(rec.number); continue; }

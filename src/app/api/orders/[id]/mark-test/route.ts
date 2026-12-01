@@ -21,6 +21,13 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     .delete()
     .eq('reference_type', 'order')
     .eq('reference_id', orderId);
+  /* Et ses remboursements : laissés seuls, ils diminuaient le CA d'une
+     vente qui n'y figure plus. */
+  await supabaseAdmin
+    .from('accounting_entries')
+    .delete()
+    .eq('reference_type', 'refund')
+    .or(`reference_id.eq.${orderId},reference_id.like.${orderId}#*`);
 
   // Annuler la facture associée (garde le numéro pour la séquentialité)
   await supabaseAdmin

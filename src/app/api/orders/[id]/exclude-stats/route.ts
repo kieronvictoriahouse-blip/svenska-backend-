@@ -24,6 +24,12 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       .delete()
       .eq('reference_type', 'order')
       .eq('reference_id', params.id);
+    // Ses remboursements aussi : sinon ils diminuent un CA où la vente n'est plus.
+    await supabaseAdmin
+      .from('accounting_entries')
+      .delete()
+      .eq('reference_type', 'refund')
+      .or(`reference_id.eq.${params.id},reference_id.like.${params.id}#*`);
   }
 
   return NextResponse.json({ success: true });

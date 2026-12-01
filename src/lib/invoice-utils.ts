@@ -303,6 +303,12 @@ export async function createInvoiceFromOrder(order: any): Promise<any> {
     ...(boutiqueCmd !== BOUTIQUE_DEFAUT
       ? { boutique_id: boutiqueCmd, ...(order.currency ? { currency: order.currency } : {}) }
       : {}),
+    /* Réglée à la commande : date et moyen de règlement sur la facture
+       (le PDF affichait « Carte bancaire » par défaut, sans date). Hors
+       scellement : l'empreinte des factures émises ne bouge pas. */
+    ...(enEuro && status === 'paid'
+      ? { paid_at: new Date().toISOString(), payment_method: order.stripe_session_id ? 'stripe' : (order.payment_method || null) }
+      : {}),
     /* Hors EUR seulement : devise normalisée, contre-valeur figée (scellée
        par l'empreinte), pays d'arrivée (Factur-X BT-55). */
     ...(!enEuro

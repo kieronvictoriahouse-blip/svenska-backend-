@@ -396,13 +396,20 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const today = enEuro ? new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' }) : todayHorsEur;
     const year  = Number(today.slice(0, 4));
 
-    // Récupérer la facture originale
+    /* Récupérer la facture originale. Une commande peut en porter une
+       annulée (passée en test puis rétablie) : maybeSingle() échouait
+       alors sur deux lignes, et l'avoir partait sans facture d'origine. */
     const { data: originalInv } = await supabaseAdmin
-      .from('invoices').select('*').eq('order_id', params.id).neq('status', 'avoir').maybeSingle();
+      .from('invoices').select('*').eq('order_id', params.id)
+      .neq('status', 'avoir').neq('status', 'cancelled')
+      .order('created_at', { ascending: true }).limit(1).maybeSingle();
 
-    // Pas de facture émise sur un remboursement partiel → rien à contre-passer :
-    // la facture sera générée plus tard depuis la commande déjà corrigée.
-    const skipAvoir = isPartial && !originalInv;
+    /* Pas de facture émise → pas d'avoir. Partiel : la facture sera
+       générée plus tard depuis la commande déjà corrigée. Intégral : la
+       commande passe « remboursée », aucune facture ne viendra — un
+       avoir sans facture d'origine sortait sans vendeur ni mention
+       légale. La recette et sa contre-passation suffisent. */
+    const skipAvoir = !originalInv;
     /* Hors EUR sans contre-valeur : un avoir scellé sans son EUR serait faux
        (et refusé par invoices_contre_valeur_chk). Déjà journalisé plus haut :
        il sera passé à la main. Toujours faux en EUR. */
@@ -433,14 +440,20 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       if (shippingKept > 0) {
         avoirLines.push({ desc: 'Frais de livraison facturés', qty: 1, price: -shippingKept, tva: 0 });
       }
-      // Cohérence document : le total de l'avoir doit valoir le montant réellement remboursé
-      const linesSum = round2(avoirLines.reduce((s, l) => s + (l.qty || 1) * (l.price || 0), 0));
-      if (Math.abs(linesSum - amount) > 0.005) {
-        avoirLines.push({ desc: 'Ajustement commercial', qty: 1, price: round2(amount - linesSum), tva: 0 });
-      }
-      if (avoirLines.length === 0) {
-        avoirLines = [{ desc: reason || 'Remboursement partiel', qty: 1, price: amount, tva: 0 }];
-      }
+    }
+    if (avoirLines.length === 0) {
+      avoirLines = [{ desc: reason || (isPartial ? 'Remboursement partiel' : 'Remboursement'), qty: 1, price: amount, tva: 0 }];
+    }
+    /* Cohérence document : le total de l'avoir doit valoir le montant
+       réellement remboursé. Vaut aussi pour l'avoir INTÉGRAL après des
+       partiels : il reprenait toutes les lignes de la facture pour un
+       total réduit du déjà-remboursé — lignes ≠ total. */
+    const linesSum = round2(avoirLines.reduce((s, l) => s + (Number(l.qty) || 1) * (Number(l.price) || 0), 0));
+    if (Math.abs(linesSum - amount) > 0.005) {
+      avoirLines.push({
+        desc: !isPartial && pendingRefunded > 0 ? 'Déjà remboursé par avoir(s) précédent(s)' : 'Ajustement commercial',
+        qty: 1, price: round2(amount - linesSum), tva: 0,
+      });
     }
 
     // Créer l'avoir (montants négatifs)
@@ -507,6 +520,15 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       .from('accounting_entries').select('*')
       .eq('reference_type', 'order').eq('reference_id', params.id).eq('type', 'income')
       .maybeSingle();
+    /* Référence de la contre-passation : la commande pour le premier
+       remboursement, « commande#n » pour les suivants. L'index unique
+       (une écriture par référence, type et catégorie) refusait le 2e
+       remboursement partiel : la recette n'était pas diminuée. */
+    const { count: dejaContrePasses } = await supabaseAdmin.from('accounting_entries')
+      .select('id', { count: 'exact', head: true })
+      .eq('reference_type', 'refund').eq('type', 'income')
+      .or(`reference_id.eq.${params.id},reference_id.like.${params.id}#*`);
+    const refRemb = dejaContrePasses ? `${params.id}#${dejaContrePasses + 1}` : params.id;
     if (!enEuro) {
       /* Hors EUR : la contre-passation est en EUROS (contre-valeur du
          remboursement). Sans contre-valeur, rien : déjà journalisé. */
@@ -528,7 +550,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
             stripe_balance_tx:   reglementRemb?.balance_tx || null,
             destination_country: incomeEntry.destination_country || null,
             reference_type:      'refund',
-            reference_id:        params.id,
+            reference_id:        refRemb,
             reference_number:    order.order_number,
             ...(codeB !== 'sc' ? { boutique_id: codeB } : {}),
           });
@@ -558,13 +580,16 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         description:      `${isPartial ? 'Remboursement partiel' : 'Remboursement'} — ${order.order_number}${reason ? ` (${reason})` : ''}`,
         amount:           -amount,
         reference_type:   'refund',
-        reference_id:     params.id,
+        reference_id:     refRemb,
         reference_number: order.order_number,
       });
-      /* Un 2e remboursement partiel de la même commande heurtait l'index
-         unique uniq_accounting_entry_ref (une seule écriture « refund » par
-         commande) : la recette n'était pas diminuée, et rien ne le disait. */
-      if (contreErr) console.error('[refund] contre-passation NON enregistrée (index uniq_accounting_entry_ref ?)', order.order_number, contreErr.message);
+      if (contreErr) {
+        console.error('[refund] contre-passation NON enregistrée', order.order_number, contreErr.message);
+        await logSystemEvent({
+          source: 'refund', level: 'error', message: 'Contre-passation NON enregistrée — le CA reste trop haut',
+          orderNumber: order.order_number, context: { error: contreErr.message, amount },
+        });
+      }
     }
 
     /* Pas de contre-passation des frais Stripe : Stripe ne rend pas ses

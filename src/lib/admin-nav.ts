@@ -112,6 +112,9 @@ export const NAV: NavGroup[] = [
       { href: '/admin/comptabilite', icon: 'account_balance',
         label: { fr: 'Comptabilité', en: 'Accounting', sv: 'Bokföring' },
         desc: { fr: 'CA, recettes, cotisations', en: 'Turnover, income, contributions', sv: 'Omsättning, intäkter, avgifter' } },
+      { href: '/admin/odoo', icon: 'sync_alt',
+        label: { fr: 'Odoo', en: 'Odoo', sv: 'Odoo' },
+        desc: { fr: 'Envoi des pièces, retour de la comptabilité', en: 'Documents sent, accounting feedback', sv: 'Skickade dokument, bokföringens återkoppling' } },
     ],
   },
   {

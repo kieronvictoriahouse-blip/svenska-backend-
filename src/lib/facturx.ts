@@ -32,14 +32,41 @@ import { BOUTIQUE_DEFAUT, configBoutique } from '@/lib/boutique';
      EUR produit le même XML qu'avant, au caractère près.
    ═══════════════════════════════════════════════════════════════ */
 
-const esc = (s: any) =>
+export const esc = (s: any) =>
   String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const n2 = (v: any) => (Number(v) || 0).toFixed(2);
 
 /** AAAAMMJJ, le seul format de date du CII (code 102). */
-const dateCII = (d: any) => String(d || '').slice(0, 10).replace(/-/g, '');
+export const dateCII = (d: any) => String(d || '').slice(0, 10).replace(/-/g, '');
+
+/* Référence article (BT-155) des lignes qui ne sont pas de la
+   marchandise : la comptabilité (Odoo) les range sur leur compte —
+   708500 pour le port facturé, 709700 pour une remise — au lieu de
+   tout verser en 707000. Mêmes mots que la mise en page du PDF. */
+const MOTS_PORT = ['frais de livraison', 'frais de port', 'livraison'];
+const refLigne = (l: any, montant: number, estAvoir: boolean): string => {
+  const libelle = String(l?.desc || l?.name || '').toLowerCase();
+  if (MOTS_PORT.some(m => libelle.includes(m))) return 'PORT';
+  if (!estAvoir && montant < 0) return 'REMISE';
+  return '';
+};
+
+/* Pays de l'acheteur (BT-55). L'adresse d'une commande du site se
+   termine par le code ISO du pays (session-payee) ; faute de mieux,
+   France. Il comptait pour la déclaration des ventes aux particuliers
+   (e-reporting) : une vente livrée en Suède n'est pas une vente en
+   France. */
+export function paysAcheteur(inv: any): string {
+  const declare = String(inv?.buyer_country || '').trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(declare)) return declare;
+  const fin = String(inv?.client_address || '').split(',').pop()?.trim().toUpperCase() || '';
+  return /^[A-Z]{2}$/.test(fin) ? fin : 'FR';
+}
+
+/** Facture d'origine d'un avoir (BT-25 / BT-26), obligatoire sur un avoir. */
+export type FactureOrigine = { number: string; date?: string | null };
 
 /** SIREN à 9 chiffres depuis un SIRET ou un SIREN déjà nu.
  *  AUCUN repli : un Factur-X au SIREN d'un tiers est un faux. Mieux
@@ -66,7 +93,7 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
  * Construit le XML CII d'une facture existante.
  * `inv` est la ligne de la table `invoices`, lignes déjà parsées ou non.
  */
-export function construireFacturX(inv0: any, repli: VendeurRepli = {}): FacturXResult {
+export function construireFacturX(inv0: any, repli: VendeurRepli = {}, origine: FactureOrigine | null = null): FacturXResult {
   const inv = {
     ...inv0,
     seller_name: inv0.seller_name || repli.seller_name,
@@ -102,12 +129,14 @@ export function construireFacturX(inv0: any, repli: VendeurRepli = {}): FacturXR
     const pu = Math.abs(Number(l.price) || 0);
     const qte = totaux[i] < 0 ? -Math.abs(qte0) : Math.abs(qte0);
     const totalLigne = totaux[i].toFixed(2);
+    const ref = refLigne(l, totaux[i], estAvoir);
     return `
     <ram:IncludedSupplyChainTradeLineItem>
       <ram:AssociatedDocumentLineDocument>
         <ram:LineID>${i + 1}</ram:LineID>
       </ram:AssociatedDocumentLineDocument>
-      <ram:SpecifiedTradeProduct>
+      <ram:SpecifiedTradeProduct>${ref ? `
+        <ram:SellerAssignedID>${ref}</ram:SellerAssignedID>` : ''}
         <ram:Name>${esc(l.desc || l.name || 'Article')}</ram:Name>
       </ram:SpecifiedTradeProduct>
       <ram:SpecifiedLineTradeAgreement>
@@ -176,6 +205,7 @@ export function construireFacturX(inv0: any, repli: VendeurRepli = {}): FacturXR
 <rsm:CrossIndustryInvoice
   xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
   xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
+  xmlns:qdt="urn:un:unece:uncefact:data:standard:QualifiedDataType:100"
   xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
   <rsm:ExchangedDocumentContext>
     <ram:GuidelineSpecifiedDocumentContextParameter>
@@ -210,7 +240,7 @@ export function construireFacturX(inv0: any, repli: VendeurRepli = {}): FacturXR
         <ram:Name>${esc(inv.client_name || 'Client')}</ram:Name>
         <ram:PostalTradeAddress>
           <ram:LineOne>${esc(inv.client_address || '')}</ram:LineOne>
-          <ram:CountryID>${enEuro ? 'FR' : esc(inv.buyer_country || 'FR')}</ram:CountryID>
+          <ram:CountryID>${esc(paysAcheteur(inv))}</ram:CountryID>
         </ram:PostalTradeAddress>
         ${inv.client_email ? `<ram:URIUniversalCommunication><ram:URIID schemeID="EM">${esc(inv.client_email)}</ram:URIID></ram:URIUniversalCommunication>` : ''}
       </ram:BuyerTradeParty>
@@ -236,12 +266,35 @@ export function construireFacturX(inv0: any, repli: VendeurRepli = {}): FacturXR
         <ram:GrandTotalAmount>${totalTtc}</ram:GrandTotalAmount>${payee ? `
         <ram:TotalPrepaidAmount>${totalTtc}</ram:TotalPrepaidAmount>` : ''}
         <ram:DuePayableAmount>${payee ? '0.00' : totalTtc}</ram:DuePayableAmount>
-      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>${estAvoir && origine?.number ? `
+      <ram:InvoiceReferencedDocument>
+        <ram:IssuerAssignedID>${esc(origine.number)}</ram:IssuerAssignedID>${origine.date ? `
+        <ram:FormattedIssueDateTime>
+          <qdt:DateTimeString format="102">${dateCII(origine.date)}</qdt:DateTimeString>
+        </ram:FormattedIssueDateTime>` : ''}
+      </ram:InvoiceReferencedDocument>` : ''}
     </ram:ApplicableHeaderTradeSettlement>
   </rsm:SupplyChainTradeTransaction>
 </rsm:CrossIndustryInvoice>`;
 
   return { xml, filename: 'factur-x.xml' };
+}
+
+/** Facture d'origine d'un avoir : la facture de la même commande, ou à
+ *  défaut celle que cite la note (« Avoir sur FAC-… »). Rien pour une
+ *  facture, ni si on ne la retrouve pas. */
+export async function factureOrigineDe(inv: any): Promise<FactureOrigine | null> {
+  if (!(inv?.status === 'avoir' || Number(inv?.total_ttc) < 0)) return null;
+  if (inv.order_id) {
+    const { data } = await supabaseAdmin.from('invoices')
+      .select('number, date').eq('order_id', inv.order_id).neq('status', 'avoir')
+      .like('number', 'FAC-%').order('created_at', { ascending: true }).limit(1).maybeSingle();
+    if (data?.number) return { number: data.number, date: data.date };
+  }
+  const cite = String(inv.note || '').match(/FAC-\d{4}-\d+/)?.[0];
+  if (!cite) return null;
+  const { data } = await supabaseAdmin.from('invoices').select('number, date').eq('number', cite).maybeSingle();
+  return { number: cite, date: data?.date ?? null };
 }
 
 /** Charge la facture et construit son XML — utilisé par la route et le PDF. */
@@ -255,5 +308,5 @@ export async function facturXDe(invoiceId: string): Promise<FacturXResult | null
   /* Une seule entreprise : à défaut de config propre, l'identité commune. */
   const cfg = (await configBoutique(codeFac, '*').catch(() => null))
     ?? (codeFac !== BOUTIQUE_DEFAUT ? await configBoutique(BOUTIQUE_DEFAUT, '*').catch(() => null) : null);
-  return construireFacturX(inv, vendeurDeConfig(cfg));
+  return construireFacturX(inv, vendeurDeConfig(cfg), await factureOrigineDe(inv).catch(() => null));
 }

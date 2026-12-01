@@ -205,8 +205,8 @@ export async function generateInvoicePdf(invoiceId: string): Promise<{ buffer: B
   } as any);
 
   try {
-    const { construireFacturX, vendeurDeConfig } = await import('@/lib/facturx');
-    const fx = construireFacturX(inv, vendeurDeConfig(wl));
+    const { construireFacturX, vendeurDeConfig, factureOrigineDe } = await import('@/lib/facturx');
+    const fx = construireFacturX(inv, vendeurDeConfig(wl), await factureOrigineDe(inv).catch(() => null));
     (doc as any).file(Buffer.from(fx.xml, 'utf8'), {
       name: 'factur-x.xml',
       type: 'text/xml',
