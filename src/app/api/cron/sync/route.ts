@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { logSystemEvent } from '@/lib/system-events';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 180;
@@ -19,14 +20,23 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'CRON_SECRET non configuré — définir la variable dans Vercel' }, { status: 500 });
   }
 
-  const base = process.env.NEXT_PUBLIC_BACKEND_URL || '';
+  /* Même déploiement que l'appel du cron : son origine. L'ancienne base
+     (NEXT_PUBLIC_BACKEND_URL, vide ou ancienne) faisait échouer chaque
+     appel en silence — les ventes de caisse du 25/11 n'avaient jamais
+     reçu leur recette. */
+  const base = req.nextUrl.origin || process.env.NEXT_PUBLIC_BACKEND_URL || '';
   const headers = { 'Content-Type': 'application/json', authorization: `Bearer ${cronSecret}` };
 
   const call = async (path: string) => {
     try {
       const res = await fetch(`${base}${path}`, { method: 'POST', headers });
-      return await res.json();
+      const corps = await res.json().catch(() => ({ error: `réponse illisible (HTTP ${res.status})` }));
+      if (!res.ok || corps?.error) {
+        await logSystemEvent({ source: 'cron-sync', message: `${path} en échec (HTTP ${res.status})`, context: { erreur: corps?.error } });
+      }
+      return corps;
     } catch (e: any) {
+      await logSystemEvent({ source: 'cron-sync', message: `${path} injoignable`, error: e });
       return { error: e?.message || String(e) };
     }
   };

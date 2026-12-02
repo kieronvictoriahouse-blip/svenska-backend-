@@ -8,14 +8,18 @@ import { assurerContreValeur, comptabiliserVenteHorsEur } from '@/lib/vente-hors
 import { etatSeuilUe } from '@/lib/seuil-ue';
 import { logSystemEvent } from '@/lib/system-events';
 import { getStripe, stripeConfigured } from '@/lib/finance/stripe-payout';
+import { jetonConnecteur } from '@/lib/odoo/acces';
 
 export const dynamic = 'force-dynamic';
+// Toutes les commandes payées sont relues : il faut du temps.
+export const maxDuration = 300;
 
 export async function POST(req: NextRequest) {
-  // Auth : admin connecté OU appel interne du cron (Bearer CRON_SECRET)
+  // Auth : admin connecté, appel interne du cron (Bearer CRON_SECRET),
+  // ou tâche Claude du connecteur Odoo (jeton), qui peut la relancer.
   const cronSecret = process.env.CRON_SECRET;
   const cronOk = !!cronSecret && req.headers.get('authorization') === `Bearer ${cronSecret}`;
-  if (!cronOk && !await requireAuth(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
+  if (!cronOk && !await requireAuth(req) && !await jetonConnecteur(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
   const created: string[] = [];
   const skipped: string[] = [];
   const invoicesCreated: string[] = [];
