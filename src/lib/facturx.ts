@@ -302,21 +302,25 @@ export function construireFacturX(inv0: any, repli: VendeurRepli = {}, origine: 
   return { xml, filename: 'factur-x.xml' };
 }
 
-/** Facture d'origine d'un avoir : la facture de la même commande, ou à
- *  défaut celle que cite la note (« Avoir sur FAC-… »). Rien pour une
- *  facture, ni si on ne la retrouve pas. */
+/** Facture d'origine d'un avoir : celle que cite la note (« Avoir sur
+ *  FAC-… », « Annulation de la facture FAC-… »), sinon la première
+ *  facture de la même commande. La note d'abord : l'avoir qui annule une
+ *  facture en double vise la seconde facture, pas la première. Rien pour
+ *  une facture, ni si on ne la retrouve pas. */
 export async function factureOrigineDe(inv: any): Promise<FactureOrigine | null> {
   if (!(inv?.status === 'avoir' || Number(inv?.total_ttc) < 0)) return null;
+  const cite = String(inv.note || '').match(/FAC-\d{4}-\d+/)?.[0];
+  if (cite) {
+    const { data } = await supabaseAdmin.from('invoices').select('number, date').eq('number', cite).maybeSingle();
+    if (data?.number || !inv.order_id) return { number: cite, date: data?.date ?? null };
+  }
   if (inv.order_id) {
     const { data } = await supabaseAdmin.from('invoices')
       .select('number, date').eq('order_id', inv.order_id).neq('status', 'avoir')
       .like('number', 'FAC-%').order('created_at', { ascending: true }).limit(1).maybeSingle();
     if (data?.number) return { number: data.number, date: data.date };
   }
-  const cite = String(inv.note || '').match(/FAC-\d{4}-\d+/)?.[0];
-  if (!cite) return null;
-  const { data } = await supabaseAdmin.from('invoices').select('number, date').eq('number', cite).maybeSingle();
-  return { number: cite, date: data?.date ?? null };
+  return null;
 }
 
 /** Charge la facture et construit son XML — utilisé par la route et le PDF. */
