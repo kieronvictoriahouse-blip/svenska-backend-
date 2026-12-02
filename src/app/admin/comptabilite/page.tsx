@@ -402,7 +402,7 @@ export default function ComptabilitePage() {
           <div>
             <div style={{ fontSize: 10, letterSpacing: 1.4, textTransform: 'uppercase', color: 'rgba(255,255,255,.5)', fontWeight: 600 }}>À payer</div>
             <div className="cp-urssaf-amt" style={{ marginTop: 6 }}>{eur(u.a_payer.sans_acre)}</div>
-            <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,.55)', marginTop: 6 }}>{eur(u.a_payer.avec_acre)} avec l’ACRE</div>
+            <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,.55)', marginTop: 6 }}>12,3 % de cotisations + 0,1 % de formation</div>
           </div>
           <div>
             <div style={{ fontSize: 10, letterSpacing: 1.4, textTransform: 'uppercase', color: 'rgba(255,255,255,.5)', fontWeight: 600 }}>Chiffre d’affaires à déclarer</div>
