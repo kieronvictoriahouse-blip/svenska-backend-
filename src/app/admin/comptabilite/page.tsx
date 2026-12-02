@@ -136,6 +136,9 @@ export default function ComptabilitePage() {
   const [bankData, setBankData] = useState<any>(null);
   const [bankStatus, setBankStatus] = useState<any>(null);
   const [declData, setDeclData] = useState<any>(null);
+  /* Déclaration URSSAF du mois écoulé (à faire avant la fin de ce mois),
+     affichée en tête de l'accueil de la comptabilité (/api/odoo/urssaf). */
+  const [urssafMois, setUrssafMois] = useState<any>(null);
   const [bilanData, setBilanData] = useState<any>(null);
   const [journal, setJournal] = useState<any[]>([]);
   const [closeData, setCloseData] = useState<any>(null);
@@ -195,6 +198,11 @@ export default function ComptabilitePage() {
   }, [tab, period, closePeriod, year]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    adminFetch(`/api/odoo/urssaf?mois=${closePeriod}`)
+      .then(r => (r.ok ? r.json() : null)).then(setUrssafMois).catch(() => setUrssafMois(null));
+  }, [closePeriod]);
 
   // ── Actions ──
   async function reconcile(txId: string, action: string, category?: string) {
@@ -370,9 +378,55 @@ export default function ComptabilitePage() {
     </div>
   );
 
+  // ══════════════ DÉCLARATION URSSAF DU MOIS ÉCOULÉ ══════════════
+  /* En tête de l'accueil, en grand : ce qu'il faut déclarer et payer pour
+     le mois écoulé, avant la fin du mois en cours. Même calcul que le
+     rappel mensuel (encaissé du mois, arrondi à l'euro comme sur
+     urssaf.fr). */
+  function renderUrssafMois() {
+    const u = urssafMois; if (!u || u.error) return null;
+    const moisLong = new Date(`${u.debut}T12:00:00Z`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const echeance = new Date(`${u.echeance}T12:00:00Z`);
+    const echeanceLong = echeance.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+    const jours = Math.ceil((echeance.getTime() - Date.now()) / 86400000);
+    return (
+      <div style={{ background: '#15181E', borderRadius: 12, padding: '18px 20px', color: '#fff', marginBottom: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span className="ms" style={{ fontSize: 19, color: '#B49256', fontVariationSettings: "'wght' 400" }}>gavel</span>
+          <span style={{ fontSize: 9.5, letterSpacing: 1.8, textTransform: 'uppercase', color: 'rgba(255,255,255,.5)', fontWeight: 600 }}>URSSAF · déclaration de {moisLong}</span>
+          <span style={{ marginLeft: 'auto', fontSize: 11.5, fontWeight: 600, color: jours > 7 ? '#D8B678' : '#F0A07A' }}>
+            {jours > 0 ? `avant le ${echeanceLong} · dans ${jours} jour${jours > 1 ? 's' : ''}` : `échéance du ${echeanceLong} passée`}
+          </span>
+        </div>
+        <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 14 }}>
+          <div>
+            <div style={{ fontSize: 10, letterSpacing: 1.4, textTransform: 'uppercase', color: 'rgba(255,255,255,.5)', fontWeight: 600 }}>À payer</div>
+            <div className="cp-urssaf-amt" style={{ marginTop: 6 }}>{eur(u.a_payer.sans_acre)}</div>
+            <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,.55)', marginTop: 6 }}>{eur(u.a_payer.avec_acre)} avec l’ACRE</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 10, letterSpacing: 1.4, textTransform: 'uppercase', color: 'rgba(255,255,255,.5)', fontWeight: 600 }}>Chiffre d’affaires à déclarer</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 6, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 30, fontWeight: 700, letterSpacing: -1, lineHeight: 1, fontVariantNumeric: 'tabular-nums' }}>{eur0(u.chiffre_affaires_a_declarer)}</div>
+              <button onClick={() => copyUrssaf(u.chiffre_affaires_a_declarer)} aria-label="Copier le chiffre d’affaires à déclarer"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'rgba(255,255,255,.12)', color: '#fff', border: '1px solid rgba(255,255,255,.18)', borderRadius: 8, padding: '8px 12px', fontSize: 12, cursor: 'pointer', minHeight: 40 }}>
+                <span className="ms" style={{ fontSize: 16, fontVariationSettings: "'wght' 300" }}>{copied ? 'check' : 'content_copy'}</span>{copied ? 'Copié' : 'Copier'}
+              </button>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,.55)', marginTop: 6 }}>
+              case « Ventes de marchandises » sur urssaf.fr{u.dont_remboursements ? ` · remboursements déduits : ${eur(Math.abs(u.dont_remboursements))}` : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // ══════════════ ONGLET 1 — CE MOIS ══════════════
   function renderMois() {
-    const d = sortData; if (!d) return null;
+    const d = sortData;
+    // La carte URSSAF reste visible même si la pile du mois n'a pas chargé.
+    if (!d) return <div className="cp-body">{renderUrssafMois()}</div>;
     const total = d.total, done = d.done, pct = total ? Math.round(done / total * 100) : 100;
     const cur = d.current;
     const cockpit = [
@@ -385,6 +439,7 @@ export default function ComptabilitePage() {
     const provPct = prov.yearTarget ? Math.round(prov.provisioned / prov.yearTarget * 100) : 0;
     return (
       <div className="cp-body">
+        {renderUrssafMois()}
         <div className="cp-kpis">
           {cockpit.map((k, i) => (
             <div key={i} style={{ background: '#fff', border: '1px solid #E7E1D8', borderRadius: 10, padding: '13px 15px', minWidth: 0 }}>
