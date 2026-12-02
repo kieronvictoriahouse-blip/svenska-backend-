@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
     const compte = (f: (e: any) => boolean) => liste.filter(f).length;
     return NextResponse.json({
       config: {
-        actif: cfg.actif, aliasVentes: cfg.aliasVentes, aliasAchats: cfg.aliasAchats,
+        actif: cfg.actif, aliasVentes: cfg.aliasVentes, aliasAchats: cfg.aliasAchats, aliasStripe: cfg.aliasStripe,
         depuis: cfg.depuis, url: cfg.url, jetonRetour: cfg.jetonRetour, dernierRetour: cfg.dernierRetour,
       },
       compteurs: {
@@ -65,6 +65,7 @@ export async function POST(req: NextRequest) {
         await ecrireConfigOdoo({
           aliasVentes: typeof body.aliasVentes === 'string' ? body.aliasVentes : undefined,
           aliasAchats: typeof body.aliasAchats === 'string' ? body.aliasAchats : undefined,
+          aliasStripe: typeof body.aliasStripe === 'string' ? body.aliasStripe : undefined,
           depuis: typeof body.depuis === 'string' ? body.depuis : undefined,
           actif: typeof body.actif === 'boolean' ? body.actif : undefined,
           url: typeof body.url === 'string' ? body.url : undefined,

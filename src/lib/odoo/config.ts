@@ -14,6 +14,8 @@ export type ConfigOdoo = {
   aliasVentes: string;
   /** Adresse d'import du journal des achats (tickets de caisse). */
   aliasAchats: string;
+  /** Adresse d'import du journal Stripe (relevé quotidien CAMT.053). */
+  aliasStripe: string;
   /** Première date de pièce envoyée (AAAA-MM-JJ). */
   depuis: string;
   actif: boolean;
@@ -28,6 +30,7 @@ export type ConfigOdoo = {
 const CLES = {
   aliasVentes: 'odoo_alias_ventes',
   aliasAchats: 'odoo_alias_achats',
+  aliasStripe: 'odoo_alias_stripe',
   depuis: 'odoo_depuis',
   actif: 'odoo_actif',
   url: 'odoo_url',
@@ -49,6 +52,7 @@ export async function lireConfigOdoo(): Promise<ConfigOdoo> {
   return {
     aliasVentes: v[CLES.aliasVentes] || '',
     aliasAchats: v[CLES.aliasAchats] || '',
+    aliasStripe: v[CLES.aliasStripe] || '',
     depuis: dateValide(v[CLES.depuis] || '') ? v[CLES.depuis] : '2026-01-01',
     actif: v[CLES.actif] === '1',
     url: (v[CLES.url] || '').replace(/\/+$/, ''),
@@ -57,7 +61,7 @@ export async function lireConfigOdoo(): Promise<ConfigOdoo> {
   };
 }
 
-export async function ecrireConfigOdoo(p: { aliasVentes?: string; aliasAchats?: string; depuis?: string; actif?: boolean; url?: string }) {
+export async function ecrireConfigOdoo(p: { aliasVentes?: string; aliasAchats?: string; aliasStripe?: string; depuis?: string; actif?: boolean; url?: string }) {
   const lignes: { key: string; value: string }[] = [];
   if (p.aliasVentes !== undefined) {
     const a = p.aliasVentes.trim();
@@ -68,6 +72,11 @@ export async function ecrireConfigOdoo(p: { aliasVentes?: string; aliasAchats?: 
     const a = p.aliasAchats.trim();
     if (a && !emailValide(a)) throw new Error('Adresse d’import des achats invalide');
     lignes.push({ key: CLES.aliasAchats, value: a });
+  }
+  if (p.aliasStripe !== undefined) {
+    const a = p.aliasStripe.trim();
+    if (a && !emailValide(a)) throw new Error('Adresse d’import du journal Stripe invalide');
+    lignes.push({ key: CLES.aliasStripe, value: a });
   }
   if (p.depuis !== undefined) {
     if (!dateValide(p.depuis)) throw new Error('Date de départ invalide (AAAA-MM-JJ)');

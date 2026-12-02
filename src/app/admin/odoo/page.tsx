@@ -31,7 +31,7 @@ export default function OdooPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [toast, setToast] = useState('');
-  const [form, setForm] = useState({ aliasVentes: '', aliasAchats: '', depuis: '2026-01-01', url: '' });
+  const [form, setForm] = useState({ aliasVentes: '', aliasAchats: '', aliasStripe: '', depuis: '2026-01-01', url: '' });
   const [jeton, setJeton] = useState('');
   const [progres, setProgres] = useState('');
 
@@ -46,7 +46,7 @@ export default function OdooPage() {
       const d = await adminFetch('/api/odoo').then(r => r.json());
       if (d.error) throw new Error(d.error);
       setData(d);
-      setForm({ aliasVentes: d.config.aliasVentes || '', aliasAchats: d.config.aliasAchats || '', depuis: d.config.depuis || '2026-01-01', url: d.config.url || '' });
+      setForm({ aliasVentes: d.config.aliasVentes || '', aliasAchats: d.config.aliasAchats || '', aliasStripe: d.config.aliasStripe || '', depuis: d.config.depuis || '2026-01-01', url: d.config.url || '' });
     } catch (e: any) { say(e?.message || t('erreur')); }
     finally { setLoading(false); }
   }
@@ -150,7 +150,7 @@ export default function OdooPage() {
               )}
             </div>
             <div style={{ padding: '12px 15px', display: 'grid', gap: 10 }}>
-              {([['aliasVentes', 'email'], ['aliasAchats', 'email'], ['url', 'url']] as const).map(([k, type]) => (
+              {([['aliasVentes', 'email'], ['aliasAchats', 'email'], ['aliasStripe', 'email'], ['url', 'url']] as const).map(([k, type]) => (
                 <label key={k} style={{ display: 'grid', gap: 4, fontSize: 11.5, color: T.muted, fontWeight: 600 }}>
                   {t(k)}
                   <input className="sc-input" type={type} inputMode={type === 'email' ? 'email' : 'url'} value={form[k]} autoComplete="off"

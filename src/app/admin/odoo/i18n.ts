@@ -13,6 +13,7 @@ export const TOD = {
   desactiver: { fr: 'Désactiver', en: 'Turn off', sv: 'Stäng av' },
   aliasVentes: { fr: 'Adresse d’import des ventes (journal Ventes)', en: 'Sales import address (Sales journal)', sv: 'Importadress för försäljning' },
   aliasAchats: { fr: 'Adresse d’import des achats (journal Achats)', en: 'Purchases import address (Purchases journal)', sv: 'Importadress för inköp' },
+  aliasStripe: { fr: 'Adresse d’import du relevé Stripe (journal Stripe)', en: 'Stripe statement import address (Stripe journal)', sv: 'Importadress för Stripe-kontoutdrag' },
   depuis: { fr: 'Envoyer les pièces datées à partir du', en: 'Send documents dated from', sv: 'Skicka dokument daterade från' },
   url: { fr: 'Adresse de l’instance Odoo', en: 'Odoo instance address', sv: 'Odoo-instansens adress' },
   enregistrer: { fr: 'Enregistrer', en: 'Save', sv: 'Spara' },
