@@ -184,7 +184,7 @@ export function abandonedCartTemplate(cart: any, step: number, cfg: Record<strin
   return { html: baseTemplate(content, subject, cfg), subject };
 }
 
-export function welcomeTemplate(order: any, auto: any, cfg: Record<string, any>) {
+export function welcomeTemplate(order: any, auto: any, cfg: Record<string, any>, lienDesinscription?: string) {
   const frontUrl = cfg.front_url || process.env.NEXT_PUBLIC_FRONT_URL || '';
   const subject = auto?.subject || `Bienvenue chez ${cfg.site_name || 'nous'} ! 🎉`;
   const content = auto?.custom_html || `
@@ -194,7 +194,7 @@ export function welcomeTemplate(order: any, auto: any, cfg: Record<string, any>)
     <p class="text">Chez ${cfg.site_name || 'nous'}, nous sélectionnons avec soin des produits authentiques pour vous offrir la meilleure expérience.</p>
     ${frontUrl ? `<div style="text-align:center"><a href="${frontUrl}" class="btn">Découvrir la boutique →</a></div>` : ''}
     <p class="text">À très bientôt !</p>`;
-  return { html: baseTemplate(content, subject, cfg), subject };
+  return { html: baseTemplate(content, subject, cfg, lienDesinscription), subject };
 }
 
 export function winBackTemplate(customer: { email: string; name: string }, auto: any, cfg: Record<string, any>, lienDesinscription?: string) {
@@ -210,7 +210,7 @@ export function winBackTemplate(customer: { email: string; name: string }, auto:
   return { html: baseTemplate(content, subject, cfg, lienDesinscription), subject };
 }
 
-export function postPurchaseTemplate(order: any, auto: any, cfg: Record<string, any>) {
+export function postPurchaseTemplate(order: any, auto: any, cfg: Record<string, any>, lienDesinscription?: string) {
   const frontUrl = cfg.front_url || process.env.NEXT_PUBLIC_FRONT_URL || '';
   const subject = auto?.subject || 'Comment s\'est passée votre commande ? ⭐';
   const content = auto?.custom_html || `
@@ -220,7 +220,7 @@ export function postPurchaseTemplate(order: any, auto: any, cfg: Record<string, 
     <p class="text">Votre avis compte beaucoup pour nous et aide les autres clients à faire leur choix.</p>
     ${frontUrl ? `<div style="text-align:center"><a href="${frontUrl}/avis?c=${order.id}" class="btn">Laisser un avis →</a></div>` : ''}
     <p class="text">Merci encore de nous faire confiance !</p>`;
-  return { html: baseTemplate(content, subject, cfg), subject };
+  return { html: baseTemplate(content, subject, cfg, lienDesinscription), subject };
 }
 
 export function promoTemplate(products: any[], cfg: Record<string, any>, opts?: { subject?: string; intro?: string }) {

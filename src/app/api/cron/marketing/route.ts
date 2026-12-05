@@ -96,8 +96,12 @@ export async function GET(req: NextRequest) {
           .eq('id', order.id).is('welcome_email_sent_at', null).select('id');
         if (!pris?.length || !isFirst) continue;
         try {
-          const { html, subject } = welcomeTemplate(order, auto, cfg);
-          await sendEmail({ from, to: order.customer_email, subject, html }, cfg);
+          /* Email commercial lui aussi : lien de désinscription et en-tête
+             List-Unsubscribe. Sans eux, une cliente a répondu « Cancel »
+             faute de moyen de ne plus recevoir nos emails (04/12/2026). */
+          const d = desinscription(norm(order.customer_email), 'newsletter');
+          const { html, subject } = welcomeTemplate(order, auto, cfg, d.url);
+          await sendEmail({ from, to: order.customer_email, subject, html, headers: d.headers }, cfg);
           results.push(`welcome:${order.customer_email}`);
           sent++;
         } catch (e: any) { echecs.push(e?.message || 'erreur'); }
@@ -183,8 +187,10 @@ export async function GET(req: NextRequest) {
           .eq('id', order.id).is('review_email_sent_at', null).select('id');
         if (!pris?.length || marque === 'skipped') continue;
         try {
-          const { html, subject } = postPurchaseTemplate(order, auto, cfg);
-          await sendEmail({ from, to: order.customer_email, subject, html }, cfg);
+          // Même règle que l'accueil et la relance : lien de désinscription.
+          const d = desinscription(norm(order.customer_email), 'newsletter');
+          const { html, subject } = postPurchaseTemplate(order, auto, cfg, d.url);
+          await sendEmail({ from, to: order.customer_email, subject, html, headers: d.headers }, cfg);
           results.push(`post_purchase:${order.customer_email}`);
           sent++;
         } catch (e: any) {
