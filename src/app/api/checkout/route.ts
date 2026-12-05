@@ -10,6 +10,7 @@ import { secretServeur } from '@/lib/secret-interne';
 import { BOUTIQUE_DEFAUT, boutiqueDeRequete, configBoutique, boutiqueStricte, type Boutique } from '@/lib/boutique';
 import { normDevise, deviseStripe, versMinor, montantMinimum, formatMontant } from '@/lib/devise';
 import { etatSeuilUe } from '@/lib/seuil-ue';
+import { verifierPanier, type Ajustement } from '@/lib/panier-dispo';
 
 function verifyCustomerToken(token: string): string | null {
   try {
@@ -92,8 +93,20 @@ function imageAbsolue(brut: unknown, vitrine: string): string | null {
 const uneLigne = (s: unknown, max = 300) =>
   String(s || '').replace(/\s*[\r\n]+\s*/g, ', ').replace(/\s{2,}/g, ' ').trim().slice(0, max);
 
-/* Nom affiché pour un article du panier qui n'existe plus du tout en base. */
-const ARTICLE_INCONNU = { fr: 'Un article de votre panier', en: 'An item in your basket', sv: 'En vara i din varukorg' };
+/* Panier qui demande plus que ce qui reste en vente (rupture, article
+   masqué depuis, quantité au-delà du disponible) : refus AVANT tout
+   paiement, jamais une ligne sautée en silence. `items` garde la forme
+   que le panier affiche déjà (nom, disponible, demandé) ; `ajustements`
+   dit ligne par ligne (index de la liste reçue) quoi retirer ou réduire,
+   pour que le panier se recale seul et montre le nouveau total. */
+function refusStock(ajustements: Ajustement[], langue: Langue) {
+  return NextResponse.json({
+    error: 'Stock insuffisant pour un ou plusieurs articles.',
+    code: 'OUT_OF_STOCK',
+    items: ajustements.map(a => ({ name: a.nom[langue] || a.nom.fr, available: a.max, requested: a.demande })),
+    ajustements,
+  }, { status: 409, headers: CORS });
+}
 
 /* Messages renvoyés au panier, qui affiche `error` tel quel quand il ne
    connaît pas le `code`. Le détail technique reste dans les logs : un
@@ -257,22 +270,33 @@ export async function POST(req: NextRequest) {
     let baseRemisable = 0;
     let hasPickupOnly = false;
     let hasFrais = false;
-    const stockErrors: Array<{ name: string; available: number; requested: number }> = [];
 
     /* Calculé une fois pour tout le panier : le réservé se déduit des
        commandes, il ne dépend pas de la ligne qu'on examine. */
     const { quantitesReservees } = await import('@/lib/reserve');
     const { chargerLots } = await import('@/lib/lots');
     const [reserve, lots] = await Promise.all([quantitesReservees(), chargerLots()]);
+
+    /* Contrôle de stock côté serveur (l'UI peut être contournée), AVANT
+       de composer la commande : même règle que le panier à l'affichage
+       (lib/panier-dispo — disponible = rayon − réservé, articles hors
+       ligne, box par leurs sachets, pré-commandes hors stock). Le 04/12,
+       un article masqué à sa rupture était sauté ici sans rien dire :
+       16 articles / 51,76 € au panier, 8 / 31,56 € chez Stripe. */
+    const ajustements = await verifierPanier(items, b, { reserve, lots });
+    if (ajustements.length) return refusStock(ajustements, langue);
+
     const giftClaims: Array<{ id: string; offer_id?: string }> = [];
     /* Box (migration 054) : ce sont leurs sachets qui sont en rayon. On
-       cumule ici la demande du panier par sachet — box ET achats à
-       l'unité — pour la confronter au disponible après la boucle. Une
-       box et le même sachet à l'unité se disputent la même étagère. */
+       cumule la demande du panier par sachet — box ET achats à l'unité —
+       pour les cadeaux, plus bas : un cadeau ne prend pas la boîte que
+       le panier paie déjà. */
     const demandeSachets: Record<string, number> = {};
-    const boxDuPanier: Array<{ id: string; name: string; qty: number }> = [];
+    // Lignes devenues introuvables entre la vérification et la lecture ci-dessous.
+    const disparues: number[] = [];
 
-    for (const item of items) {
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
       // Les cadeaux (offerts) sont mis de côté : validés + ajoutés à 0 € après le sous-total.
       if (item && item.gift) { giftClaims.push({ id: item.id, ...(typeof item.offer_id === 'string' ? { offer_id: item.offer_id } : {}) }); continue; }
       const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id);
@@ -280,56 +304,26 @@ export async function POST(req: NextRequest) {
       let q = supabaseAdmin.from('products').select('*, product_variants(*), categories(discount_type, discount_value, discount_start, discount_end)').eq('is_active', true).eq('boutique_id', b);
       q = isUUID ? q.eq('id', item.id) : q.eq('sort_order', sortOrder);
       const { data: product } = await q.maybeSingle();
-      if (!product) {
-        /* Article qui n'est plus en ligne (masqué à la rupture, désactivé) :
-           le panier du client en garde une copie et l'affiche toujours. Le
-           sauter faisait payer le reste sans prévenir, ou — seul au panier —
-           échouer le paiement sur un message générique (« réessayez »), sans
-           fin. On le signale comme épuisé : le panier sait l'afficher. */
-        let hl = supabaseAdmin.from('products').select('name_fr').eq('boutique_id', b);
-        hl = isUUID ? hl.eq('id', item.id) : hl.eq('sort_order', sortOrder);
-        const { data: horsLigne } = await hl.maybeSingle();
-        stockErrors.push({
-          name: horsLigne?.name_fr || ARTICLE_INCONNU[langue],
-          available: 0,
-          requested: item.quantity,
-        });
-        continue;
-      }
+      /* Vérifié hors ligne juste au-dessus : seul un article masqué entre-
+         temps arrive ici. Jamais sauté en silence — refus plus bas. */
+      if (!product) { disparues.push(index); continue; }
       if (product.pickup_only) hasPickupOnly = true;
       if (product.frais === true) hasFrais = true;
 
-      /* Contrôle de stock côté serveur (l'UI peut être contournée).
-         On compare au DISPONIBLE — stock physique moins ce qui est déjà
-         dû à des commandes payées non expédiées. Comparer au stock brut
-         laisserait vendre deux fois la même boîte : elle est encore en
-         rayon, mais elle appartient déjà à quelqu'un. */
       /* Pré-commande (migration 065) : vendue SANS stock jusqu'à sa date de
-         fin — on achète d'après les commandes reçues. Elle n'entre ni dans
-         le contrôle de stock ni dans la demande par sachet : elle ne doit
-         pas prendre l'étagère des articles vendus en stock. */
+         fin — on achète d'après les commandes reçues. Elle n'entre pas dans
+         la demande par sachet : elle ne prend pas l'étagère des articles
+         vendus en stock. */
       const precommande = precommandeActive(product);
       const compoBox = lots[product.id];
       if (precommande) {
-        // rien à confronter au disponible
+        // rien sur l'étagère
       } else if (compoBox) {
         for (const it of compoBox) {
           demandeSachets[it.product_id] = (demandeSachets[it.product_id] || 0) + it.qty * item.quantity;
         }
-        boxDuPanier.push({ id: product.id, name: product.name_fr || product.id, qty: item.quantity });
       } else {
         demandeSachets[product.id] = (demandeSachets[product.id] || 0) + item.quantity;
-      }
-
-      if (!precommande && !compoBox && product.track_stock === true && typeof product.stock === 'number') {
-        const dispo = product.stock - (reserve[product.id] || 0);
-        if (dispo <= 0 || item.quantity > dispo) {
-          stockErrors.push({
-            name: product.name_fr || product.id,
-            available: Math.max(0, dispo),
-            requested: item.quantity,
-          });
-        }
       }
 
       const variant = item.variant
@@ -374,46 +368,29 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Panier fait seulement d'articles hors ligne : leur liste part plus bas (OUT_OF_STOCK).
-    if (lineItems.length === 0 && stockErrors.length === 0) {
+    /* Article masqué entre la vérification et sa lecture : on revérifie
+       pour le nommer, et on refuse — le client verrait sinon un montant
+       plus bas chez Stripe que dans son panier. */
+    if (disparues.length) {
+      const encore = await verifierPanier(items, b, { reserve, lots });
+      return refusStock(encore.length ? encore : disparues.map(index => ({
+        index, id: String(items[index].id), product_id: null, demande: items[index].quantity, max: 0,
+        nom: { fr: 'Un article de votre panier', en: 'An item in your basket', sv: 'En vara i din varukorg' },
+        ...(items[index].variant ? { variant: String(items[index].variant) } : {}),
+      })), langue);
+    }
+
+    if (lineItems.length === 0) {
       return NextResponse.json({ error: 'Produits introuvables' }, { status: 400, headers: CORS });
     }
 
-    // Stock insuffisant → on refuse la commande AVANT tout paiement.
-    /* Box : chaque sachet doit couvrir TOUTE la demande du panier. Si un
-       sachet manque, c'est la box qui est refusée (le client ne voit pas
-       ses composants), avec le nombre de box encore possibles. */
-    if (boxDuPanier.length) {
-      const ids = Object.keys(demandeSachets);
-      const { data: sachets } = await supabaseAdmin
-        .from('products').select('id, name_fr, stock, track_stock').in('id', ids);
-      const parId = Object.fromEntries((sachets || []).map((p: any) => [p.id, p]));
-      const dispoSachet = (id: string): number | null => {
-        const p = parId[id];
-        if (!p || p.track_stock !== true || typeof p.stock !== 'number') return null;
-        return p.stock - (reserve[id] || 0);
-      };
-      for (const bx of boxDuPanier) {
-        let possibles: number | null = null;
-        for (const it of lots[bx.id]) {
-          const d = dispoSachet(it.product_id);
-          if (d === null) continue;
-          /* Ce que le reste du panier prend déjà sur ce sachet. */
-          const autres = (demandeSachets[it.product_id] || 0) - it.qty * bx.qty;
-          const p = Math.floor(Math.max(0, d - autres) / it.qty);
-          possibles = possibles === null ? p : Math.min(possibles, p);
-        }
-        if (possibles !== null && bx.qty > possibles) {
-          stockErrors.push({ name: bx.name, available: possibles, requested: bx.qty });
-        }
-      }
-    }
-
-    if (stockErrors.length > 0) {
-      return NextResponse.json(
-        { error: 'Stock insuffisant pour un ou plusieurs articles.', code: 'OUT_OF_STOCK', items: stockErrors },
-        { status: 409, headers: CORS },
-      );
+    /* Le sous-total que le panier affichait : un écart veut dire que le
+       client va lire chez Stripe un autre montant que chez nous. Le prix
+       du serveur fait foi ; l'écart est écrit dans les logs pour qu'on
+       le voie (prix en cache, remise mal recopiée…). */
+    const affiche = Number(body.sous_total);
+    if (Number.isFinite(affiche) && Math.abs(affiche - subtotal) > 0.01) {
+      console.warn('[checkout] écart panier/serveur', JSON.stringify({ affiche, serveur: Math.round(subtotal * 100) / 100, lignes: orderLines.map(l => [l.product_id, l.qty, l.price]) }));
     }
 
     // ── Cadeau offert : validé 100% côté serveur (impossible de forcer un produit gratuit) ──

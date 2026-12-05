@@ -57,9 +57,26 @@ export async function GET(req: NextRequest) {
 
   let lignes: any[] = [];
   try { lignes = typeof o.lines === 'string' ? JSON.parse(o.lines) : (o.lines || []); } catch {}
-  const items = (Array.isArray(lignes) ? lignes : [])
+  let items = (Array.isArray(lignes) ? lignes : [])
     .filter(l => l?.product_id && (Number(l.price) || 0) > 0)   // les cadeaux se regagnent au checkout
-    .map(l => ({ id: l.product_id, qty: Math.max(1, Math.trunc(Number(l.qty) || 1)) }));
+    .map(l => ({ id: String(l.product_id), qty: Math.max(1, Math.trunc(Number(l.qty) || 1)) }));
+
+  /* Le panier abandonné a pu perdre des articles depuis (rupture,
+     masqués du site) : seul ce qui reste en vente revient, quantités
+     ramenées au disponible, et `retires` dit au panier quoi annoncer
+     (« X n'est plus disponible et a été retiré de votre panier »).
+     Base illisible : le panier revient tel quel, il se revérifie à
+     l'affichage et au paiement. */
+  let retires: Array<{ nom: { fr: string; en: string; sv: string }; demande: number; max: number }> = [];
+  try {
+    const { verifierPanier } = await import('@/lib/panier-dispo');
+    const ajustements = await verifierPanier(items.map(i => ({ id: i.id, quantity: i.qty })), boutiqueDeRequete(req));
+    const max = new Map(ajustements.map(a => [a.index, a.max]));
+    items = items.map((it, i) => (max.has(i) ? { ...it, qty: max.get(i) as number } : it)).filter(it => it.qty > 0);
+    retires = ajustements.map(a => ({ nom: a.nom, demande: a.demande, max: a.max }));
+  } catch (e: any) {
+    console.error('[relance/panier] disponibilité illisible', e?.message || e);
+  }
 
   // Le point relais du brouillon, pour que le client n'ait plus qu'à payer.
   let relay_point: {
@@ -79,6 +96,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     deja_payee: !['pending', 'abandoned', 'cancelled'].includes(o.status),
     items,
+    retires,
     delivery_mode: o.delivery_mode || null,
     email: o.customer_email || null,
     relay_point,

@@ -19,6 +19,8 @@ import { resolveShipping, INTERNATIONAL_COUNTRIES } from '@/lib/shipping';
      · relance 2 — le lendemain matin, par le cron quotidien.
 
    Jamais plus de deux emails par panier, et aucun si :
+     · tous ses articles sont épuisés ou retirés de la vente (l'e-mail
+       ne montre que ceux qui restent en vente — lib/panier-dispo) ;
      · l'adresse s'est désinscrite ;
      · le client a commandé depuis (il a payé autrement, ou plus tard) ;
      · un panier plus récent existe pour la même adresse (on ne relance
@@ -293,8 +295,23 @@ export async function envoyerRelance(orderId: string, rang: Rang): Promise<Resul
     if (deja?.length) return passer('déjà relancé cette semaine');
   }
 
-  const lignesBrutes = parseLines(o.lines).filter(l => l?.product_id && (Number(l.price) || 0) > 0);
-  if (!lignesBrutes.length) return passer('panier vide');
+  const lignesPanier = parseLines(o.lines).filter(l => l?.product_id && (Number(l.price) || 0) > 0);
+  if (!lignesPanier.length) return passer('panier vide');
+
+  /* Articles passés en rupture depuis l'abandon : l'e-mail ne montre que
+     ce qui reste en vente (quantités ramenées au disponible), et un
+     panier entièrement épuisé n'est pas relancé — le lien ramènerait le
+     client sur un panier vide. Base illisible : rien n'est écrit, un
+     prochain passage réessaiera. */
+  let lignesBrutes: any[];
+  try {
+    const { lignesEnVente } = await import('@/lib/panier-dispo');
+    lignesBrutes = await lignesEnVente(lignesPanier, o.boutique_id || 'sc');
+  } catch (e: any) {
+    console.error('[relance-panier] disponibilité illisible', orderId, e?.message || e);
+    return { ok: false, raison: 'disponibilité illisible' };
+  }
+  if (!lignesBrutes.length) return passer('produits épuisés');
 
   // La prise : personne d'autre n'enverra cette relance.
   const maintenant = new Date().toISOString();
