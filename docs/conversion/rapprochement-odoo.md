@@ -45,7 +45,7 @@ Vérification reproductible depuis le backend, sur la référence du projet de p
 supabase db query --remote=<projet-production-verifie> --read-only --output json --file docs/conversion/rapprochement-odoo-clients.sql
 ```
 
-Cette lecture produit uniquement des agrégats. Les identifiants des pièces, commandes, produits et mouvements servent aux jointures internes et ne sont pas restitués.
+Par défaut, cette lecture produit uniquement des agrégats. Dans une copie utilisée au sein du périmètre opérationnel autorisé, passer `detail_prive` à `true` produit le rapprochement analytique par identifiant de commande, uniquement pour les sorties justifiables. Chaque ligne restitue les quantités couvertes et la base d’achat EUR avant arrondi final. Le coût rendu réalisé reste absent. Cette projection en lecture seule ne remplit aucun champ de commande et ne crée aucune écriture comptable.
 
 ## Sources des postes contributifs
 

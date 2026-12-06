@@ -1,5 +1,7 @@
--- Un SELECT, à exécuter avec db query --read-only. Sortie agrégée, sans pièce ni client individuel.
-WITH liens_achats AS (
+-- Un SELECT, à exécuter avec db query --read-only. L'identifiant de commande ne figure que dans le détail privé opt-in.
+WITH options AS (
+  SELECT false AS detail_prive
+), liens_achats AS (
   SELECT e.odoo_id, e.odoo_etat, e.date_piece, e.montant,
     p.id AS achat_id, p.number AS achat_ref, p.lines AS achat_lignes,
     r.number AS rec_ref, r.status AS rec_etat, r.lines AS rec_lignes,
@@ -114,6 +116,11 @@ WITH liens_achats AS (
         AND (j.delta IS NULL OR j.delta >= 0 OR j.simultanes <> 1 OR j.precedent IS DISTINCT FROM j.qty_before
           OR j.qty_after IS DISTINCT FROM (j.qty_before + j.delta) OR j.qty_after < 0)
     )
+), bases_achat_par_commande AS (
+  SELECT order_id, count(*) AS sorties_justifiees, sum(-delta) AS unites_justifiees,
+    sum(base_achat_eur_indicative) AS base_achat_indicative_eur
+  FROM sorties_a_entree_unique
+  GROUP BY order_id
 ), commandes_tracees AS (
   SELECT DISTINCT o.* FROM commandes o JOIN sorties s ON s.order_id = o.id
 ), pieces_clients AS (
@@ -152,6 +159,16 @@ WITH liens_achats AS (
   GROUP BY p.order_id HAVING count(DISTINCT p.odoo_id) = count(*)
 )
 SELECT jsonb_build_object(
+  'detail_commandes_prive', CASE WHEN (SELECT detail_prive FROM options) THEN (
+    SELECT jsonb_agg(jsonb_build_object(
+      'order_id', b.order_id,
+      'sorties_justifiees', b.sorties_justifiees,
+      'unites_justifiees', b.unites_justifiees,
+      'base_achat_indicative_eur', b.base_achat_indicative_eur,
+      'cout_rendu_realise_eur', NULL
+    ) ORDER BY b.order_id)
+    FROM bases_achat_par_commande b
+  ) ELSE NULL END,
   'achats', (SELECT jsonb_build_object(
     'pieces_tous_etats_lies_sans_ambiguite', (SELECT count(*) FROM liens_achats WHERE nb_pieces = 1 AND nb_liens_achat = 1),
     'enveloppe_tous_etats_eur', (SELECT sum(abs(montant)) FROM liens_achats WHERE nb_pieces = 1 AND nb_liens_achat = 1),
