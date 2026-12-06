@@ -85,7 +85,7 @@ export const DRAPEAUX: Drapeau[] = [
     n: 8, code: 'enregistrement_panier', fonction: 'Enregistrement de panier (prépare la reprise)',
     cles: [{ nom: 'CONVERSION_CART_REGISTRATION_MODE', role: 'activation', valeurs: ['live'], valeursRecette: ['test'] }, { nom: 'CONVERSION_CART_ALLOWED_ORIGIN', role: 'reglage' }],
     vitrine: ['conversionCartRegistration'], dependances: 'Finalité « reprise » (n° 9)', decision: 'no_go',
-    motif: 'Aucune collecte d’adresse sans finalité active.',
+    motif: 'Aucune collecte d’adresse sans finalité active. L’identifiant de panier naît aujourd’hui à la création du panier, sans consentement, et sert à la cohorte panier → commande : hors exemption CNIL. Il doit naître au paiement, ou après consentement, avant tout passage à live (revue commune avec Growth).',
   },
   {
     n: 9, code: 'reprise_relances', fonction: 'Reprise de panier et relances conformes R1 / R2 (C12)',
