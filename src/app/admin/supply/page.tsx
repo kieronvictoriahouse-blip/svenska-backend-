@@ -1,0 +1,450 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { adminFetch } from '@/lib/auth-client';
+import { T, BADGE, type BadgeTone } from '@/lib/admin-theme';
+
+/* ═══════════════════════════════════════════════════════════════
+   SUPPLY CHAIN & FINANCE (moteur S00–S13)
+
+   Un seul écran à onglets. Tout ce qui s'affiche vient du schéma
+   supply (faits datés, sourcés, avec leur fiabilité). Rien ici ne paie,
+   ne commande, ne déclare : les boutons calculent, enregistrent une
+   décision du titulaire, ou lancent une tâche de calcul à la main.
+   Un chiffre manquant s'affiche « manquant », jamais 0.
+   ═══════════════════════════════════════════════════════════════ */
+
+type Onglet = 'synthese' | 'anomalies' | 'stock' | 'achats' | 'outils' | 'questions' | 'assistant' | 'taches' | 'reglages';
+const ONGLETS: Array<[Onglet, string]> = [
+  ['synthese', 'Synthèse'], ['anomalies', 'Anomalies'], ['stock', 'Stock & demande'], ['achats', 'Achats'],
+  ['outils', 'Tournée & simulation'], ['questions', 'Questions'], ['assistant', 'Assistant d’achat'], ['taches', 'Tâches'], ['reglages', 'Saisies & réglages'],
+];
+
+const eurMinor = (m: number | null | undefined) => m === null || m === undefined ? 'manquant'
+  : (Number(m) / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+const eur = (n: number | null | undefined) => n === null || n === undefined || !Number.isFinite(Number(n)) ? '—'
+  : Number(n).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+const jour = (d?: string | null) => d ? new Date(d).toLocaleDateString('fr-FR') : '—';
+const FIAB: Record<string, BadgeTone> = { A: 'green', B: 'blue', C: 'amber', D: 'orange', M: 'red' };
+const GRAV: Record<string, BadgeTone> = { haute: 'red', moyenne: 'amber', basse: 'blue', info: 'gray' };
+
+function Badge({ tone, children }: { tone: BadgeTone; children: React.ReactNode }) {
+  const b = BADGE[tone];
+  return <span style={{ background: b.bg, color: b.fg, borderRadius: 999, padding: '2px 8px', fontSize: 11, fontWeight: 600, whiteSpace: 'nowrap' }}>{children}</span>;
+}
+function Carte({ titre, children, droite }: { titre: string; children: React.ReactNode; droite?: React.ReactNode }) {
+  return (
+    <section style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 10, padding: 14, marginBottom: 12 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+        <h2 style={{ fontSize: 14, margin: 0, color: T.ink }}>{titre}</h2>{droite}
+      </div>
+      {children}
+    </section>
+  );
+}
+const bouton: React.CSSProperties = { border: `1px solid ${T.borderField}`, background: '#fff', borderRadius: 8, padding: '6px 12px', fontSize: 13, cursor: 'pointer', minHeight: 36 };
+const boutonPlein: React.CSSProperties = { ...bouton, background: T.ink, color: '#fff', border: 'none' };
+const champ: React.CSSProperties = { border: `1px solid ${T.borderField}`, borderRadius: 8, padding: '6px 8px', fontSize: 13, minHeight: 36 };
+const table: React.CSSProperties = { width: '100%', borderCollapse: 'collapse', fontSize: 12.5 };
+const th: React.CSSProperties = { textAlign: 'left', color: T.text3, fontWeight: 600, padding: '6px 6px', borderBottom: `1px solid ${T.border}` };
+const td: React.CSSProperties = { padding: '6px 6px', borderBottom: `1px solid ${T.borderFaint}`, verticalAlign: 'top' };
+
+async function appel(url: string, init?: RequestInit) {
+  const r = await adminFetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Erreur ${r.status}`);
+  return j;
+}
+
+export default function SupplyPage() {
+  const [onglet, setOnglet] = useState<Onglet>('synthese');
+  const [d, setD] = useState<any>(null);
+  const [erreur, setErreur] = useState('');
+  const [message, setMessage] = useState('');
+  const dire = (m: string) => { setMessage(m); setTimeout(() => setMessage(''), 5000); };
+
+  async function charger() {
+    setErreur('');
+    try { setD(await appel('/api/supply/tableau')); } catch (e: any) { setErreur(e.message); }
+  }
+  useEffect(() => { charger(); }, []);
+
+  return (
+    <div style={{ padding: 16, maxWidth: 1200, margin: '0 auto' }}>
+      <h1 style={{ fontSize: 20, margin: '0 0 4px', color: T.ink }}>Supply Chain & Finance</h1>
+      <p style={{ fontSize: 12.5, color: T.text3, margin: '0 0 12px' }}>
+        Calculs et propositions seulement : aucun achat, paiement, virement ni déclaration n’est exécuté par le moteur.
+      </p>
+      <nav style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+        {ONGLETS.map(([k, l]) => (
+          <button key={k} onClick={() => setOnglet(k)} style={k === onglet ? boutonPlein : bouton}>{l}</button>
+        ))}
+      </nav>
+      {message && <div style={{ background: '#EEF4EC', border: `1px solid ${T.border}`, padding: 8, borderRadius: 8, marginBottom: 10, fontSize: 13 }}>{message}</div>}
+      {erreur && <Carte titre="Moteur indisponible"><p style={{ fontSize: 13 }}>{erreur}</p>
+        <p style={{ fontSize: 12, color: T.text3 }}>Migrations 300–309 non appliquées, ou schéma « supply » non exposé dans l’API Supabase.</p></Carte>}
+      {d && onglet === 'synthese' && <Synthese d={d} />}
+      {d && onglet === 'anomalies' && <Anomalies d={d} recharger={charger} dire={dire} />}
+      {d && onglet === 'stock' && <Stock d={d} />}
+      {onglet === 'achats' && <Achats dire={dire} />}
+      {onglet === 'outils' && <Outils />}
+      {onglet === 'questions' && <Questions />}
+      {onglet === 'assistant' && <Assistant dire={dire} />}
+      {d && onglet === 'taches' && <Taches d={d} recharger={charger} />}
+      {d && onglet === 'reglages' && <Reglages d={d} recharger={charger} dire={dire} />}
+    </div>
+  );
+}
+
+/* ─── Synthèse ───────────────────────────────────────────────── */
+function Synthese({ d }: { d: any }) {
+  const tr = d.tresorerie;
+  const bloc = d.rapport?.bloc;
+  const faits: any[] = d.faits || [];
+  return (
+    <>
+      <Carte titre={`Trésorerie au ${jour(tr?.au)}`} droite={tr && <Badge tone={FIAB[tr.fiabilite] || 'gray'}>fiabilité {tr.fiabilite}</Badge>}>
+        {!tr ? <p style={{ fontSize: 13 }}>Pas encore calculée : lancer la tâche « supply.tresorerie ».</p> : (
+          <>
+            <div style={{ fontSize: 22, fontWeight: 700 }}>{eurMinor(tr.disponible_minor)}</div>
+            <div style={{ fontSize: 12, color: T.text3, marginBottom: 8 }}>
+              Disponible prudent {tr.statut === 'manquant' ? `— partiel connu : ${eurMinor(tr.partiel_minor)} ; manque : ${(tr.manquants || []).join(', ')}` : ''}
+            </div>
+            <table style={table}><tbody>
+              {(tr.composantes || []).map((c: any, i: number) => (
+                <tr key={i}><td style={td}>{c.signe < 0 ? '−' : '+'} {c.libelle}</td><td style={td}>{eurMinor(c.minor)}</td>
+                  <td style={td}><Badge tone={FIAB[c.fiabilite] || 'gray'}>{c.statut} · {c.fiabilite}</Badge></td><td style={{ ...td, color: T.text3 }}>{c.source}{c.ref ? ` (${c.ref})` : ''}</td></tr>
+              ))}
+            </tbody></table>
+            {(tr.projection || []).length > 0 && (
+              <table style={{ ...table, marginTop: 10 }}>
+                <thead><tr><th style={th}>Horizon</th><th style={th}>Certain</th><th style={th}>Certain + probable</th><th style={th}>Point bas</th><th style={th}>Pipeline (hors calcul)</th></tr></thead>
+                <tbody>{tr.projection.map((p: any) => (
+                  <tr key={p.horizon}><td style={td}>{p.horizon} j</td><td style={td}>{eurMinor(p.soldeCertainMinor)}</td><td style={td}>{eurMinor(p.soldeProbableMinor)}</td>
+                    <td style={td}>{eurMinor(p.creuxMinor)} le {jour(p.creuxLe)}</td><td style={td}>{eurMinor(p.pipelineMinor)}</td></tr>
+                ))}</tbody>
+              </table>
+            )}
+          </>
+        )}
+      </Carte>
+      {bloc && (
+        <Carte titre={`Bloc du rapport du matin — ${jour(bloc.jour)}`}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: 8, fontSize: 13 }}>
+            <div>CA veille<br /><b>{eurMinor(bloc.caVeilleMinor)}</b></div>
+            <div>CA du mois<br /><b>{eurMinor(bloc.caMoisMinor)}</b></div>
+            <div>Provision URSSAF<br /><b>{eurMinor(bloc.provisionUrssafMinor)}</b></div>
+            <div>Budget d’achat<br /><b>{eurMinor(bloc.budgetAchatMinor)}</b></div>
+            <div>Ruptures imminentes<br /><b>{bloc.rupturesImminentes}</b></div>
+            <div>Stocks dormants (60 j)<br /><b>{bloc.stocksDormants}</b></div>
+            <div>Anomalies hautes / moyennes<br /><b>{bloc.anomaliesOuvertes?.haute} / {bloc.anomaliesOuvertes?.moyenne}</b></div>
+          </div>
+          {bloc.manquants?.length > 0 && <p style={{ fontSize: 12, color: T.text3 }}>Manquants : {bloc.manquants.join(', ')}</p>}
+        </Carte>
+      )}
+      <Carte titre={`Faits (${faits.length})`}>
+        <div style={{ overflowX: 'auto' }}><table style={table}>
+          <thead><tr><th style={th}>Clé</th><th style={th}>Valeur</th><th style={th}>Statut</th><th style={th}>Source</th><th style={th}>Période</th><th style={th}>Mis à jour</th></tr></thead>
+          <tbody>{faits.map(f => (
+            <tr key={f.id}><td style={td}>{f.cle}</td>
+              <td style={td}>{f.montant_minor !== null ? eurMinor(f.montant_minor) : f.quantite !== null ? Number(f.quantite).toLocaleString('fr-FR') : 'manquant'}</td>
+              <td style={td}><Badge tone={FIAB[f.fiabilite] || 'gray'}>{f.statut} · {f.fiabilite}</Badge></td>
+              <td style={{ ...td, color: T.text3 }}>{f.source}</td><td style={td}>{f.periode_debut ? jour(f.periode_debut) + ' → ' : ''}{jour(f.periode_fin)}</td><td style={td}>{jour(f.maj_le)}</td></tr>
+          ))}</tbody>
+        </table></div>
+      </Carte>
+    </>
+  );
+}
+
+/* ─── Anomalies ──────────────────────────────────────────────── */
+function Anomalies({ d, recharger, dire }: { d: any; recharger: () => void; dire: (m: string) => void }) {
+  async function qualifier(id: number, etat: string) {
+    const explication = etat === 'expliquee' ? window.prompt('Explication (sans donnée personnelle) :') : null;
+    if (etat === 'expliquee' && !explication) return;
+    try { await appel('/api/supply/anomalies', { method: 'POST', body: JSON.stringify({ id, etat, explication }) }); dire('Anomalie mise à jour'); recharger(); }
+    catch (e: any) { dire(e.message); }
+  }
+  const liste: any[] = d.anomalies || [];
+  return (
+    <Carte titre={`Anomalies ouvertes ou expliquées (${liste.length})`}>
+      <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Le moteur ne corrige jamais une source. « Corrigée » signifie que vous l’avez corrigée vous-même.</p>
+      <div style={{ overflowX: 'auto' }}><table style={table}>
+        <thead><tr><th style={th}>Gravité</th><th style={th}>Objet</th><th style={th}>Montant</th><th style={th}>Vue</th><th style={th}>État</th><th style={th}></th></tr></thead>
+        <tbody>{liste.map(a => (
+          <tr key={a.id}>
+            <td style={td}><Badge tone={GRAV[a.gravite] || 'gray'}>{a.gravite}</Badge></td>
+            <td style={td}>{a.objet}<details><summary style={{ fontSize: 11, color: T.text3, cursor: 'pointer' }}>preuve</summary>
+              <pre style={{ fontSize: 11, whiteSpace: 'pre-wrap', margin: 0 }}>{JSON.stringify(a.preuve, null, 1)}</pre></details>
+              {a.explication && <div style={{ fontSize: 11.5, color: T.text2 }}>Explication : {a.explication}</div>}</td>
+            <td style={td}>{a.montant_minor === null ? '—' : eurMinor(a.montant_minor)}</td>
+            <td style={td}>{jour(a.vue_premiere)} → {jour(a.vue_derniere)}</td>
+            <td style={td}>{a.etat}</td>
+            <td style={{ ...td, whiteSpace: 'nowrap' }}>
+              <button style={bouton} onClick={() => qualifier(a.id, 'expliquee')}>Expliquer</button>{' '}
+              <button style={bouton} onClick={() => qualifier(a.id, 'corrigee_titulaire')}>Corrigée</button>{' '}
+              <button style={bouton} onClick={() => qualifier(a.id, 'ignoree')}>Ignorer</button>
+            </td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+    </Carte>
+  );
+}
+
+/* ─── Stock & demande ────────────────────────────────────────── */
+function Stock({ d }: { d: any }) {
+  const ds = d.disponibilite || {};
+  return (
+    <>
+      <Carte titre="Disponibilité (journal de publication + stock rejoué)">
+        <p style={{ fontSize: 13, margin: 0 }}>
+          Produits suivis : {ds.produits ?? 0}. État actuel : {Object.entries(ds.etatsActuels || {}).map(([k, v]) => `${k} ${v}`).join(' · ') || '—'}.
+        </p>
+        <p style={{ fontSize: 13 }}>Jours-produits sur 90 jours : {Object.entries(ds.jours90 || {}).map(([k, v]) => `${k} ${v}`).join(' · ')}.</p>
+        <p style={{ fontSize: 12, color: T.text3 }}>« unknown » : du stock, aucune vente, et une publication encore inconnue (avant la mise en place du journal).</p>
+      </Carte>
+      <Carte titre="Demande à 30 jours (scénarios sur la prévision PIE)">
+        <div style={{ overflowX: 'auto' }}><table style={table}>
+          <thead><tr><th style={th}>Produit</th><th style={th}>Prudent</th><th style={th}>Central</th><th style={th}>Optimiste</th><th style={th}>Confiance</th><th style={th}>Censurée</th></tr></thead>
+          <tbody>{(d.scenarios || []).map((s: any) => (
+            <tr key={s.product_id}><td style={td}>{s.nom}</td><td style={td}>{s.prudent}</td><td style={td}><b>{s.central}</b></td><td style={td}>{s.optimiste}</td>
+              <td style={td}><Badge tone={s.confiance === 'haute' ? 'green' : s.confiance === 'moyenne' ? 'amber' : 'red'}>{s.confiance}</Badge></td>
+              <td style={td}>{s.censure ? 'oui (plancher)' : 'non'}</td></tr>
+          ))}</tbody>
+        </table></div>
+      </Carte>
+    </>
+  );
+}
+
+/* ─── Achats ─────────────────────────────────────────────────── */
+function Achats({ dire }: { dire: (m: string) => void }) {
+  const [liste, setListe] = useState<any[]>([]);
+  const [budget, setBudget] = useState('');
+  const [calcul, setCalcul] = useState<any>(null);
+  const [occupe, setOccupe] = useState(false);
+  async function charger() { try { setListe((await appel('/api/supply/achats')).propositions || []); } catch (e: any) { dire(e.message); } }
+  useEffect(() => { charger(); }, []);
+  async function proposer() {
+    setOccupe(true);
+    try {
+      const r = await appel('/api/supply/achats', { method: 'POST', body: JSON.stringify(budget ? { budget_eur: Number(budget.replace(',', '.')) } : {}) });
+      setCalcul(r); charger();
+    } catch (e: any) { dire(e.message); } finally { setOccupe(false); }
+  }
+  async function decider(id: number, statut: string) {
+    if (!window.confirm(`Passer la proposition ${id} en « ${statut} » ?`)) return;
+    try { await appel(`/api/supply/achats/${id}`, { method: 'POST', body: JSON.stringify({ statut }) }); charger(); } catch (e: any) { dire(e.message); }
+  }
+  const suivants: Record<string, string[]> = {
+    proposee: ['validee_titulaire', 'abandonnee'], attendre: ['validee_titulaire', 'abandonnee'], budget_inconnu: ['abandonnee'],
+    validee_titulaire: ['envoyee_assistant', 'commandee_manuellement', 'abandonnee'], envoyee_assistant: ['commandee_manuellement', 'abandonnee'],
+  };
+  return (
+    <>
+      <Carte titre="Calculer une proposition d’achat">
+        <p style={{ fontSize: 12.5, color: T.text3, marginTop: 0 }}>Budget vide = budget calculé par la trésorerie (S07). Répartition 65 / 25 / 10 (réassort, croissance, tests). Le moteur ne commande rien.</p>
+        <input style={champ} placeholder="Budget en € (facultatif)" value={budget} onChange={e => setBudget(e.target.value)} />{' '}
+        <button style={boutonPlein} disabled={occupe} onClick={proposer}>{occupe ? 'Calcul…' : 'Proposer'}</button>
+        {calcul && (
+          <div style={{ marginTop: 10, fontSize: 13 }}>
+            <b>{calcul.statut}</b> — dépense {eur(calcul.depense)} sur {eur(calcul.budget)} {calcul.motif ? `(${calcul.motif})` : ''}
+            <table style={{ ...table, marginTop: 6 }}><thead><tr><th style={th}>Produit</th><th style={th}>Enveloppe</th><th style={th}>Qté</th><th style={th}>Coût</th><th style={th}>Marge attendue</th></tr></thead>
+              <tbody>{(calcul.choix || []).map((c: any) => (
+                <tr key={c.id}><td style={td}>{c.nom}</td><td style={td}>{c.enveloppe}</td><td style={td}>{c.quantite}</td><td style={td}>{eur(c.cout)}</td><td style={td}>{eur(c.margeAttendue)}</td></tr>
+              ))}</tbody></table>
+          </div>
+        )}
+      </Carte>
+      <Carte titre="Propositions récentes">
+        <table style={table}><thead><tr><th style={th}>N°</th><th style={th}>Du</th><th style={th}>Statut</th><th style={th}>Dépense / budget</th><th style={th}>Lignes</th><th style={th}>Décision</th></tr></thead>
+          <tbody>{liste.map(p => (
+            <tr key={p.id}><td style={td}>{p.id}</td><td style={td}>{jour(p.calcule_le)}</td><td style={td}>{p.statut}</td>
+              <td style={td}>{eurMinor(p.depense_minor)} / {eurMinor(p.budget_minor)}</td><td style={td}>{(p.lignes || []).length}</td>
+              <td style={{ ...td, whiteSpace: 'nowrap' }}>{(suivants[p.statut] || []).map(s => <button key={s} style={{ ...bouton, marginRight: 4 }} onClick={() => decider(p.id, s)}>{s}</button>)}</td></tr>
+          ))}</tbody></table>
+      </Carte>
+    </>
+  );
+}
+
+/* ─── Outils : tournée et simulation ─────────────────────────── */
+function Outils() {
+  const [valeur, setValeur] = useState('750');
+  const [kg, setKg] = useState('');
+  const [tournee, setTournee] = useState<any>(null);
+  const [h, setH] = useState<Record<string, string>>({
+    tauxAchat: '0.60', tauxFraisPaiement: '0.0257', tauxExpedition: '0.05', tauxEmballage: '0.02',
+    chargesFixesMensuelles: '150', panierMoyen: '35', valeurTournee: '750', minutesPreparationCommande: '6',
+  });
+  const [sim, setSim] = useState<any>(null);
+  const [err, setErr] = useState('');
+  async function calculerTournee() {
+    setErr('');
+    try { setTournee(await appel('/api/supply/outils', { method: 'POST', body: JSON.stringify({ outil: 'tournee', valeur_eur: Number(valeur), kg: kg ? Number(kg.replace(',', '.')) : null }) })); }
+    catch (e: any) { setErr(e.message); }
+  }
+  async function simuler() {
+    setErr('');
+    try { setSim(await appel('/api/supply/outils', { method: 'POST', body: JSON.stringify({ outil: 'simulation', hypotheses: Object.fromEntries(Object.entries(h).map(([k, v]) => [k, Number(String(v).replace(',', '.'))])) }) })); }
+    catch (e: any) { setErr(e.message); }
+  }
+  return (
+    <>
+      {err && <p style={{ color: T.orange, fontSize: 13 }}>{err}</p>}
+      <Carte titre="Coût d’une tournée Suède → France (S05)">
+        <input style={champ} value={valeur} onChange={e => setValeur(e.target.value)} /> € de marchandises{' '}
+        <input style={champ} placeholder="poids pesé en kg (facultatif)" value={kg} onChange={e => setKg(e.target.value)} />{' '}
+        <button style={boutonPlein} onClick={calculerTournee}>Calculer</button>
+        {tournee && (
+          <div style={{ fontSize: 13, marginTop: 8 }}>
+            Poids {tournee.cout.kg} kg ({tournee.poids_statut}) · {tournee.cout.colis} colis · kilométrage {eur(tournee.cout.kilometrageEur)} · rémunération {eur(tournee.cout.remunerationEur)} ·
+            colis {eur(tournee.cout.colisEur)} · emballage {eur(tournee.cout.emballageEur)} → <b>{eur(tournee.cout.totalEur)}</b> ({(tournee.cout.tauxLogistique * 100).toFixed(1)} %)
+            <br />Palette : {tournee.cout.palette === 'manquant' ? 'manquant (aucun devis palette)' : JSON.stringify(tournee.cout.palette)}
+            <br />Grille : minimum à 30 % = {eur(tournee.grille.minimumEur)} · optimum = {eur(tournee.grille.optimumEur)}
+          </div>
+        )}
+      </Carte>
+      <Carte titre="Simulation par niveau de chiffre d’affaires (S12)">
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Valeurs préremplies = hypothèses à remplacer par vos chiffres (seul le taux Stripe 2,57 % est mesuré).</p>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 6 }}>
+          {Object.keys(h).map(k => <label key={k} style={{ fontSize: 12 }}>{k}<br /><input style={{ ...champ, width: '100%' }} value={h[k]} onChange={e => setH({ ...h, [k]: e.target.value })} /></label>)}
+        </div>
+        <button style={{ ...boutonPlein, marginTop: 8 }} onClick={simuler}>Simuler</button>
+        {sim && (
+          <div style={{ overflowX: 'auto' }}><table style={{ ...table, marginTop: 8 }}>
+            <thead><tr><th style={th}>CA / mois</th><th style={th}>Commandes</th><th style={th}>Tournées</th><th style={th}>URSSAF</th><th style={th}>Marge contributive</th><th style={th}>Résultat</th><th style={th}>Alertes</th></tr></thead>
+            <tbody>{sim.resultats.map((r: any) => (
+              <tr key={r.caMensuel}><td style={td}>{eur(r.caMensuel)}</td><td style={td}>{r.commandesMois}</td><td style={td}>{r.tourneesMois}</td><td style={td}>{eur(r.urssafMois)}</td>
+                <td style={td}>{eur(r.margeContributiveMois)}</td><td style={td}><b>{eur(r.resultatMois)}</b></td>
+                <td style={td}>{r.alertes.map((a: any) => <div key={a.code} style={{ fontSize: 11.5 }}>{a.message}</div>)}</td></tr>
+            ))}</tbody>
+          </table></div>
+        )}
+      </Carte>
+    </>
+  );
+}
+
+/* ─── Questions de direction ─────────────────────────────────── */
+function Questions() {
+  const [q, setQ] = useState('');
+  const [r, setR] = useState<any>(null);
+  const [err, setErr] = useState('');
+  async function demander() {
+    setErr('');
+    try { setR(await appel('/api/supply/question', { method: 'POST', body: JSON.stringify({ question: q }) })); } catch (e: any) { setErr(e.message); }
+  }
+  return (
+    <Carte titre="Poser une question">
+      <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Réponse calculée à partir des faits, sans IA. Exemples : « Combien dois-je provisionner pour l’URSSAF ? », « Combien puis-je investir cette semaine ? ».</p>
+      <input style={{ ...champ, width: '100%' }} value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && demander()} />
+      <button style={{ ...boutonPlein, marginTop: 6 }} onClick={demander}>Demander</button>
+      {err && <p style={{ color: T.orange }}>{err}</p>}
+      {r && <pre style={{ whiteSpace: 'pre-wrap', fontSize: 13, background: T.surfaceAlt, padding: 10, borderRadius: 8 }}>{r.texte}</pre>}
+    </Carte>
+  );
+}
+
+/* ─── Assistant d'achat : jetons ─────────────────────────────── */
+function Assistant({ dire }: { dire: (m: string) => void }) {
+  const [etat, setEtat] = useState<any>(null);
+  const [f, setF] = useState({ acheteur_id: 'acheteuse-se', prenom: '', langue: 'sv', appareil: 'telephone-1' });
+  const [lien, setLien] = useState('');
+  async function charger() { try { setEtat(await appel('/api/supply/inkop/jetons')); } catch (e: any) { dire(e.message); } }
+  useEffect(() => { charger(); }, []);
+  async function emettre() {
+    try { const r = await appel('/api/supply/inkop/jetons', { method: 'POST', body: JSON.stringify(f) }); setLien(window.location.origin + r.lien); charger(); }
+    catch (e: any) { dire(e.message); }
+  }
+  async function revoquer(e: string) {
+    if (!window.confirm('Révoquer ce jeton ? Le téléphone perdra l’accès.')) return;
+    try { await appel('/api/supply/inkop/jetons?empreinte=' + e, { method: 'DELETE' }); charger(); } catch (x: any) { dire(x.message); }
+  }
+  return (
+    <>
+      <Carte titre="Accès de la personne qui achète en Suède">
+        {etat && !etat.configure && <p style={{ fontSize: 13, color: T.orange }}>Non configuré : variable SUPPLY_INKOP_SECRET absente côté serveur.</p>}
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Jeton de 30 jours au plus, limité à la liste d’achat et aux saisies. Il n’est montré qu’une fois.</p>
+        {(['acheteur_id', 'prenom', 'appareil'] as const).map(k => <input key={k} style={{ ...champ, marginRight: 6 }} placeholder={k} value={(f as any)[k]} onChange={e => setF({ ...f, [k]: e.target.value })} />)}
+        <select style={champ} value={f.langue} onChange={e => setF({ ...f, langue: e.target.value })}><option value="sv">sv</option><option value="fr">fr</option><option value="en">en</option></select>{' '}
+        <button style={boutonPlein} onClick={emettre}>Émettre un jeton</button>
+        {lien && <p style={{ fontSize: 12.5, wordBreak: 'break-all' }}>Lien à ouvrir sur le téléphone (une seule fois) : <b>{lien}</b></p>}
+      </Carte>
+      <Carte titre="Jetons émis">
+        <table style={table}><thead><tr><th style={th}>Empreinte</th><th style={th}>Acheteur</th><th style={th}>Appareil</th><th style={th}>Expire</th><th style={th}>Révoqué</th><th style={th}></th></tr></thead>
+          <tbody>{(etat?.jetons || []).map((j: any) => (
+            <tr key={j.empreinte_complete}><td style={td}>{j.empreinte}</td><td style={td}>{j.acheteurs?.prenom || j.acheteur_id}</td><td style={td}>{j.appareil}</td>
+              <td style={td}>{jour(j.expire_le)}</td><td style={td}>{j.revoque_le ? jour(j.revoque_le) : '—'}</td>
+              <td style={td}>{!j.revoque_le && <button style={bouton} onClick={() => revoquer(j.empreinte_complete)}>Révoquer</button>}</td></tr>
+          ))}</tbody></table>
+      </Carte>
+    </>
+  );
+}
+
+/* ─── Tâches ─────────────────────────────────────────────────── */
+function Taches({ d, recharger }: { d: any; recharger: () => void }) {
+  const [res, setRes] = useState<Record<string, any>>({});
+  async function lancer(code: string, simulation: boolean) {
+    setRes(r => ({ ...r, [code]: { statut: '…' } }));
+    try { const x = await appel('/api/supply/taches', { method: 'POST', body: JSON.stringify({ code, simulation }) }); setRes(r => ({ ...r, [code]: x })); if (!simulation) recharger(); }
+    catch (e: any) { setRes(r => ({ ...r, [code]: { statut: 'erreur', message: e.message } })); }
+  }
+  return (
+    <Carte titre="Tâches du moteur">
+      <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Aucune n’est planifiée tant que l’orchestrateur Growth ne les a pas inscrites (growth.jobs, moteur SUP). « Essai » calcule sans rien écrire.</p>
+      {(d.controles || []).length > 0 && <p style={{ color: T.orange, fontSize: 12.5 }}>Contrôles : {d.controles.join(' ; ')}</p>}
+      <table style={table}><thead><tr><th style={th}>Tâche</th><th style={th}>Module</th><th style={th}>Cadence</th><th style={th}></th><th style={th}>Dernier résultat</th></tr></thead>
+        <tbody>{(d.taches || []).map((t: any) => (
+          <tr key={t.code}><td style={td}>{t.code}<div style={{ fontSize: 11, color: T.text3 }}>{t.description}</div></td><td style={td}>{t.module}</td><td style={td}>{t.cadence}</td>
+            <td style={{ ...td, whiteSpace: 'nowrap' }}><button style={bouton} onClick={() => lancer(t.code, true)}>Essai</button>{' '}<button style={boutonPlein} onClick={() => lancer(t.code, false)}>Lancer</button></td>
+            <td style={{ ...td, fontSize: 11.5 }}>{res[t.code] ? `${res[t.code].statut}${res[t.code].message ? ' — ' + res[t.code].message : ''}${res[t.code].compteurs ? ' ' + JSON.stringify(res[t.code].compteurs) : ''}` : '—'}</td></tr>
+        ))}</tbody></table>
+    </Carte>
+  );
+}
+
+/* ─── Saisies et réglages ────────────────────────────────────── */
+function Reglages({ d, recharger, dire }: { d: any; recharger: () => void; dire: (m: string) => void }) {
+  const auj = new Date().toISOString().slice(0, 10);
+  const [banque, setBanque] = useState({ eur: '', au: auj });
+  const [dettes, setDettes] = useState({ eur: '', au: auj });
+  const [reserve, setReserve] = useState('');
+  async function enregistrer(cle: string, valeur: unknown) {
+    try { await appel('/api/supply/parametres', { method: 'POST', body: JSON.stringify({ cle, valeur }) }); dire('Enregistré : ' + cle); recharger(); }
+    catch (e: any) { dire(e.message); }
+  }
+  const p = Object.fromEntries((d.parametres || []).map((x: any) => [x.cle, x.valeur]));
+  return (
+    <>
+      <Carte titre="Solde bancaire (relevé)">
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Tant que la banque n’est pas lue automatiquement (décision D6), le solde du relevé saisi ici alimente la trésorerie. Au-delà de 7 jours, il ne compte plus comme réel.</p>
+        <input style={champ} placeholder="Solde en €" value={banque.eur} onChange={e => setBanque({ ...banque, eur: e.target.value })} />{' '}
+        <input style={champ} type="date" value={banque.au} onChange={e => setBanque({ ...banque, au: e.target.value })} />{' '}
+        <button style={boutonPlein} onClick={() => enregistrer('tresorerie.banque_releve', { eur: Number(banque.eur.replace(',', '.')), au: banque.au })}>Enregistrer</button>
+        <div style={{ fontSize: 12, marginTop: 6 }}>Actuel : {p['tresorerie.banque_releve'] ? `${eurMinor(p['tresorerie.banque_releve'].minor)} au ${jour(p['tresorerie.banque_releve'].au)}` : 'aucun'}</div>
+      </Carte>
+      <Carte titre="Factures fournisseurs ouvertes">
+        <input style={champ} placeholder="Total dû en €" value={dettes.eur} onChange={e => setDettes({ ...dettes, eur: e.target.value })} />{' '}
+        <input style={champ} type="date" value={dettes.au} onChange={e => setDettes({ ...dettes, au: e.target.value })} />{' '}
+        <button style={boutonPlein} onClick={() => enregistrer('tresorerie.dettes_fournisseurs', { eur: Number(dettes.eur.replace(',', '.')), au: dettes.au })}>Enregistrer</button>
+        <div style={{ fontSize: 12, marginTop: 6 }}>Actuel : {p['tresorerie.dettes_fournisseurs'] ? `${eurMinor(p['tresorerie.dettes_fournisseurs'].minor)} au ${jour(p['tresorerie.dettes_fournisseurs'].au)}` : 'aucun (la trésorerie reste « manquante »)'}</div>
+      </Carte>
+      <Carte titre="Réserve de sécurité">
+        <input style={champ} placeholder="€" value={reserve} onChange={e => setReserve(e.target.value)} />{' '}
+        <button style={boutonPlein} onClick={() => enregistrer('tresorerie.reserve_eur', Number(reserve.replace(',', '.')))}>Enregistrer</button>
+        <div style={{ fontSize: 12, marginTop: 6 }}>Actuelle : {p['tresorerie.reserve_eur'] != null ? eur(p['tresorerie.reserve_eur']) : 'non réglée (0)'}</div>
+      </Carte>
+      <Carte titre="Sources et règles fiscales">
+        <table style={table}><tbody>{(d.sources || []).map((s: any) => (
+          <tr key={s.code}><td style={td}>{s.code}</td><td style={td}>{s.systeme}</td><td style={td}><Badge tone={s.etat === 'active' ? 'green' : 'gray'}>{s.etat}</Badge></td></tr>
+        ))}</tbody></table>
+        <table style={{ ...table, marginTop: 8 }}><tbody>{(d.hypotheses || []).map((h: any) => (
+          <tr key={h.cle + h.valable_du}><td style={td}>{h.cle}</td><td style={td}>{h.valeur}</td><td style={{ ...td, color: T.text3 }}>{h.source} · vérifiée le {jour(h.verifiee_le)}</td>
+            <td style={td}>{h.a_confirmer && <Badge tone="amber">à confirmer</Badge>}</td></tr>
+        ))}</tbody></table>
+      </Carte>
+    </>
+  );
+}

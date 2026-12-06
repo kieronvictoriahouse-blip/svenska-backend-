@@ -1,0 +1,159 @@
+import { lireReglages } from '@/lib/growth/config';
+import { analyser, type DonneesPie } from '@/lib/growth/moteurs/pie/analyse';
+import { jourDe, reglagesPie, type ReglagesPie } from '@/lib/growth/moteurs/pie/commun';
+import { chargerDonneesPie } from '@/lib/growth/moteurs/pie/donnees';
+import type { ContexteTache, ResultatTache, Tache } from '@/lib/growth/types';
+import { categoriser } from '@/lib/mouvements';
+import { ajouterJours, REGLE_VERSION } from '../commun';
+import { ecrireFaits, mesure, remplacerDerivee, supplyDb, toutLire, verifier } from '../db';
+import { erreurs } from '../prevision/scenarios';
+import { calculerDisponibilite, calculerScenarios, HORIZON_ERREUR, lundi, mouvementsParProduit, ventesSemaine } from '../stock/calcul';
+import type { Lot, Publication } from '../stock/disponibilite';
+
+/* ═══════════════════════════════════════════════════════════════
+   TÂCHES S01 / S02 (au type Tache de l'orchestrateur Growth)
+
+   Lecture : chargerDonneesPie (même lecture que PIE, aucune requête en
+   double), journal de publication (301), réceptions (v_receipts_v1).
+   Écriture : tables dérivées de supply uniquement. Aucun produit,
+   aucun prix, aucune commande n'est touché.
+   ═══════════════════════════════════════════════════════════════ */
+
+const ajustementPositif = new Set(['inventaire', 'controle', 'remplacement']);
+
+async function lirePublications(boutique: string): Promise<Record<string, Publication[]>> {
+  const lignes = await toutLire((de, a) => supplyDb().from('journal_publication')
+    .select('id, product_id, actif, masque_rupture, le').eq('boutique_id', boutique).order('id').range(de, a), 'journal de publication');
+  const out: Record<string, Publication[]> = {};
+  for (const l of lignes) (out[l.product_id] = out[l.product_id] || []).push({ jour: jourDe(l.le), actif: l.actif, masqueRupture: !!l.masque_rupture });
+  return out;
+}
+
+/** Lots FIFO : lignes de réception retenues, plus les entrées d'inventaire (sans pièce, mais réelles en rayon). */
+async function lireLots(boutique: string, d: DonneesPie): Promise<Record<string, Lot[]>> {
+  const recs = await toutLire((de, a) => supplyDb().from('v_receipts_v1')
+    .select('reception_ref, ligne, product_id, recu_le, quantite_recue').eq('boutique_id', boutique)
+    .order('reception_ref').order('ligne').range(de, a), 'réceptions');
+  const out: Record<string, Lot[]> = {};
+  const ajoute = (id: string, l: Lot) => (out[id] = out[id] || []).push(l);
+  for (const r of recs) {
+    const q = Number(r.quantite_recue) || 0;
+    if (r.product_id && q > 0) ajoute(r.product_id, { ref: `${r.reception_ref}#${r.ligne}`, jour: String(r.recu_le).slice(0, 10), quantite: q });
+  }
+  const parJour: Record<string, number> = {};
+  for (const a of d.ajustements) {
+    if (!a.product_id || !(a.delta > 0) || !ajustementPositif.has(categoriser(a.reason))) continue;
+    const k = a.product_id + '|' + a.jour;
+    parJour[k] = (parJour[k] || 0) + a.delta;
+  }
+  for (const [k, q] of Object.entries(parJour)) {
+    const [id, jour] = k.split('|');
+    ajoute(id, { ref: 'ajustement-' + jour, jour, quantite: q });
+  }
+  return out;
+}
+
+type Prepa = { d: DonneesPie; r: ReglagesPie; pubs: Record<string, Publication[]>; lots: Record<string, Lot[]> };
+
+async function preparer(ctx: ContexteTache): Promise<Prepa | ResultatTache> {
+  const [reglages, d, pubs] = await Promise.all([
+    lireReglages(ctx.boutique), chargerDonneesPie(ctx.boutique, ctx.maintenant), lirePublications(ctx.boutique),
+  ]);
+  const lots = await lireLots(ctx.boutique, d);
+  if (Date.now() > ctx.echeance) return { statut: 'partiel', message: 'Temps écoulé après la lecture', cursor: { reprise: true } };
+  return { d, r: reglagesPie(reglages), pubs, lots };
+}
+const estResultat = (x: any): x is ResultatTache => x && typeof x.statut === 'string';
+
+const disponibilite: Tache = async (ctx) => {
+  const debut = new Date();
+  const p = await preparer(ctx);
+  if (estResultat(p)) return p;
+  const res = calculerDisponibilite(p.d, p.pubs, p.lots);
+  const compteurs = { intervalles: res.intervalles.length, lots: res.ecoulements.length, produits: Object.keys(res.resumes).length };
+  if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };
+  const calcule = debut.toISOString();
+  await remplacerDerivee('disponibilite', ctx.boutique, res.intervalles.map(i => ({
+    boutique_id: ctx.boutique, product_id: i.product_id, debut: i.debut, fin: i.fin, etat: i.etat, jours: i.jours, ventes: i.ventes,
+    calcule_le: calcule, regle_version: REGLE_VERSION,
+  })), 'boutique_id,product_id,debut', debut);
+  const jalon = (e: typeof res.ecoulements[number], pct: number) => e.jalons.find(j => j.pct === pct);
+  await remplacerDerivee('ecoulement_lots', ctx.boutique, res.ecoulements.map(e => ({
+    boutique_id: ctx.boutique, product_id: e.product_id, lot_ref: e.lot, recu_le: e.recu, quantite: e.quantite, vendu: e.vendu,
+    jalon_25: jalon(e, 25)?.jour ?? null, jalon_50: jalon(e, 50)?.jour ?? null, jalon_80: jalon(e, 80)?.jour ?? null, jalon_100: jalon(e, 100)?.jour ?? null,
+    exposes_25: jalon(e, 25)?.joursExposes ?? null, exposes_50: jalon(e, 50)?.joursExposes ?? null,
+    exposes_80: jalon(e, 80)?.joursExposes ?? null, exposes_100: jalon(e, 100)?.joursExposes ?? null,
+    censure: e.censure, taux_borne_basse: e.tauxBorneBasseJour, calcule_le: calcule,
+  })), 'boutique_id,product_id,lot_ref', debut);
+  return { statut: 'ok', compteurs };
+};
+
+const scenariosDemande: Tache = async (ctx) => {
+  const debut = new Date();
+  const p = await preparer(ctx);
+  if (estResultat(p)) return p;
+  const res = analyser(p.d, p.r);
+  const dispo = calculerDisponibilite(p.d, p.pubs, p.lots);
+  const lignes = calculerScenarios(res, p.d, p.r, dispo.resumes);
+  // Indicateurs du bloc du matin : couverture sous une semaine, stock dormant depuis 60 jours.
+  const ruptures = res.produits.filter(a => !a.masque && (a.rupture_en_cours || (a.couverture !== null && a.couverture < 7))).length;
+  const dormants = res.produits.filter(a => a.disponible > 0 && (a.jours_depuis_vente === null || a.jours_depuis_vente >= 60)).length;
+  const compteurs = { lignes: lignes.length, produits: res.produits.length, ruptures, dormants };
+  if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };
+  const calcule = debut.toISOString();
+  await remplacerDerivee('scenarios_demande', ctx.boutique, lignes.map(l => ({ boutique_id: ctx.boutique, ...l, calcule_le: calcule })),
+    'boutique_id,product_id,horizon_j', debut);
+  await ecrireFaits(ctx.boutique, [
+    mesure('stock', 'stock.ruptures_imminentes', ruptures, 'S02 × PIE', 'B', {}, res.aujourdhui),
+    mesure('stock', 'stock.dormants_60j', dormants, 'S02 × PIE', 'B', {}, res.aujourdhui),
+  ], ctx.maintenant);
+  return { statut: 'ok', compteurs };
+};
+
+/**
+ * Hebdomadaire (lundi) : fige la prévision centrale à 7 jours de la
+ * semaine qui commence, pose le réel des semaines écoulées, publie WAPE et
+ * biais des 8 dernières semaines mesurées.
+ */
+const erreursPrevision: Tache = async (ctx): Promise<ResultatTache> => {
+  const auj = jourDe(ctx.maintenant);
+  const semaine = lundi(auj);
+  const centrales = await toutLire((de, a) => supplyDb().from('scenarios_demande')
+    .select('product_id, central').eq('boutique_id', ctx.boutique).eq('horizon_j', HORIZON_ERREUR).order('product_id').range(de, a), 'scénarios');
+  const aMesurer = await toutLire((de, a) => supplyDb().from('erreurs_prevision')
+    .select('product_id, semaine').eq('boutique_id', ctx.boutique).is('reel', null).lte('semaine', ajouterJours(auj, -7))
+    .order('semaine').order('product_id').range(de, a), 'prévisions à mesurer');
+  if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs: { a_figer: centrales.length, a_mesurer: aMesurer.length } };
+
+  if (centrales.length) {
+    verifier(await supplyDb().from('erreurs_prevision').upsert(centrales.map(c => ({
+      boutique_id: ctx.boutique, product_id: c.product_id, horizon_j: HORIZON_ERREUR, semaine, prevu: Number(c.central) || 0,
+    })), { onConflict: 'boutique_id,product_id,horizon_j,semaine', ignoreDuplicates: true }), 'prévisions figées');
+  }
+  if (aMesurer.length) {
+    const d = await chargerDonneesPie(ctx.boutique, ctx.maintenant);
+    const mvt = mouvementsParProduit(d);
+    const parSemaine = new Map<string, Record<string, number>>();
+    for (const l of aMesurer) {
+      const s = String(l.semaine).slice(0, 10);
+      if (!parSemaine.has(s)) parSemaine.set(s, ventesSemaine(mvt, s));
+      verifier(await supplyDb().from('erreurs_prevision').update({ reel: parSemaine.get(s)![l.product_id] || 0, mesure_le: new Date().toISOString() })
+        .eq('boutique_id', ctx.boutique).eq('product_id', l.product_id).eq('horizon_j', HORIZON_ERREUR).eq('semaine', s), 'réel');
+    }
+  }
+  const mesures = verifier(await supplyDb().from('erreurs_prevision').select('prevu, reel')
+    .eq('boutique_id', ctx.boutique).not('reel', 'is', null).gte('semaine', ajouterJours(semaine, -56)), 'erreurs') as any[];
+  const e = erreurs((mesures || []).map(m => ({ prevu: Number(m.prevu), reel: Number(m.reel) })));
+  if (e.wape !== null) {
+    await ecrireFaits(ctx.boutique, [
+      mesure('stock', 'prevision.wape_8s', Math.round(e.wape * 1000) / 1000, 'S02 erreurs', 'B', { biais: e.biais, n: e.n }, auj),
+    ], ctx.maintenant);
+  }
+  return { statut: 'ok', compteurs: { figees: centrales.length, mesurees: aMesurer.length, paires: e.n } };
+};
+
+export const TACHES_SUPPLY_STOCK: Record<string, Tache> = {
+  'supply.disponibilite': disponibilite,
+  'supply.scenarios_demande': scenariosDemande,
+  'supply.erreurs_prevision': erreursPrevision,
+};
