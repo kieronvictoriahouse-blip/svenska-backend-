@@ -5,28 +5,30 @@ import { T, BADGE, BadgeTone, eur } from '@/lib/admin-theme';
 import SyntheseConversion from './SyntheseConversion';
 
 /* ═══════════════════════════════════════════════════════════════
-   PANIERS EN COURS  ·  /admin/paniers
+   PANIERS EN COURS  ·  /admin/paniers  (version conforme)
 
-   Ce que les visiteurs du site mettent dans leur panier, en direct
-   (rafraîchi toutes les 15 s). Le site envoie un instantané anonyme à
-   chaque changement et à chaque page vue (/api/paniers/live) ; quand le
-   client passe au paiement, le panier est rattaché à sa commande et on
-   suit son statut ici.
-
-   Anonyme : « Visiteur » + un fragment de l'identifiant aléatoire du
-   navigateur. Rien ne désigne la personne avant qu'elle paie.
+   Deux niveaux, rafraîchis toutes les 15 s :
+   - Tous les visiteurs : compteurs anonymes (paniers démarrés, articles
+     ajoutés et retirés, produits les plus ajoutés). Aucun identifiant.
+   - Visiteurs qui ont accepté la mesure d'audience : leur panier en
+     direct (articles, total, type de page, statut), sans lien vers la
+     commande. Effacé au retrait de l'accord, et au bout de 7 jours.
    ═══════════════════════════════════════════════════════════════ */
 
 type Article = { id: string; qty: number; name: string; price: number; photo: string | null };
+type Statut = 'en_cours' | 'paiement' | 'paye';
 type Panier = {
-  sid: string; items: Article[]; nb: number; total: number; page: string | null; lang: string | null; mobile: boolean | null;
-  created_at: string; updated_at: string;
-  commande: { order_number: string; status: string; total: number } | null;
+  sid: string; items: Article[]; nb: number; total: number; page_type: string | null; lang: string | null;
+  mobile: boolean | null; statut: Statut; created_at: string; updated_at: string;
+};
+type Agregats = {
+  demarres: number; ajouts: number; retraits: number;
+  produits: { id: string; nom: string | null; photo: string | null; ajouts: number; retraits: number }[];
 };
 
-const PAYE = ['paid', 'confirmed', 'preparing', 'partial', 'shipped', 'delivered'];
 const FRONT = (process.env.NEXT_PUBLIC_FRONT_URL || 'https://www.swedishcravings.fr').replace(/\/$/, '');
 const photo = (p: string | null) => (!p ? null : p.startsWith('/') ? FRONT + p : p);
+const PAGES: Record<string, string> = { accueil: 'accueil', boutique: 'boutique', produit: 'fiche produit', panier: 'panier', autre: 'autre page' };
 
 function ilYa(iso: string, maintenant: number) {
   const s = Math.max(0, Math.round((maintenant - +new Date(iso)) / 1000));
@@ -40,24 +42,29 @@ function ilYa(iso: string, maintenant: number) {
 
 function etat(p: Panier, maintenant: number): { label: string; tone: BadgeTone; vivant: boolean } {
   const min = (maintenant - +new Date(p.updated_at)) / 60000;
-  if (p.commande) {
-    if (PAYE.includes(p.commande.status)) return { label: `Payé · ${p.commande.order_number}`, tone: 'green', vivant: false };
-    if (p.commande.status === 'pending') return { label: 'Au paiement', tone: 'blue', vivant: min < 30 };
-    return { label: 'Paiement abandonné', tone: 'red', vivant: false };
+  if (p.statut === 'paye') return { label: 'Payé', tone: 'green', vivant: false };
+  if (p.statut === 'paiement') {
+    return min < 30 ? { label: 'Au paiement', tone: 'blue', vivant: true } : { label: 'Paiement non abouti', tone: 'red', vivant: false };
   }
   if (min < 5) return { label: 'Actif maintenant', tone: 'green', vivant: true };
   if (min < 60) return { label: 'Actif récemment', tone: 'amber', vivant: false };
   return { label: 'Inactif', tone: 'gray', vivant: false };
 }
 
-const PAGES: Record<string, string> = { '/': 'accueil', '/panier': 'panier', '/panier.html': 'panier', '/boutique': 'boutique', '/boutique.html': 'boutique' };
-const nomPage = (p: string | null) => (!p ? '' : PAGES[p] || (p.startsWith('/produit') ? 'fiche produit' : p.replace(/^\//, '').replace(/\.html$/, '')));
-
 const CSS = `
   .pc-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
   .pc-kpi { padding: 14px 16px; }
   .pc-kpi-l { font-size: 12px; font-weight: 600; letter-spacing: .5px; text-transform: uppercase; color: ${T.text3}; }
   .pc-kpi-v { font-size: 26px; font-weight: 700; margin-top: 4px; color: ${T.ink}; font-variant-numeric: tabular-nums; }
+  .pc-kpi-n { font-size: 12px; color: ${T.text3}; margin-top: 2px; }
+  .pc-section { margin: 18px 0 8px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .pc-section h2 { margin: 0; font-size: 16px; color: ${T.ink}; }
+  .pc-section p { margin: 0; font-size: 13px; color: ${T.text3}; }
+  .pc-produits { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 8px; margin-bottom: 14px; }
+  .pc-produit { display: flex; align-items: center; gap: 10px; padding: 8px 10px; font-size: 13px; }
+  .pc-produit img, .pc-produit .ph { width: 36px; height: 36px; object-fit: contain; border-radius: 6px; background: #F1EADC; flex-shrink: 0; }
+  .pc-produit .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: ${T.ink}; }
+  .pc-produit .c { font-variant-numeric: tabular-nums; color: ${T.text2}; white-space: nowrap; }
   .pc-list { display: flex; flex-direction: column; gap: 10px; }
   .pc-carte { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; padding: 14px 16px; align-items: center; }
   .pc-tete { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: ${T.text2}; }
@@ -82,6 +89,7 @@ const CSS = `
 
 export default function PaniersEnCours() {
   const [paniers, setPaniers] = useState<Panier[]>([]);
+  const [agregats, setAgregats] = useState<Agregats | null>(null);
   const [h, setH] = useState(24);
   const [maj, setMaj] = useState<number>(0);
   const [maintenant, setMaintenant] = useState(Date.now());
@@ -92,6 +100,7 @@ export default function PaniersEnCours() {
     try {
       const d = await adminFetch(`/api/admin/paniers?h=${h}`).then(r => r.json());
       setPaniers(d.paniers || []);
+      setAgregats(d.agregats || null);
       setMigration(d.migration || null);
       setMaj(Date.now());
     } catch { /* réseau : on garde l'affichage */ }
@@ -102,12 +111,13 @@ export default function PaniersEnCours() {
   useEffect(() => { const t = setInterval(() => setMaintenant(Date.now()), 5000); return () => clearInterval(t); }, []);
 
   const k = useMemo(() => {
-    const actifs = paniers.filter(p => !p.commande && (maintenant - +new Date(p.updated_at)) < 15 * 60000);
-    const paiement = paniers.filter(p => p.commande);
-    const payes = paiement.filter(p => PAYE.includes(p.commande!.status));
-    const enJeu = paniers.filter(p => !p.commande || !PAYE.includes(p.commande.status)).reduce((s, p) => s + p.total, 0);
-    return { actifs: actifs.length, total: paniers.length, paiement: paiement.length, payes: payes.length, enJeu };
+    const actifs = paniers.filter(p => p.statut !== 'paye' && (maintenant - +new Date(p.updated_at)) < 15 * 60000);
+    const enJeu = paniers.filter(p => p.statut !== 'paye').reduce((s, p) => s + p.total, 0);
+    const paiement = paniers.filter(p => p.statut !== 'en_cours').length;
+    const payes = paniers.filter(p => p.statut === 'paye').length;
+    return { actifs: actifs.length, enJeu, paiement, payes };
   }, [paniers, maintenant]);
+  const periode = h === 2 ? '2 h' : h === 24 ? '24 h' : '7 j';
 
   return (
     <>
@@ -116,7 +126,7 @@ export default function PaniersEnCours() {
         <div>
           <div className="sc-title">Paniers en cours</div>
           <div className="sc-sub">
-            Ce que les visiteurs mettent dans leur panier, en direct · mis à jour {maj ? ilYa(new Date(maj).toISOString(), maintenant) : '…'}
+            Ce que les visiteurs mettent dans leur panier · mis à jour {maj ? ilYa(new Date(maj).toISOString(), maintenant) : '…'}
           </div>
         </div>
         <div className="pc-filtres">
@@ -128,30 +138,53 @@ export default function PaniersEnCours() {
 
       {migration && (
         <div className="sc-card sc-card-pad" style={{ marginBottom: 14, background: BADGE.amber.bg, color: BADGE.amber.fg, borderColor: 'transparent' }}>
-          La table des paniers n’existe pas encore : passer la migration {migration} (supabase/migrations/069_paniers_en_cours.sql) dans le SQL Editor de Supabase.
+          Les tables des paniers ne sont pas à jour : passer la migration supabase/migrations/{migration}.sql dans le SQL Editor de Supabase.
         </div>
       )}
 
       <div className="pc-kpis">
         {[
-          ['En ce moment', String(k.actifs)],
-          [h === 2 ? 'Paniers (2 h)' : h === 24 ? 'Paniers (24 h)' : 'Paniers (7 j)', String(k.total)],
-          ['Passés au paiement', `${k.paiement} · ${k.payes} payé${k.payes > 1 ? 's' : ''}`],
-          ['Montant pas encore payé', eur(k.enJeu)],
-        ].map(([l, v]) => (
+          [`Paniers démarrés (${periode})`, agregats ? String(agregats.demarres) : '–', 'tous les visiteurs, anonyme'],
+          [`Articles ajoutés (${periode})`, agregats ? String(agregats.ajouts) : '–', agregats ? `${agregats.retraits} retiré${agregats.retraits > 1 ? 's' : ''}` : ''],
+          ['En ce moment', String(k.actifs), 'visiteurs avec accord'],
+          ['Montant pas encore payé', eur(k.enJeu), `avec accord · ${k.paiement} au paiement, ${k.payes} payé${k.payes > 1 ? 's' : ''}`],
+        ].map(([l, v, n]) => (
           <div key={l} className="sc-card pc-kpi">
             <div className="pc-kpi-l">{l}</div>
             <div className="pc-kpi-v">{v}</div>
+            {n && <div className="pc-kpi-n">{n}</div>}
           </div>
         ))}
       </div>
 
+      {agregats && agregats.produits.length > 0 && (
+        <>
+          <div className="pc-section">
+            <h2>Produits les plus ajoutés</h2>
+            <p>Tous les visiteurs, sur {periode}, sans identifiant</p>
+          </div>
+          <div className="pc-produits">
+            {agregats.produits.map(p => (
+              <div key={p.id} className="sc-card pc-produit">
+                {photo(p.photo) ? <img src={photo(p.photo)!} alt="" /> : <span className="ph" />}
+                <span className="n">{p.nom || 'Produit retiré du catalogue'}</span>
+                <span className="c">+{p.ajouts}{p.retraits ? ` · −${p.retraits}` : ''}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
       <SyntheseConversion />
 
+      <div className="pc-section">
+        <h2>Paniers en direct</h2>
+        <p>Seuls les visiteurs qui ont accepté la mesure d’audience apparaissent ici. Effacés au retrait de l’accord et après 7 jours.</p>
+      </div>
       <div className="pc-list">
         {!charge && !paniers.length && !migration && (
           <div className="sc-card sc-card-pad" style={{ textAlign: 'center', color: T.text3, padding: 40 }}>
-            Aucun panier sur cette période. Les paniers apparaissent ici dès qu’un visiteur ajoute un article.
+            Aucun panier suivi sur cette période. Les compteurs ci-dessus couvrent tous les visiteurs.
           </div>
         )}
         {paniers.map(p => {
@@ -169,7 +202,7 @@ export default function PaniersEnCours() {
                     <span className="ms" style={{ fontSize: 15, verticalAlign: -3 }} aria-hidden="true">{p.mobile ? 'smartphone' : 'computer'}</span>
                     {' '}{p.mobile ? 'mobile' : 'ordinateur'}{p.lang && p.lang !== 'fr' ? ` · ${p.lang.toUpperCase()}` : ''}
                   </span>
-                  <span>· {ilYa(p.updated_at, maintenant)}{p.page ? ` · sur ${nomPage(p.page)}` : ''}</span>
+                  <span>· {ilYa(p.updated_at, maintenant)}{p.page_type ? ` · sur ${PAGES[p.page_type] || p.page_type}` : ''}</span>
                   <span style={{ color: T.muted }}>· panier commencé {ilYa(p.created_at, maintenant)}</span>
                 </div>
                 <div className="pc-articles">
