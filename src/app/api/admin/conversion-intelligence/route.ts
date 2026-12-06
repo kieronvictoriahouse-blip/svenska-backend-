@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
 const ENTETES = { 'Cache-Control': 'private, no-store' };
 const PAGE = 500;
 const LIMITE_COMMANDES = 10_000;
-const CHAMPS = 'status,currency,notes,snipcart_token,total,refunded_amount,montant_regle_devise,stripe_fee_eur,fx_source,stripe_balance_tx';
+const CHAMPS = 'status,currency,notes,snipcart_token,conversion_attempt_id,total,refunded_amount,montant_regle_devise,stripe_fee_eur,fx_source,stripe_balance_tx';
 
 export async function GET(req: NextRequest) {
   try {

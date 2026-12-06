@@ -6,6 +6,8 @@ La synthèse se charge à l’ouverture puis au changement de fenêtre. Le choix
 
 Les cartes affichent les compteurs Web, Marché et Canal inconnu. Les totaux TTC, les remboursements enregistrés et les captures Stripe attestées restent séparés par devise. Un montant partiel indique le nombre de commandes documentées. Un zéro documenté s’affiche en devise. Une somme indisponible est signalée. Les commandes payées sans devise restent dénombrées. Le panneau signale l’indisponibilité de la conversion historique et de la contribution sur cette cohorte.
 
+Une commande liée à une tentative de checkout est comptée dans la couverture et classée Web si aucune preuve de passage en caisse ne contredit ce lien. La réponse agrégée n’expose aucun identifiant de tentative. Le nombre de commandes rattachées représente la couverture des preuves et ne constitue pas un nombre de paniers créés.
+
 Le [contrat des données](PR05-synthese.md) détaille les preuves de rattachement, l’interprétation des montants et les garanties d’accès. Les changements apportés à l’écran se limitent à la consultation via le compte admin.
 
 ## Vérification et rollback

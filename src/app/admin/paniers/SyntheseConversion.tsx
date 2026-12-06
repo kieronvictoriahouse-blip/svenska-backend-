@@ -68,6 +68,7 @@ export function SyntheseConversionVue({ data }: { data: Synthese }) {
             <h3>{NOMS_CANAUX[groupe.canal]}</h3>
             <dl>
               <div><dt>Commandes</dt><dd>{groupe.commandes}</dd></div>
+              {groupe.commandesLieesATentative > 0 && <div><dt>Rattachées à une tentative</dt><dd>{groupe.commandesLieesATentative}</dd></div>}
               <div><dt>Marquées payées</dt><dd>{groupe.commandesMarqueesPayees}</dd></div>
               <div><dt>Marquées remboursées</dt><dd>{groupe.commandesMarqueesRemboursees}</dd></div>
               {groupe.commandesPayeesSansDevise > 0 && <div><dt>Payées sans devise renseignée</dt><dd>{groupe.commandesPayeesSansDevise}</dd></div>}

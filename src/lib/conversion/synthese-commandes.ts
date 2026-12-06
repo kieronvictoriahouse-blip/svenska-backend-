@@ -8,6 +8,7 @@ export type CommandePourSynthese = {
   currency: string | null;
   notes: string | null;
   snipcart_token: string | null;
+  conversion_attempt_id?: string | null;
   total: MontantStocke;
   refunded_amount: MontantStocke;
   montant_regle_devise: MontantStocke;
@@ -62,10 +63,15 @@ export function lirePeriodeSynthese(params: URLSearchParams, maintenant: Date) {
 const ETATS_AYANT_PAYE = new Set(['paid', 'confirmed', 'preparing', 'partial', 'shipped', 'delivered', 'refunded']);
 const CANAUX: readonly CanalCommande[] = ['web', 'market', 'unknown'];
 
-type PreuveCanal = ReturnType<typeof classerCanalCommande>['preuve'] | 'snipcart_historique';
+type PreuveCanal = ReturnType<typeof classerCanalCommande>['preuve'] | 'snipcart_historique' | 'tentative_conversion';
 
 function canalHistorique(commande: CommandePourSynthese): { canal: CanalCommande; preuve: PreuveCanal } {
   const legacy = classerCanalCommande({ noteHistorique: commande.notes });
+  if (commande.conversion_attempt_id) {
+    return legacy.canal === 'market'
+      ? { canal: 'unknown', preuve: 'conflit' }
+      : { canal: 'web', preuve: 'tentative_conversion' };
+  }
   if (!commande.snipcart_token) return legacy;
   if (legacy.canal === 'market') return { canal: 'unknown', preuve: 'conflit' };
   return { canal: 'web', preuve: 'snipcart_historique' };
@@ -105,6 +111,7 @@ type TotauxDevise = {
 
 type Groupe = {
   commandes: number;
+  commandesLieesATentative: number;
   commandesMarqueesPayees: number;
   commandesMarqueesRemboursees: number;
   commandesPayeesSansDevise: number;
@@ -115,6 +122,7 @@ type Groupe = {
 
 const groupeVide = (): Groupe => ({
   commandes: 0,
+  commandesLieesATentative: 0,
   commandesMarqueesPayees: 0,
   commandesMarqueesRemboursees: 0,
   commandesPayeesSansDevise: 0,
@@ -125,6 +133,7 @@ const groupeVide = (): Groupe => ({
 
 function cumuler(groupe: Groupe, commande: CommandePourSynthese, preuve: PreuveCanal) {
   groupe.commandes++;
+  if (commande.conversion_attempt_id) groupe.commandesLieesATentative++;
   groupe.provenanceCanal[preuve] = (groupe.provenanceCanal[preuve] ?? 0) + 1;
   if (!ETATS_AYANT_PAYE.has(commande.status)) return;
   groupe.commandesMarqueesPayees++;

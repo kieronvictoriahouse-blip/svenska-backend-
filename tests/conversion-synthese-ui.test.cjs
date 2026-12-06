@@ -63,7 +63,7 @@ test('la synthèse conserve les canaux, les devises et la couverture de chaque m
   const periode = lirePeriodeSynthese(new URLSearchParams(), maintenant);
   const data = {
     periode, ...synthetiserCommandes([
-      commande,
+      { ...commande, snipcart_token: null, conversion_attempt_id: 'fixture-tentative' },
       { ...commande, total: '8.00', stripe_balance_tx: null },
       { ...commande, currency: 'SEK', total: '149.00', fx_source: null },
       { ...commande, currency: null, snipcart_token: null },
@@ -72,6 +72,7 @@ test('la synthèse conserve les canaux, les devises et la couverture de chaque m
   const html = renderToStaticMarkup(createElement(SyntheseConversionVue, { data }));
   assert.match(html, /du 7 nov\. 2026 au 7 déc\. 2026, date de fin exclue, heure de Paris/);
   assert.match(html, /<h3>Web<\/h3>/);
+  assert.match(html, /Rattachées à une tentative<\/dt><dd>1<\/dd>/);
   assert.match(html, /<h3>Marché<\/h3>/);
   assert.match(html, /<h3>Canal inconnu<\/h3>/);
   assert.match(html, /Payées sans devise renseignée<\/dt><dd>1<\/dd>/);
