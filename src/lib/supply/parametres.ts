@@ -1,5 +1,6 @@
 import { validerRepartition } from './achats/budget';
 import { versMinor } from './commun';
+import { validerReglesBanque } from './finance/banque';
 
 /* ═══════════════════════════════════════════════════════════════
    RÉGLAGES MODIFIABLES PAR LE TITULAIRE (supply.parametres)
@@ -53,6 +54,24 @@ export function validerParametre(cle: string, valeur: any, aujourdhui: string): 
       }
       return { ok: true, valeur: out };
     }
+    case 'banque.regles': {
+      // Règles de classement des lignes bancaires du titulaire (sous-chaîne → famille), avant les règles par défaut.
+      const r = validerReglesBanque(valeur);
+      return r.ok ? { ok: true, valeur: r.valeur } : r;
+    }
+    case 'compta.comptes': {
+      // Comptes Odoo de la banque, de Stripe, du transit et de l'attente (défaut 512001, 512004, 580001, 471000).
+      if (!valeur || typeof valeur !== 'object' || Array.isArray(valeur)) return { ok: false, erreur: 'objet { banque, stripe, transit, attente } attendu' };
+      const out: Record<string, string> = {};
+      for (const k of ['banque', 'stripe', 'transit', 'attente']) {
+        if (valeur[k] === undefined) continue;
+        if (typeof valeur[k] !== 'string' || !/^[0-9]{3,8}$/.test(valeur[k])) return { ok: false, erreur: 'compte invalide : ' + k };
+        out[k] = valeur[k];
+      }
+      return { ok: true, valeur: out };
+    }
+    case 'fiscal.franchise_tva':
+      return typeof valeur === 'boolean' ? { ok: true, valeur } : { ok: false, erreur: 'vrai ou faux attendu' };
     case 'stripe.ecarts_expliques': {
       if (!valeur || typeof valeur !== 'object' || Array.isArray(valeur)) return { ok: false, erreur: 'objet { commande: explication } attendu' };
       const out: Record<string, string> = {};

@@ -65,12 +65,22 @@ export async function POST(req: NextRequest) {
   const eans = Array.from(new Set(nouvelles.map(s => s.ean).filter(Boolean))) as string[];
   const { data: parEan } = eans.length ? await supabaseAdmin.from('products').select('id, ean').eq('boutique_id', a.boutique).in('ean', eans) : { data: [] as any[] };
   const produitDe = new Map((parEan || []).map((p: any) => [p.ean, p.id]));
+  // Un productId envoyé doit appartenir au catalogue de la boutique (contre-audit Growth du 6/12) ;
+  // sinon il est ignoré et la saisie retombe sur son EAN, jamais sur un produit inconnu.
+  const ids = Array.from(new Set(nouvelles.map(s => s.productId).filter(Boolean))) as string[];
+  const { data: connus, error: eIds } = ids.length
+    ? await supabaseAdmin.from('products').select('id').eq('boutique_id', a.boutique).in('id', ids)
+    : { data: [] as any[], error: null };
+  if (eIds) return repondre({ error: eIds.message }, 500);
+  const catalogue = new Set((connus || []).map((p: any) => p.id));
+  const inconnus = ids.filter(id => !catalogue.has(id)).length;
   if (nouvelles.length) {
     const { error } = await supplyDb().from('saisies_terrain').upsert(nouvelles.map(s => ({
       cle_client: s.cleClient, boutique_id: a.boutique, acheteur_id: a.charge.acheteur, type: s.type, ean: s.ean,
-      product_id: s.productId || (s.ean ? produitDe.get(s.ean) || null : null), valeur: s.valeur, unite: s.unite, saisie_le: s.saisieLe,
+      product_id: (s.productId && catalogue.has(s.productId) ? s.productId : null) || (s.ean ? produitDe.get(s.ean) || null : null),
+      valeur: s.valeur, unite: s.unite, saisie_le: s.saisieLe,
     })), { onConflict: 'cle_client', ignoreDuplicates: true });
     if (error) return repondre({ error: error.message }, 500);
   }
-  return repondre({ recues: nouvelles.length, doublons, refusees, cles_acceptees: cles });
+  return repondre({ recues: nouvelles.length, doublons, refusees, cles_acceptees: cles, produits_inconnus: inconnus });
 }

@@ -55,11 +55,28 @@ async function lireLots(boutique: string, d: DonneesPie): Promise<Record<string,
 
 type Prepa = { d: DonneesPie; r: ReglagesPie; pubs: Record<string, Publication[]>; lots: Record<string, Lot[]> };
 
+/* Une seule lecture complète par passage (contre-audit Growth du 6/12) :
+   disponibilite, scenarios_demande et erreurs_prevision partagent la même
+   lecture, gardée dix minutes dans le processus pour la même boutique et
+   le même jour. Lecture seule : rien n'est jamais réécrit depuis ce cache. */
+const LECTURE_TTL_MS = 10 * 60 * 1000;
+const lectures = new Map<string, { expire: number; promesse: Promise<Omit<Prepa, 'r'> & { reglages: any }> }>();
+
+function lecturePartagee(boutique: string, maintenant: Date) {
+  const cle = boutique + '|' + jourDe(maintenant);
+  const deja = lectures.get(cle);
+  if (deja && deja.expire > Date.now()) return deja.promesse;
+  const promesse = (async () => {
+    const [reglages, d, pubs] = await Promise.all([lireReglages(boutique), chargerDonneesPie(boutique, maintenant), lirePublications(boutique)]);
+    return { reglages, d, pubs, lots: await lireLots(boutique, d) };
+  })();
+  lectures.set(cle, { expire: Date.now() + LECTURE_TTL_MS, promesse });
+  promesse.catch(() => lectures.delete(cle));
+  return promesse;
+}
+
 async function preparer(ctx: ContexteTache): Promise<Prepa | ResultatTache> {
-  const [reglages, d, pubs] = await Promise.all([
-    lireReglages(ctx.boutique), chargerDonneesPie(ctx.boutique, ctx.maintenant), lirePublications(ctx.boutique),
-  ]);
-  const lots = await lireLots(ctx.boutique, d);
+  const { reglages, d, pubs, lots } = await lecturePartagee(ctx.boutique, ctx.maintenant);
   if (Date.now() > ctx.echeance) return { statut: 'partiel', message: 'Temps écoulé après la lecture', cursor: { reprise: true } };
   return { d, r: reglagesPie(reglages), pubs, lots };
 }
@@ -121,7 +138,7 @@ const erreursPrevision: Tache = async (ctx): Promise<ResultatTache> => {
   const centrales = await toutLire((de, a) => supplyDb().from('scenarios_demande')
     .select('product_id, central').eq('boutique_id', ctx.boutique).eq('horizon_j', HORIZON_ERREUR).order('product_id').range(de, a), 'scénarios');
   const aMesurer = await toutLire((de, a) => supplyDb().from('erreurs_prevision')
-    .select('product_id, semaine').eq('boutique_id', ctx.boutique).is('reel', null).lte('semaine', ajouterJours(auj, -7))
+    .select('product_id, semaine, prevu').eq('boutique_id', ctx.boutique).is('reel', null).lte('semaine', ajouterJours(auj, -7))
     .order('semaine').order('product_id').range(de, a), 'prévisions à mesurer');
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs: { a_figer: centrales.length, a_mesurer: aMesurer.length } };
 
@@ -130,15 +147,26 @@ const erreursPrevision: Tache = async (ctx): Promise<ResultatTache> => {
       boutique_id: ctx.boutique, product_id: c.product_id, horizon_j: HORIZON_ERREUR, semaine, prevu: Number(c.central) || 0,
     })), { onConflict: 'boutique_id,product_id,horizon_j,semaine', ignoreDuplicates: true }), 'prévisions figées');
   }
+  let mesurees = 0;
   if (aMesurer.length) {
-    const d = await chargerDonneesPie(ctx.boutique, ctx.maintenant);
+    const { d } = await lecturePartagee(ctx.boutique, ctx.maintenant);
     const mvt = mouvementsParProduit(d);
     const parSemaine = new Map<string, Record<string, number>>();
-    for (const l of aMesurer) {
+    const mesure_le = new Date().toISOString();
+    // Upsert groupé par lots de 500 (contre-audit Growth du 6/12) au lieu d'un UPDATE par produit et par semaine.
+    const lignes = aMesurer.map(l => {
       const s = String(l.semaine).slice(0, 10);
       if (!parSemaine.has(s)) parSemaine.set(s, ventesSemaine(mvt, s));
-      verifier(await supplyDb().from('erreurs_prevision').update({ reel: parSemaine.get(s)![l.product_id] || 0, mesure_le: new Date().toISOString() })
-        .eq('boutique_id', ctx.boutique).eq('product_id', l.product_id).eq('horizon_j', HORIZON_ERREUR).eq('semaine', s), 'réel');
+      return { boutique_id: ctx.boutique, product_id: l.product_id, horizon_j: HORIZON_ERREUR, semaine: s, prevu: Number(l.prevu) || 0,
+        reel: parSemaine.get(s)![l.product_id] || 0, mesure_le };
+    });
+    for (let i = 0; i < lignes.length; i += 500) {
+      if (Date.now() > ctx.echeance) {
+        return { statut: 'partiel', message: `Temps écoulé : ${mesurees} mesure(s) sur ${lignes.length}`, cursor: { reprise: true },
+          compteurs: { figees: centrales.length, mesurees } };
+      }
+      verifier(await supplyDb().from('erreurs_prevision').upsert(lignes.slice(i, i + 500), { onConflict: 'boutique_id,product_id,horizon_j,semaine' }), 'réel');
+      mesurees += Math.min(500, lignes.length - i);
     }
   }
   const mesures = verifier(await supplyDb().from('erreurs_prevision').select('prevu, reel')
@@ -149,7 +177,7 @@ const erreursPrevision: Tache = async (ctx): Promise<ResultatTache> => {
       mesure('stock', 'prevision.wape_8s', Math.round(e.wape * 1000) / 1000, 'S02 erreurs', 'B', { biais: e.biais, n: e.n }, auj),
     ], ctx.maintenant);
   }
-  return { statut: 'ok', compteurs: { figees: centrales.length, mesurees: aMesurer.length, paires: e.n } };
+  return { statut: 'ok', compteurs: { figees: centrales.length, mesurees, paires: e.n } };
 };
 
 export const TACHES_SUPPLY_STOCK: Record<string, Tache> = {

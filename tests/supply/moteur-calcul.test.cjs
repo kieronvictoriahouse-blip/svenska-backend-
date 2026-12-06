@@ -159,6 +159,31 @@ test('achats : enveloppes, proposition sous budget, aucun état de commande auto
   assert.equal(cand.transitionAutorisee('proposee', 'commande_fournisseur'), false);
 });
 
+test('contre-audit Growth (6/12) : réassort sur 3 jours de vente, budget jamais dépassé au centime, semaines exposées', () => {
+  // 7 : une seule commande de 6 unités (1 jour de vente) n'est pas une demande prouvée.
+  assert.equal(cand.enveloppeDe({ unites_90j: 6, cree_le: '2026-01-01' }, AUJ, 1), 'croissance');
+  assert.equal(cand.enveloppeDe({ unites_90j: 6, cree_le: '2026-01-01' }, AUJ, 3), 'reassort');
+  const d = catalogue();
+  const jv = cal.joursDeVente90(cal.mouvementsParProduit(d), AUJ);
+  assert.ok(jv[ID(2)] >= 3, 'B : une vente tous les 10 jours');
+  // 2 : des budgets aux centimes impairs ne lèvent jamais d'erreur et ne sont jamais dépassés.
+  const res = ana.analyser(d, pcom.reglagesPie({}), { budget: null });
+  const c = cand.candidatsSupply(res.produits, res.aujourdhui, jv).map(x => ({ ...x, qteMax: 50 }));
+  for (const b of [0.01, 0.07, 9.99, 33.33, 57.01, 100.03, 575.17, 1234.57]) {
+    for (const rep of [bud.REPARTITION_DEFAUT, { reassort: 1 / 3, croissance: 1 / 3, tests: 1 / 3 }]) {
+      const p = bud.proposer(c, b, rep, 0);
+      assert.ok(p.depense <= b + 1e-9, `${b} : ${p.depense}`);
+      const somme = Object.values(p.enveloppes).reduce((s, e) => s + e.depense, 0);
+      assert.ok(somme <= b + 1e-9);
+    }
+  }
+  // 1 : 0 à 6 jours exposés sur 90 → 0 semaine → confiance basse, jamais le total de semaines PIE.
+  const r = pcom.reglagesPie({});
+  const resumes = { [ID(2)]: { joursExposes90: 5, joursRupture90: 85, censure: false } };
+  const sc = cal.calculerScenarios(ana.analyser(d, r), d, r, resumes).filter(x => x.product_id === ID(2));
+  assert.ok(sc.length && sc.every(x => x.confiance === 'basse'), JSON.stringify(sc[0]));
+});
+
 test('saisies du titulaire : relevé daté, vieillissement A → B → D, liste fermée de réglages', () => {
   const ok = par.validerParametre('tresorerie.banque_releve', { eur: 1052.49, au: '2026-12-05' }, AUJ);
   assert.deepEqual(ok, { ok: true, valeur: { minor: 105249, au: '2026-12-05', saisi_le: AUJ } });

@@ -43,14 +43,16 @@ CREATE TRIGGER masquer_ruptures BEFORE UPDATE OF stock ON public.products
 FOR EACH ROW EXECUTE FUNCTION public.masquer_ruptures();`;
 
 const TABLES = ['parametres', 'sources', 'faits', 'anomalies', 'journal_publication'];
-const DERIVEES = ['disponibilite', 'ecoulement_lots', 'scenarios_demande', 'mouvements_stripe', 'economie_lignes', 'flux_prevus'];
+const DERIVEES = ['disponibilite', 'ecoulement_lots', 'scenarios_demande', 'mouvements_stripe', 'economie_lignes', 'flux_prevus',
+  'compta_lignes'];
 const HISTORIQUES = ['erreurs_prevision', 'tresorerie_instantanes', 'depenses', 'propositions_achat', 'proposition_lignes',
   'prix_fournisseurs', 'duree_vie_produits', 'tournees', 'tarifs_transport', 'acheteurs', 'jetons_acheteur', 'saisies_terrain',
-  'hypotheses_fiscales', 'simulations', 'rapports', 'questions', 'decisions_opportunites'];
+  'hypotheses_fiscales', 'simulations', 'rapports', 'questions', 'decisions_opportunites', 'imports_fichiers', 'banque_lignes'];
 const VUES = ['v_receipts_v1', 'v_availability_v1', 'v_demand_v1', 'v_product_economics_v1', 'v_replenishment_v1',
   'v_bloc_matin_v1', 'v_decisions_opportunites_v1'];
 const MIGRATIONS = ['300_supply_socle.sql', '301_supply_publication.sql', '302_supply_disponibilite.sql',
-  '303_supply_finance.sql', '307_supply_achats.sql', '309_supply_direction.sql'];
+  '303_supply_finance.sql', '307_supply_achats.sql', '309_supply_direction.sql', '312_supply_banque_compta.sql'];
+const impTs = chargerTs('src/lib/supply/finance/import.ts', doublures);
 
 test('Supply 300–309 : schéma privé, contraintes, journal de publication, contrats, retour arrière', async t => {
   const db = await base();
@@ -300,6 +302,35 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     for (const c of depTs.CATEGORIES_DEPENSE) assert.match(c, /^[a-z_]{3,40}$/, 'catégorie conforme au CHECK');
   });
 
+  await t.test('312 : lignes importées produites par le code conformes, fichier lu une seule fois', async () => {
+    const releve = ['Date completed (UTC),ID,State,Description,Amount,Total amount,Fee,Balance',
+      '2026-12-01,aaa-1,COMPLETED,STRIPE Payment from Stripe,100.00,100.00,0,300.00',
+      '2026-12-03,aaa-4,COMPLETED,Sent from Revolut To Bo Exempel,-20.00,-20.20,0.20,279.80'].join('\n');
+    const p = impTs.preparerImportBanque(releve);
+    const imp = `INSERT INTO supply.imports_fichiers (boutique_id, nature, format, empreinte, lignes, du, au, solde_ouverture_minor, solde_fin_minor)
+                 VALUES ('sc', 'banque', $1, $2, $3, $4, $5, $6, $7) RETURNING id`;
+    const id = (await valeur(db, imp, [p.format, 'c'.repeat(64), p.lignes.length, p.du, p.au, p.ouvertureMinor, p.solde.minor])).id;
+    await assert.rejects(db.query(imp, [p.format, 'c'.repeat(64), 1, null, null, null, null]), /unique|duplicate/i, 'même fichier, même nature : refusé');
+    await assert.rejects(db.query(imp, [p.format, 'pas-une-empreinte', 1, null, null, null, null]), /check/i);
+    const ins = `INSERT INTO supply.banque_lignes (boutique_id, ref, jour, montant_minor, devise, libelle, famille, regle, rapprochee, solde_apres_minor, import_id)
+                 VALUES ('sc', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 ON CONFLICT (boutique_id, ref) DO UPDATE SET montant_minor = EXCLUDED.montant_minor`;
+    for (let i = 0; i < 2; i++) {
+      for (const l of p.lignes) await db.query(ins, [l.ref, l.jour, l.montantMinor, l.devise, l.libelle, l.famille, l.regle, l.rapprochee, l.soldeApresMinor, id]);
+    }
+    const lu = (await db.query(`SELECT ref, libelle, famille FROM supply.banque_lignes ORDER BY ref`)).rows;
+    assert.deepEqual(lu, [{ ref: 'rev:aaa-1', libelle: 'STRIPE Payment from Stripe', famille: 'versement_stripe' },
+      { ref: 'rev:aaa-4', libelle: 'Sent from Revolut To [personne]', famille: 'virement_personne' }]);
+    await assert.rejects(db.query(ins, ['nimporte-quoi', '2026-12-01', 1, 'EUR', 'x', 'autre_sortie', 'r', null, null, id]), /check/i, 'ref de source obligatoire');
+    const cl = `INSERT INTO supply.compta_lignes (boutique_id, ref, piece, jour, compte, debit_minor, credit_minor, libelle, import_id)
+                VALUES ('sc', $1, 'BNK1/2026/00001', '2026-12-01', $2, $3, 0, 'x', $4)`;
+    const idc = (await valeur(db, `INSERT INTO supply.imports_fichiers (boutique_id, nature, format, empreinte, lignes) VALUES ('sc', 'compta', 'odoo_ecritures_csv', $1, 1) RETURNING id`, ['c'.repeat(64)])).id;
+    await db.query(cl, ['ml:1', '512001', 100, idc]);
+    await assert.rejects(db.query(cl, ['ml:2', '512001 Banque', 100, idc]), /check/i, 'numéro de compte seul');
+    await assert.rejects(db.query(cl, ['ml:3', '512001', -100, idc]), /check/i);
+    await db.query(`UPDATE supply.banque_lignes SET justificatif_ref = 'NDF-2026-12-01' WHERE ref = 'rev:aaa-4'`);
+  });
+
   await t.test('rejouables, puis retour arrière propre qui laisse products intact', async () => {
     for (const f of MIGRATIONS) await fichier(db, migration(f));
     const init = await valeur(db, `SELECT count(*)::int AS n FROM supply.journal_publication WHERE evenement = 'etat_initial'`);
@@ -311,6 +342,9 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     await assert.rejects(fichier(db, rollback('300_supply_socle_down.sql')), /301/, '300 refuse de partir avant 301');
     await assert.rejects(fichier(db, rollback('302_supply_disponibilite_down.sql')), /303/);
     // Les historiques bloquent le retour arrière tant qu'ils ne sont pas exportés.
+    await assert.rejects(fichier(db, rollback('312_supply_banque_compta_down.sql')), /justificatifs/);
+    await db.exec(`UPDATE supply.banque_lignes SET justificatif_ref = NULL`);
+    await fichier(db, rollback('312_supply_banque_compta_down.sql'));
     await assert.rejects(fichier(db, rollback('309_supply_direction_down.sql')), /titulaire/);
     await db.exec(`DELETE FROM supply.decisions_opportunites`);
     await fichier(db, rollback('309_supply_direction_down.sql'));

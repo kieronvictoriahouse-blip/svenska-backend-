@@ -5,9 +5,12 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 
    La personne qui achète en Suède n'a pas de compte Supabase. Le
    back-office lui émet un jeton signé (HMAC-SHA256), limité à
-   l'application d'achat, lié à un appareil, valable 30 jours au plus.
-   En base, seule l'EMPREINTE du jeton est stockée (supply.jetons_acheteur),
-   ce qui permet la révocation sans conserver le secret.
+   l'application d'achat, valable 30 jours au plus. L'« appareil » est une
+   étiquette pour s'y retrouver et révoquer le bon jeton : il n'est PAS
+   vérifié (un jeton copié sur un autre téléphone fonctionne). Les vraies
+   protections : signature, portée, échéance, acheteur actif et empreinte
+   révocable (contre-audit Growth du 6/12). En base, seule l'EMPREINTE du
+   jeton est stockée (supply.jetons_acheteur).
 
    Le jeton n'ouvre aucune route de finance, de client ni de marge :
    la portée « inkop » est vérifiée à chaque appel.

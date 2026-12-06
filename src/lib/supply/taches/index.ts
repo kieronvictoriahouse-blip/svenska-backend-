@@ -1,6 +1,7 @@
 import type { ContexteTache, ResultatTache, Tache } from '@/lib/growth/types';
 import { TACHES_SUPPLY } from '../interfaces/orchestrateur';
 import { TACHES_SUPPLY_ACHATS } from './achats';
+import { TACHES_SUPPLY_COMPTA } from './compta';
 import { TACHES_SUPPLY_FINANCE } from './finance';
 import { TACHES_SUPPLY_STOCK } from './stock';
 
@@ -12,6 +13,7 @@ export const TACHES_SUPPLY_EXEC: Record<string, Tache> = {
   ...TACHES_SUPPLY_STOCK,
   ...TACHES_SUPPLY_FINANCE,
   ...TACHES_SUPPLY_ACHATS,
+  ...TACHES_SUPPLY_COMPTA,
 };
 
 /** Chaque tâche déclarée a sa fonction, et inversement. */

@@ -113,7 +113,8 @@ export function calculerScenarios(res: ResultatPie, d: DonneesPie, r: ReglagesPi
     const p = produits[a.id];
     const etiquettes = (p?.tags || []).concat(p?.categorie_id && slugs[p.categorie_id] ? [slugs[p.categorie_id]] : []);
     const rs = resumes[a.id];
-    const semainesExposees = rs ? Math.min(a.prevision.semaines, Math.floor(rs.joursExposes90 / 7) || a.prevision.semaines) : a.prevision.semaines;
+    // Contre-audit Growth (6/12) : 0 à 6 jours exposés donnent 0 semaine (confiance basse), jamais le total PIE.
+    const semainesExposees = rs ? Math.min(a.prevision.semaines, Math.floor(rs.joursExposes90 / 7)) : a.prevision.semaines;
     const sc = scenarios(
       { hebdo: a.prevision.hebdo, vmr: a.prevision.vmr, classe: a.prevision.classe, semainesExposees, censure: !!rs?.censure },
       h => facteurMoyen(res.aujourdhui, h, r.saisons, etiquettes),
@@ -143,6 +144,16 @@ export function ventesSemaine(mvt: Record<string, Mouvements>, semaine: string):
     let n = 0;
     for (const [j, q] of Object.entries(m.ventes)) if (j >= semaine && j <= fin) n += q;
     out[id] = n;
+  }
+  return out;
+}
+
+/** Jours distincts avec au moins une vente sur les 90 jours qui précèdent `aujourdhui` (exclu), par produit. */
+export function joursDeVente90(mvt: Record<string, Mouvements>, aujourdhui: string): Record<string, number> {
+  const debut = ajouterJours(aujourdhui, -90);
+  const out: Record<string, number> = {};
+  for (const [id, m] of Object.entries(mvt)) {
+    out[id] = Object.entries(m.ventes).filter(([j, q]) => j >= debut && j < aujourdhui && q > 0).length;
   }
   return out;
 }
