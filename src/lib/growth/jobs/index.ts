@@ -1,9 +1,11 @@
 import type { Tache } from '../types';
 import { TACHES_ORC } from './orc';
+import { TACHES_SOURCES } from './sources-google';
 
 /* Registre des tâches de l'orchestrateur, par code (growth.jobs.code).
    Chaque moteur ajoute UNE ligne d'import et UNE ligne d'étalement ;
    la ligne correspondante de growth.jobs vient de sa migration. */
 export const TACHES: Record<string, Tache> = {
   ...TACHES_ORC,
+  ...TACHES_SOURCES,
 };
