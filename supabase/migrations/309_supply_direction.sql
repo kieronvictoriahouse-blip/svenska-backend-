@@ -26,13 +26,17 @@ CREATE TABLE IF NOT EXISTS supply.hypotheses_fiscales (
 );
 
 INSERT INTO supply.hypotheses_fiscales (cle, valeur, source, verifiee_le, valable_du, a_confirmer) VALUES
-  ('franchise_tva_seuil', 85000, 'service-public.fr, franchise en base de TVA (ventes) ; LF 2026 à relire', DATE '2026-12-06', DATE '2026-01-01', true),
-  ('franchise_tva_majore', 93500, 'service-public.fr, seuil majoré ; LF 2026 à relire', DATE '2026-12-06', DATE '2026-01-01', true),
-  ('micro_plafond_ventes', 188700, 'service-public.fr, plafond micro-entreprise (ventes)', DATE '2026-12-06', DATE '2026-01-01', true),
-  ('urssaf_ventes', 0.123, 'service-public.fr F36232', DATE '2026-12-06', DATE '2026-01-01', false),
+  ('franchise_tva_seuil', 85000, 'impots.gouv.fr, fiche « régimes réservés aux petites entreprises » 2026 ; BOI-TVA-DECLA-40-10-10-20260701 (réformes LF 2025 et LF 2026 non entrées en vigueur)', DATE '2026-12-07', DATE '2026-01-01', false),
+  ('franchise_tva_majore', 93500, 'impots.gouv.fr, même fiche 2026 (seuil majoré)', DATE '2026-12-07', DATE '2026-01-01', false),
+  ('micro_plafond_ventes', 203100, 'autoentrepreneur.urssaf.fr, « 2026 : modification des seuils » (ventes de marchandises)', DATE '2026-12-07', DATE '2026-01-01', false),
+  ('urssaf_ventes', 0.123, 'autoentrepreneur.urssaf.fr, taux 2026 achat-revente (BIC)', DATE '2026-12-07', DATE '2026-01-01', false),
   ('cfp_commercant', 0.001, 'service-public.fr F36232', DATE '2026-12-06', DATE '2026-01-01', false),
   ('aic_seuil', 10000, 'CGI art. 256 bis, acquisitions intracommunautaires', DATE '2026-12-06', DATE '2026-01-01', true),
-  ('arbetsgivaravgifter', 0.3142, 'Skatteverket 2026', DATE '2026-12-06', DATE '2026-01-01', true)
+  ('arbetsgivaravgifter', 0.3142, 'skatteverket.se, arbetsgivaravgifter (taux plein 2026)', DATE '2026-12-07', DATE '2026-01-01', false),
+  ('arbetsgivaravgifter_utlandsk', 0.188, 'skatteverket.se, utländsk arbetsgivare utan fast driftställe (18,80 % ; une page affiche encore 19,80 %)', DATE '2026-12-07', DATE '2026-01-01', true),
+  ('skatteavdrag_sans_fskatt', 0.30, 'skatteverket.se, skatteavdrag med 30 procent', DATE '2026-12-07', DATE '2026-01-01', false),
+  ('milersattning_sek_km', 2.5, 'skatteverket.se, belopp och procent 2026 : 25 kr par mil (voiture personnelle)', DATE '2026-12-07', DATE '2026-01-01', false),
+  ('autoliquidation_services_ue', 0.20, 'impots.gouv.fr : en franchise, TVA française autoliquidée sur les services achetés dans l’UE, non déductible', DATE '2026-12-07', DATE '2026-01-01', false)
 ON CONFLICT DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS supply.simulations (

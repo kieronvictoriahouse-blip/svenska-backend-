@@ -13,17 +13,28 @@ export const NIVEAUX = [1500, 2500, 3500, 5000, 7500, 10000, 15000, 20000, 25000
 
 export type RegleFiscale = { cle: string; valeur: number; source: string; verifieeLe: string; aConfirmer?: boolean };
 
-/** Règles relevées le 6/12/2026 (MASTER_SUPPLY_CHAIN_FINANCE_PLAN.md § 10.5). */
+/**
+ * Règles relevées le 6/12/2026 (MASTER_SUPPLY_CHAIN_FINANCE_PLAN.md § 10.5),
+ * revérifiées le 7/12/2026 sur les sources officielles (impots.gouv.fr,
+ * BOFiP, autoentrepreneur.urssaf.fr, skatteverket.se). Mêmes valeurs que
+ * supply.hypotheses_fiscales (309).
+ */
 export const REGLES_2026: Record<string, RegleFiscale> = {
-  // À confirmer tant que la loi de finances 2026 n'a pas été relue (contre-audit du 6/12).
-  franchise_tva_seuil: { cle: 'franchise_tva_seuil', valeur: 85000, source: 'service-public.fr (franchise en base de TVA, ventes de marchandises)', verifieeLe: '2026-12-06', aConfirmer: true },
-  franchise_tva_majore: { cle: 'franchise_tva_majore', valeur: 93500, source: 'service-public.fr (seuil majoré)', verifieeLe: '2026-12-06', aConfirmer: true },
-  micro_plafond_ventes: { cle: 'micro_plafond_ventes', valeur: 188700, source: 'service-public.fr (plafond micro-entreprise, ventes)', verifieeLe: '2026-12-06', aConfirmer: true },
-  urssaf_ventes: { cle: 'urssaf_ventes', valeur: 0.123, source: 'service-public.fr F36232', verifieeLe: '2026-12-06' },
+  // Réformes de la franchise prévues par les LF 2025 et 2026 : non entrées en vigueur (fiche impots.gouv.fr 2026, BOFiP 1/7/2026).
+  franchise_tva_seuil: { cle: 'franchise_tva_seuil', valeur: 85000, source: 'impots.gouv.fr, régimes réservés aux petites entreprises 2026 ; BOI-TVA-DECLA-40-10-10-20260701', verifieeLe: '2026-12-07' },
+  franchise_tva_majore: { cle: 'franchise_tva_majore', valeur: 93500, source: 'impots.gouv.fr, même fiche 2026 (seuil majoré)', verifieeLe: '2026-12-07' },
+  // 188 700 € jusqu'en 2025 ; 203 100 € à partir de 2026. Sortie du régime après deux années consécutives de dépassement.
+  micro_plafond_ventes: { cle: 'micro_plafond_ventes', valeur: 203100, source: 'autoentrepreneur.urssaf.fr, « 2026 : modification des seuils »', verifieeLe: '2026-12-07' },
+  urssaf_ventes: { cle: 'urssaf_ventes', valeur: 0.123, source: 'autoentrepreneur.urssaf.fr, achat-revente (BIC) 2026', verifieeLe: '2026-12-07' },
   cfp_commercant: { cle: 'cfp_commercant', valeur: 0.001, source: 'service-public.fr F36232', verifieeLe: '2026-12-06' },
   aic_seuil: { cle: 'aic_seuil', valeur: 10000, source: 'CGI art. 256 bis (acquisitions intracommunautaires, régime dérogatoire)', verifieeLe: '2026-12-06', aConfirmer: true },
   ventes_distance_ue: { cle: 'ventes_distance_ue', valeur: 10000, source: 'seuil-ue.ts (ventes à distance dans l’UE)', verifieeLe: '2026-12-06' },
-  arbetsgivaravgifter: { cle: 'arbetsgivaravgifter', valeur: 0.3142, source: 'Skatteverket 2026', verifieeLe: '2026-12-06', aConfirmer: true },
+  arbetsgivaravgifter: { cle: 'arbetsgivaravgifter', valeur: 0.3142, source: 'skatteverket.se, arbetsgivaravgifter (taux plein 2026)', verifieeLe: '2026-12-07' },
+  // Une page de Skatteverket affiche encore 19,80 % : à confirmer avant toute embauche.
+  arbetsgivaravgifter_utlandsk: { cle: 'arbetsgivaravgifter_utlandsk', valeur: 0.188, source: 'skatteverket.se, utländsk arbetsgivare utan fast driftställe', verifieeLe: '2026-12-07', aConfirmer: true },
+  skatteavdrag_sans_fskatt: { cle: 'skatteavdrag_sans_fskatt', valeur: 0.30, source: 'skatteverket.se, skatteavdrag med 30 procent', verifieeLe: '2026-12-07' },
+  milersattning_sek_km: { cle: 'milersattning_sek_km', valeur: 2.5, source: 'skatteverket.se, belopp och procent 2026 (25 kr/mil, voiture personnelle)', verifieeLe: '2026-12-07' },
+  autoliquidation_services_ue: { cle: 'autoliquidation_services_ue', valeur: 0.20, source: 'impots.gouv.fr : en franchise, TVA autoliquidée sur les services achetés dans l’UE', verifieeLe: '2026-12-07' },
 };
 
 export type Hypotheses = {
@@ -74,7 +85,7 @@ export function simuler(caMensuel: number, h: Hypotheses, regles = REGLES_2026, 
         : 'Au-dessus du seuil de franchise de TVA, sous le seuil majoré : sortie de franchise l’année suivante' });
   }
   if (an > regles.micro_plafond_ventes.valeur) {
-    alertes.push({ code: 'micro', regle: 'micro_plafond_ventes', message: 'Plafond de la micro-entreprise dépassé : changement de structure (EURL, SASU) à étudier' });
+    alertes.push({ code: 'micro', regle: 'micro_plafond_ventes', message: 'Plafond de la micro-entreprise dépassé : sortie du régime après deux années consécutives de dépassement ; structure (EI au réel, EURL, SASU) à étudier' });
   }
   // Scénario seulement : le seuil réel se mesure sur les achats UE cumulés de l'année civile (fait achats.ue_annee, S04).
   if (achats * 12 > regles.aic_seuil.valeur) {

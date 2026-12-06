@@ -237,8 +237,10 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     const tarif = await valeur(db, `SELECT prix_minor::int AS p, kg_max::int AS kg FROM supply.tarifs_transport WHERE transporteur = 'fedex_ubt'`);
     assert.deepEqual(tarif, { p: 3170, kg: 29 });
     const h = await valeur(db, `SELECT count(*)::int AS n, count(*) FILTER (WHERE a_confirmer)::int AS c FROM supply.hypotheses_fiscales`);
-    assert.equal(h.n, 7);
+    assert.equal(h.n, 11, 'sept règles de 2026 + quatre règles pour rémunérer l’acheteuse en Suède');
     assert.ok(h.c >= 1, 'les règles non revérifiées sont marquées à confirmer');
+    const micro = await valeur(db, `SELECT valeur::int AS v, a_confirmer AS c FROM supply.hypotheses_fiscales WHERE cle = 'micro_plafond_ventes'`);
+    assert.deepEqual(micro, { v: 203100, c: false }, 'plafond micro 2026 revérifié');
     const cols = (await db.query(`SELECT column_name FROM information_schema.columns
                                   WHERE table_schema = 'supply' AND table_name = 'v_decisions_opportunites_v1' ORDER BY ordinal_position`)).rows.map(r => r.column_name);
     assert.deepEqual(cols, ['boutique_id', 'opportunite_id', 'version_contrat', 'decision', 'motif_code', 'decide_par', 'decide_le']);
