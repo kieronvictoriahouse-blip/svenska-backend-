@@ -81,6 +81,38 @@ test('P1 : période d’au moins 24 h ; montants et produits masqués sous 3 pan
   assert.deepEqual(p.produits_ajoutes.map(x => [x.produit_id, Number(x.ajouts)]), [[P1, 4]]);
 });
 
+test('P1 : chaque point de la série et chaque produit sont masqués sous 3 (scénario du contre-audit)', async () => {
+  await vider();
+  // 2 paniers démarrés à H-5, 1 seul à H-3 (qui ajoute 4 articles, passe au paiement et paie) :
+  // la période compte 3 paniers, mais le point de H-3 ne doit rien dire de ce panier.
+  await db.query(`insert into public.mesure_paniers_heure (boutique_id, heure, produit_id, demarres, au_paiement, payes, valeur_payee)
+                  values ('sc', date_trunc('hour', now()) - interval '5 hours', '', 2, 0, 0, 0),
+                         ('sc', date_trunc('hour', now()) - interval '3 hours', '', 1, 1, 1, 20)`);
+  await db.query(`insert into public.mesure_paniers_heure (boutique_id, heure, produit_id, ajouts, valeur_ajoutee)
+                  values ('sc', date_trunc('hour', now()) - interval '5 hours', $1, 3, 15),
+                         ('sc', date_trunc('hour', now()) - interval '3 hours', $2, 4, 20)`, [P1, P2]);
+  const p = await periode(24);
+  assert.equal(p.masque, false);
+  assert.equal(p.demarres, 3);
+  assert.equal(p.serie.length, 2);
+  for (const s of p.serie) {
+    assert.ok(s.demarres < 3);
+    assert.deepEqual([s.ajouts, s.au_paiement, s.payes, s.abandonnes], [null, null, null, null], s.t);
+  }
+  assert.deepEqual(p.serie.map(s => s.demarres), [2, 1]);
+  // P1 (3 ajouts) et P2 (4 ajouts) sont cités ; P3, ajouté une seule fois, ne l'est pas.
+  await db.query(`insert into public.mesure_paniers_heure (boutique_id, heure, produit_id, ajouts)
+                  values ('sc', date_trunc('hour', now()) - interval '4 hours', $1, 1)`, [P3]);
+  const q = await periode(24);
+  assert.deepEqual(q.produits_ajoutes.map(x => x.produit_id).sort(), [P1, P2].sort());
+  // Un point d'au moins 3 paniers garde son détail.
+  await db.query(`update public.mesure_paniers_heure set demarres = 3 where produit_id = '' and heure = date_trunc('hour', now()) - interval '5 hours'`);
+  const r = await periode(24);
+  const plein = r.serie.find(s => s.demarres === 3);
+  assert.equal(plein.au_paiement, 0);
+  assert.equal(plein.ajouts, 3);
+});
+
 test('P1 : plafonds de nouveaux paniers, de paniers suivis et d’articles par envoi', async () => {
   await vider();
   await plafonds({ nouveaux: 2 });
@@ -323,4 +355,39 @@ test('P3 : chaque motif d’exclusion, simulation sans écriture, phrase exigée
   // Deuxième passage : rien de plus.
   const encore = await anonymiser(`p_executer => true, p_confirmation => '${PHRASE}'`);
   assert.equal(encore.anonymisees, 0);
+});
+
+// ─── Orchestrateur, rejeu et retour arrière ─────────────────────
+
+test('Entretien quotidien déclaré à l’orchestrateur (ORC, daily, 40, actif)', async () => {
+  const j = await valeur(db, `select engine, cadence, priority, enabled from growth.jobs where boutique_id = 'sc' and code = 'orc.paniers_entretien'`);
+  assert.deepEqual(j, { engine: 'ORC', cadence: 'daily', priority: 40, enabled: true });
+});
+
+test('Les deux migrations se rejouent, puis le retour arrière les retire sans toucher aux commandes', async () => {
+  await fichier(db, resolve(migrations, '20261207010000_paniers_mesure.sql'));
+  await fichier(db, resolve(migrations, '20261207020000_commandes_anonymisation.sql'));
+  const commandes = await nombre(`select count(*) from public.orders`);
+  const journal = await nombre(`select count(*) from public.commandes_anonymisation_journal`);
+  assert.ok(journal > 0);
+
+  const rollback = resolve(migrations, '../rollback');
+  await fichier(db, resolve(rollback, '20261207020000_commandes_anonymisation_down.sql'));
+  await fichier(db, resolve(rollback, '20261207010000_paniers_mesure_down.sql'));
+  const restes = (await db.query(
+    `select proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and (proname like 'paniers_mesure%' or proname = 'paniers_mesurer_v1' or proname like 'commandes_anonymis%')`)).rows;
+  assert.deepEqual(restes, []);
+  assert.equal((await valeur(db, `select to_regclass('public.mesure_paniers_etat') t`)).t, null);
+  assert.equal((await valeur(db, `select to_regclass('public.paniers_commandes_jour_v1') t`)).t, null);
+  assert.equal(await nombre(`select count(*) from growth.jobs where code = 'orc.paniers_entretien'`), 0);
+  // Le journal (sans donnée personnelle) reste, car une anonymisation ne se défait pas.
+  assert.equal(await nombre(`select count(*) from public.commandes_anonymisation_journal`), journal);
+  assert.equal(await nombre(`select count(*) from public.orders`), commandes);
+  assert.notEqual((await valeur(db, `select to_regclass('public.paniers_agregats') t`)).t, null);
+
+  // Et se réappliquent après le retour arrière.
+  await fichier(db, resolve(migrations, '20261207010000_paniers_mesure.sql'));
+  await fichier(db, resolve(migrations, '20261207020000_commandes_anonymisation.sql'));
+  assert.equal((await anonymiser()).mode, 'simulation');
 });

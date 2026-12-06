@@ -490,7 +490,9 @@ GRANT EXECUTE ON FUNCTION public.paniers_mesure_resume_v1(text) TO service_role;
 -- Compteurs d'une période (au plus 25 mois : au-delà, mesure_paniers_jour).
 -- Série par heure (p_par_heure) ou par jour de Paris, en nombres seulement.
 -- Statistiques anonymes : période d'au moins 24 heures (une plus courte est
--- élargie) ; détail par produit et montants masqués sous 3 paniers démarrés.
+-- élargie) ; détail par produit et montants masqués sous 3 paniers démarrés ;
+-- un produit n'est cité qu'à partir de 3 ajouts (ou retraits) ; chaque point
+-- de la série sous 3 paniers démarrés ne garde que ce nombre.
 CREATE OR REPLACE FUNCTION public.paniers_mesure_periode_v1(p_boutique text, p_depuis timestamptz, p_par_heure boolean)
 RETURNS jsonb
 LANGUAGE sql
@@ -509,12 +511,21 @@ AS $$
     SELECT produit_id, sum(ajouts) AS ajouts, sum(retraits) AS retraits,
            sum(valeur_ajoutee) AS valeur_ajoutee, sum(valeur_retiree) AS valeur_retiree
     FROM h WHERE produit_id <> '' GROUP BY 1
-  ), s AS (
+  ), s0 AS (
     SELECT CASE WHEN p_par_heure THEN to_char(heure AT TIME ZONE 'Europe/Paris', 'YYYY-MM-DD"T"HH24')
                 ELSE to_char(heure AT TIME ZONE 'Europe/Paris', 'YYYY-MM-DD') END AS t,
            sum(demarres) AS demarres, sum(ajouts) AS ajouts, sum(au_paiement) AS au_paiement,
            sum(payes) AS payes, sum(abandonnes) AS abandonnes
     FROM h GROUP BY 1
+  ), s AS (
+    -- Chaque point de la série est masqué lui aussi sous 3 paniers démarrés : un point
+    -- d'un seul panier se rapprocherait de l'heure d'une commande (contre-audit Conversion).
+    SELECT t, demarres,
+           CASE WHEN demarres >= 3 THEN ajouts END AS ajouts,
+           CASE WHEN demarres >= 3 THEN au_paiement END AS au_paiement,
+           CASE WHEN demarres >= 3 THEN payes END AS payes,
+           CASE WHEN demarres >= 3 THEN abandonnes END AS abandonnes
+    FROM s0
   )
   SELECT jsonb_build_object(
     'depuis', (SELECT depuis FROM b), 'seuil', 3, 'masque', NOT (SELECT assez FROM ok),
@@ -528,10 +539,10 @@ AS $$
     'valeur_retiree', CASE WHEN (SELECT assez FROM ok) THEN (SELECT coalesce(sum(valeur_retiree), 0) FROM pr) END,
     'produits_ajoutes', CASE WHEN (SELECT assez FROM ok) THEN
       (SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.ajouts DESC, x.produit_id), '[]'::jsonb)
-       FROM (SELECT * FROM pr WHERE ajouts > 0 ORDER BY ajouts DESC, produit_id LIMIT 12) x) END,
+       FROM (SELECT * FROM pr WHERE ajouts >= 3 ORDER BY ajouts DESC, produit_id LIMIT 12) x) END,
     'produits_retires', CASE WHEN (SELECT assez FROM ok) THEN
       (SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.retraits DESC, x.produit_id), '[]'::jsonb)
-       FROM (SELECT * FROM pr WHERE retraits > 0 ORDER BY retraits DESC, produit_id LIMIT 8) x) END,
+       FROM (SELECT * FROM pr WHERE retraits >= 3 ORDER BY retraits DESC, produit_id LIMIT 8) x) END,
     'serie', (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.t), '[]'::jsonb) FROM s)
   )
   FROM h WHERE produit_id = '';
@@ -575,6 +586,17 @@ FROM (
 GROUP BY 1, 2, 3;
 REVOKE ALL ON public.paniers_commandes_jour_v1 FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.paniers_commandes_jour_v1 TO service_role;
+
+-- Entretien quotidien par l'orchestrateur Growth (tâche orc.paniers_entretien,
+-- src/lib/growth/jobs/paniers.ts), si le socle Growth est installé.
+DO $$
+BEGIN
+  IF to_regclass('growth.jobs') IS NOT NULL THEN
+    INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority)
+    VALUES ('sc', 'orc.paniers_entretien', 'ORC', 'daily', 40)
+    ON CONFLICT DO NOTHING;
+  END IF;
+END $$;
 
 -- Reprise des compteurs v2 existants (sans valeur ni boutique : boutique par défaut).
 INSERT INTO public.mesure_paniers_heure (boutique_id, heure, produit_id, ajouts, retraits, demarres)

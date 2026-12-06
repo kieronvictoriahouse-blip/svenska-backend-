@@ -35,6 +35,11 @@
 -- identité directe : identifiant de session Stripe, lien de paiement, jeton
 -- Snipcart, lien vers la commande reprise. Gardé aussi : numéro, statut,
 -- dates, lignes, montants, devise, pays, langue, mode de livraison, boutique.
+-- ATTENTION, au sens du RGPD : avec ces clés, la personne reste retrouvable
+-- (par Stripe, ou par la commande reprise, payée et conservée avec
+-- l'identité). C'est donc une PSEUDONYMISATION, pas une anonymisation. Le
+-- titulaire choisit : (a) garder ces clés (pseudonymisation) ou (b) les
+-- effacer aussi, la commande reprise devenant un simple « reprise : oui ».
 -- Anciens rappels (abandoned_carts) rattachés : e-mail vidé, nom effacé.
 -- ═══════════════════════════════════════════════════════════════
 

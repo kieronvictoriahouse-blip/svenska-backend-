@@ -43,7 +43,8 @@ type Periode = {
   abandonnes: number | null; valeur_abandonnee: number | null;
   produits_ajoutes: (Fiche & { ajouts: number; valeur: number })[] | null;
   produits_retires: (Fiche & { retraits: number; valeur: number })[] | null;
-  serie: { t: string; demarres: number; ajouts: number; au_paiement: number; payes: number }[];
+  /* Point de moins de 3 paniers démarrés : ajouts, au_paiement et payes à null (masqués). */
+  serie: { t: string; demarres: number; ajouts: number | null; au_paiement: number | null; payes: number | null }[];
 };
 type Commandes = {
   paiements_commences: number; payes: number; abandonnes: number; en_attente: number;
@@ -277,8 +278,9 @@ export default function Paniers() {
               <div className="pc-serie" role="img" aria-label={`Paniers démarrés sur ${libelle}`}>
                 {p.serie.map(s => (
                   <div key={s.t} className="pc-barre" style={{ height: `${Math.max(3, (s.demarres / maxSerie) * 100)}%` }}
-                    title={`${s.t.replace('T', ' ')}${h <= 48 ? ' h' : ''} : ${s.demarres} démarrés, ${s.au_paiement} au paiement, ${s.payes} payés`}>
-                    <i style={{ height: `${s.demarres ? Math.min(100, (s.au_paiement / s.demarres) * 100) : 0}%` }} />
+                    title={`${s.t.replace('T', ' ')}${h <= 48 ? ' h' : ''} : ${s.demarres} démarrés${s.au_paiement === null
+                      ? ` (détail : ${MASQUE})` : `, ${s.au_paiement} au paiement, ${s.payes ?? 0} payés`}`}>
+                    <i style={{ height: `${s.demarres && s.au_paiement !== null ? Math.min(100, (s.au_paiement / s.demarres) * 100) : 0}%` }} />
                   </div>
                 ))}
               </div>

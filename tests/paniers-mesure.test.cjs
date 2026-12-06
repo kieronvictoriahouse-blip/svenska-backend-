@@ -270,7 +270,8 @@ test('Admin : valeurs masquées par la base sous 3 paniers restent nulles (jamai
         en_sommeil_valeur: null, en_sommeil_au_paiement: null, tranches: {}, produits: [] },
       paniers_mesure_periode_v1: { demarres: 2, ajouts: 3, retraits: 0, valeur_ajoutee: null, valeur_retiree: null, au_paiement: 1,
         payes: 1, valeur_payee: null, vides: 0, abandonnes: 0, valeur_abandonnee: null, masque: true,
-        produits_ajoutes: null, produits_retires: null, serie: [] },
+        produits_ajoutes: null, produits_retires: null,
+        serie: [{ t: '2026-12-07T03', demarres: 1, ajouts: null, au_paiement: null, payes: null, abandonnes: null }] },
     },
   });
   const d = await (await GET(new Request('http://127.0.0.1/api/admin/paniers?h=720'))).json();
@@ -283,6 +284,8 @@ test('Admin : valeurs masquées par la base sous 3 paniers restent nulles (jamai
   assert.equal(d.periode.valeur_payee_confirmation, null);
   assert.equal(d.periode.produits_ajoutes, null);
   assert.equal(d.periode.produits_retires, null);
+  // Point de série d'un seul panier : son détail reste nul, jamais 0.
+  assert.deepEqual(d.periode.serie, [{ t: '2026-12-07T03', demarres: 1, ajouts: null, au_paiement: null, payes: null }]);
   // 30 jours : les abandons sont donnés (0 ici), leur valeur reste masquée.
   assert.equal(d.periode.abandonnes, 0);
   assert.equal(d.periode.valeur_abandonnee, null);

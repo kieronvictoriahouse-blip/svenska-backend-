@@ -111,7 +111,8 @@ export async function GET(req: NextRequest) {
         : p.produits_ajoutes.map((l: any) => ({ id: l.produit_id, ...nomme(l.produit_id), ajouts: nombre(l.ajouts), valeur: nombre(l.valeur_ajoutee) })),
       produits_retires: p.produits_retires == null ? null
         : p.produits_retires.map((l: any) => ({ id: l.produit_id, ...nomme(l.produit_id), retraits: nombre(l.retraits), valeur: nombre(l.valeur_retiree) })),
-      serie: (p.serie || []).map((s: any) => ({ t: s.t, demarres: nombre(s.demarres), ajouts: nombre(s.ajouts), au_paiement: nombre(s.au_paiement), payes: nombre(s.payes) })),
+      // Point de moins de 3 paniers démarrés : seul ce nombre est donné, le reste reste nul (masqué).
+      serie: (p.serie || []).map((s: any) => ({ t: s.t, demarres: nombre(s.demarres), ajouts: ouNul(s.ajouts), au_paiement: ouNul(s.au_paiement), payes: ouNul(s.payes) })),
     },
     commandes: {
       // Jours entiers de Paris : la période affichée commence au début du premier jour. Caisse exclue.
