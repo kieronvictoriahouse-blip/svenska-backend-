@@ -56,6 +56,21 @@ export function heuresCalmes(d: Date = new Date()): boolean {
   return h < 8 || h >= 20;
 }
 
+/** Relances suspendues (décision I3 du titulaire, 6 décembre 2026).
+ *  La base du 7 octobre — information et droit d'opposition, sans accord
+ *  préalable — n'est pas conforme pour les personnes qui n'ont jamais
+ *  acheté (CPCE L34-5), et l'information à la collecte a été retirée du
+ *  panier : même l'exception « client » n'est pas documentée. Aucune
+ *  relance 1 ou 2 ne part plus, ni par le webhook ni par le cron, jusqu'au
+ *  lot 2, qui les fait passer par la porte de consentement C12.
+ *  Rien n'est écrit sur la commande : le jour où les relances reviennent,
+ *  elles repartent des règles ci-dessous, sans trace parasite.
+ *  Les alertes « retour en stock » (lib/alertes-stock) ne passent pas ici
+ *  et continuent. */
+export function relancesSuspendues(): boolean {
+  return true;
+}
+
 /* Secret des liens de désinscription. Doit rester stable : un lien déjà
    envoyé doit fonctionner des semaines plus tard. */
 const SECRET = process.env.RELANCE_SECRET || process.env.CUSTOMER_JWT_SECRET
@@ -237,6 +252,7 @@ type Resultat = { ok: boolean; raison: string };
  * (webhook + cron) ne peuvent pas envoyer deux fois le même email.
  */
 export async function envoyerRelance(orderId: string, rang: Rang): Promise<Resultat> {
+  if (relancesSuspendues()) return { ok: false, raison: 'relances suspendues (conformité)' };
   const col = rang === 1 ? 'recovery_1_sent_at' : 'recovery_2_sent_at';
   const { data: o } = await supabaseAdmin.from('orders').select('*').eq('id', orderId).maybeSingle();
   if (!o) return { ok: false, raison: 'introuvable' };
