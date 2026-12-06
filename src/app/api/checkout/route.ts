@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { supabaseAdmin } from '@/lib/supabase';
-import { livraisonBoutique, SUPPLEMENT_FRAIS, PAYS_FRAIS } from '@/lib/shipping';
+import { livraisonBoutique, PAYS_FRAIS } from '@/lib/shipping';
+import { calculerTotauxDevis, tariferLigneDevis, type RefusDevis } from '@/lib/conversion/devis';
+import { correspondAuDevis, lireDevisAccepte, sessionRespecteDevis } from '@/lib/conversion/preuve-devis';
 import { evaluatePromo, PromoRefusal } from '@/lib/promo';
-import { effectiveUnitPrice, isDiscountActive, resolveDiscount } from '@/lib/product-price';
 import { precommandeActive, SUFFIXE_PRECOMMANDE } from '@/lib/precommande';
 import crypto from 'crypto';
 import { secretServeur } from '@/lib/secret-interne';
 import { BOUTIQUE_DEFAUT, boutiqueDeRequete, configBoutique, boutiqueStricte, type Boutique } from '@/lib/boutique';
-import { normDevise, deviseStripe, versMinor, montantMinimum, formatMontant } from '@/lib/devise';
+import { normDevise, deviseStripe, versMinor, depuisMinor, montantMinimum, formatMontant } from '@/lib/devise';
 import { etatSeuilUe } from '@/lib/seuil-ue';
 import { verifierPanier, type Ajustement } from '@/lib/panier-dispo';
 
@@ -114,6 +115,11 @@ function refusStock(ajustements: Ajustement[], langue: Langue) {
 const ERREURS = {
   serveur:  { fr: 'Le paiement n’a pas pu démarrer. Réessayez dans un instant.', en: 'Payment could not be started. Please try again in a moment.', sv: 'Betalningen kunde inte startas. Försök igen om en stund.' },
   commande: { fr: 'Votre commande n’a pas pu être enregistrée. Réessayez dans un instant.', en: 'Your order could not be saved. Please try again in a moment.', sv: 'Din beställning kunde inte sparas. Försök igen om en stund.' },
+  devis: { fr: 'Le devis a changé. Vérifiez le total avant de payer.', en: 'The quote has changed. Check the total before paying.', sv: 'Priset har ändrats. Kontrollera totalsumman innan du betalar.' },
+  sousTotal: { fr: 'Le montant des articles du panier est invalide.', en: 'The item subtotal is invalid.', sv: 'Varukorgens delsumma är ogiltig.' },
+  produits: { fr: 'Les articles du panier ne sont plus disponibles.', en: 'Your basket items are no longer available.', sv: 'Varorna i korgen är inte längre tillgängliga.' },
+  variante: { fr: 'Cette variante n’est plus disponible.', en: 'This variant is no longer available.', sv: 'Varianten är inte längre tillgänglig.' },
+  minimum: { fr: 'Le minimum de commande n’est pas atteint.', en: 'The minimum order amount has not been reached.', sv: 'Minsta orderbelopp har inte uppnåtts.' },
   quantite: { fr: 'Une quantité du panier est invalide.', en: 'A quantity in your basket is invalid.', sv: 'Ett antal i varukorgen är ogiltigt.' },
   relais:   { fr: 'Choisissez un point relais pour finaliser la commande.', en: 'Please choose a relay point to complete your order.', sv: 'Välj ett utlämningsställe för att slutföra beställningen.' },
   promo:    { fr: 'Ce code ne peut pas être utilisé pour cette commande.', en: 'This code cannot be used for this order.', sv: 'Koden kan inte användas för den här beställningen.' },
@@ -156,10 +162,15 @@ export async function POST(req: NextRequest) {
   const b = boutiqueDeRequete(req);
   try {
     const body = await req.json();
+    const at = new Date();
     const { items, customer_token, delivery_mode, promo_code, customer_note, relay_point_id, relay_point_name, relay_point_address, relay_point_pays, relay_carrier_uuid } = body;
     let { customer_email } = body;
     const langClient = ['fr', 'en', 'sv'].includes(body.lang) ? body.lang : null;
     langue = langClient || 'fr';
+    const devisAccepte = body.devis_accepte == null ? null : lireDevisAccepte(body.devis_accepte);
+    if (body.devis_accepte != null && !devisAccepte) {
+      return NextResponse.json({ error: ERREURS.devis[langue], code: 'QUOTE_INVALID' }, { status: 400, headers: CORS });
+    }
     /* Email demandé dans le panier (relance des paniers abandonnés) :
        une adresse mal formée est refusée ici plutôt que de partir chez
        Stripe puis de rater chaque relance. */
@@ -264,10 +275,10 @@ export async function POST(req: NextRequest) {
     // Cadeaux du colis, dans les trois langues, pour le rappel chez Stripe.
     const cadeaux: Array<Record<Langue, string>> = [];
     const orderLines: Array<{ product_id: string; name: string; name_en?: string; name_sv?: string; qty: number; price: number; image_url?: string }> = [];
-    let subtotal = 0;
+    let subtotalMinor = 0;
     /* Part du panier hors articles déjà en promotion : c'est la seule
        sur laquelle portent le code fidélité et le code ami. */
-    let baseRemisable = 0;
+    let baseRemisableMinor = 0;
     let hasPickupOnly = false;
     let hasFrais = false;
 
@@ -326,17 +337,16 @@ export async function POST(req: NextRequest) {
         demandeSachets[product.id] = (demandeSachets[product.id] || 0) + item.quantity;
       }
 
-      const variant = item.variant
-        ? (product.product_variants || []).find((v: { label: string }) => v.label === item.variant)
-        : null;
-      /* Remise par article (migration 049) : appliquée ici, côté serveur,
-         sur le prix de base (produit ou variante). C'est CE prix qui part
-         chez Stripe — l'affichage front n'est qu'un miroir, jamais cru. */
-      const basePrice = variant ? variant.price : product.price;
-      // Remise produit prioritaire, sinon remise de la catégorie (migration 052).
-      const remise    = resolveDiscount(product, product.categories);
-      const price     = effectiveUnitPrice(basePrice, remise);
-      const suffix   = item.variant ? ` — ${item.variant}` : '';
+      const ligne = tariferLigneDevis(product, item, devise, at);
+      if (!ligne) {
+        const varianteAbsente = item.variant && !product.product_variants?.some((variant: { label: string }) =>
+          variant.label === item.variant);
+        const error = varianteAbsente ? ERREURS.variante[langue] : ERREURS.sousTotal[langue];
+        const code = varianteAbsente ? 'VARIANT_UNAVAILABLE' : 'SUBTOTAL_INVALID';
+        return NextResponse.json({ error, code }, { status: 400, headers: CORS });
+      }
+      const price = depuisMinor(ligne.unitMinor, devise);
+      const suffix = ligne.variant ? ' — ' + ligne.variant : '';
       /* « — pré-commande » dans le nom de la ligne : il suit la commande
          partout (Stripe, facture, e-mails, écran de préparation). */
       const pre = (l: 'fr' | 'en' | 'sv') => (precommande ? SUFFIXE_PRECOMMANDE[l] : '');
@@ -344,8 +354,8 @@ export async function POST(req: NextRequest) {
       const name_en  = (product.name_en || product.name_fr || '') + suffix + pre('en');
       const name_sv  = (product.name_sv || product.name_fr || '') + suffix + pre('sv');
 
-      subtotal += price * item.quantity;
-      if (!isDiscountActive(remise)) baseRemisable += price * item.quantity;
+      subtotalMinor += ligne.totalMinor;
+      baseRemisableMinor += ligne.remisableMinor;
 
       orderLines.push({
         product_id: product.id, name, name_en, name_sv, qty: item.quantity, price,
@@ -362,7 +372,7 @@ export async function POST(req: NextRequest) {
             ...(image ? { images: [image] } : {}),
           },
           // Prix natif de la boutique, en unités mineures de sa devise.
-          unit_amount: versMinor(price, devise),
+          unit_amount: ligne.unitMinor,
         },
         quantity: item.quantity,
       });
@@ -381,13 +391,15 @@ export async function POST(req: NextRequest) {
     }
 
     if (lineItems.length === 0) {
-      return NextResponse.json({ error: 'Produits introuvables' }, { status: 400, headers: CORS });
+      return NextResponse.json({ error: ERREURS.produits[langue], code: 'PRODUCTS_NOT_FOUND' }, { status: 400, headers: CORS });
     }
 
     /* Le sous-total que le panier affichait : un écart veut dire que le
        client va lire chez Stripe un autre montant que chez nous. Le prix
        du serveur fait foi ; l'écart est écrit dans les logs pour qu'on
        le voie (prix en cache, remise mal recopiée…). */
+    const subtotal = depuisMinor(subtotalMinor, devise);
+    const baseRemisable = depuisMinor(baseRemisableMinor, devise);
     const affiche = Number(body.sous_total);
     if (Number.isFinite(affiche) && Math.abs(affiche - subtotal) > 0.01) {
       console.warn('[checkout] écart panier/serveur', JSON.stringify({ affiche, serveur: Math.round(subtotal * 100) / 100, lignes: orderLines.map(l => [l.product_id, l.qty, l.price]) }));
@@ -408,7 +420,7 @@ export async function POST(req: NextRequest) {
            rattachés. */
         const offres = (gifts || []).filter((p: any) =>
           // Dates jugées au jour de Paris, comme les codes (cf. @/lib/promo).
-          dansLaPeriode(p) === 'ok' && (!p.max_uses || (p.used_count || 0) < p.max_uses));
+          dansLaPeriode(p, at) === 'ok' && (!p.max_uses || (p.used_count || 0) < p.max_uses));
         /* Combien de cadeaux le panier merite REELLEMENT — calcule ici,
            jamais depuis le panier. « 2 Piffi achetes, 1 dip offert »
            peut en accorder plusieurs ; l'ancien code n'en donnait qu'un
@@ -504,30 +516,8 @@ export async function POST(req: NextRequest) {
       } catch (e) { console.warn('[checkout] cadeau de relance (non bloquant):', e); }
     }
 
-    // Verrou : un produit "retrait uniquement" (frais, fragile…) impose le click & collect
-    // pour toute la commande. On refuse tout autre mode côté serveur (l'UI peut être contournée).
-    if (hasPickupOnly && !isPickup) {
-      return NextResponse.json(
-        { error: ERREURS.retrait[langue], code: 'PICKUP_ONLY' },
-        { status: 400, headers: CORS },
-      );
-    }
-
-    /* Produits frais (migration 070) : jamais en point relais. Ils partent
-       en Chronopost Chrono 18 à domicile (France), ou se retirent à
-       l'atelier. Cette livraison n'est proposée qu'aux paniers frais, et
-       seulement par Swedish Cravings. */
-    if (hasFrais && !isPickup && !isDomicileFrais) {
-      return NextResponse.json({ error: ERREURS.frais[langue], code: 'FRESH_HOME_ONLY' }, { status: 400, headers: CORS });
-    }
-    if (isDomicileFrais && (!hasFrais || fiche)) {
-      return NextResponse.json({ error: ERREURS.fraisSeul[langue], code: 'FRESH_DELIVERY_ONLY' }, { status: 400, headers: CORS });
-    }
-
-    console.log('[checkout] lineItems:', JSON.stringify(lineItems), 'subtotal:', subtotal);
-
-    if (subtotal <= 0) {
-      return NextResponse.json({ error: 'Subtotal invalide (prix produit à 0 ou manquant en base)', subtotal }, { status: 400, headers: CORS });
+    if (!Number.isSafeInteger(subtotalMinor) || subtotalMinor <= 0) {
+      return NextResponse.json({ error: ERREURS.sousTotal[langue], code: 'SUBTOTAL_INVALID' }, { status: 400, headers: CORS });
     }
 
     /* Code promo — mêmes règles et même vocabulaire de refus que
@@ -536,7 +526,6 @@ export async function POST(req: NextRequest) {
        client à qui le panier venait d'afficher la remise. Le coupon Stripe
        n'est créé qu'au moment d'ouvrir la session. */
     let discountAmount = 0;
-    let coupon: Stripe.CouponCreateParams | null = null;
     let promoCodeId: string | null = null;
     let isFreeShippingPromo = false;
     const codeSaisi = typeof promo_code === 'string' ? promo_code.toUpperCase().trim() : '';
@@ -556,9 +545,6 @@ export async function POST(req: NextRequest) {
         const { evaluerCodePerso } = await import('@/lib/fidelite');
         const verdict = await evaluerCodePerso(promo, { email: customer_email, base: baseRemisable });
         if (!verdict.ok) return refuser(verdict.reason);
-        /* Montant fixe et non pourcentage Stripe : un pourcentage
-           porterait aussi sur les articles déjà en promotion. */
-        coupon = { amount_off: versMinor(verdict.discount, devise), currency: cur, duration: 'once' };
         discountAmount = verdict.discount;
       } else {
         // Usage du client vérifié avant d'évaluer (une seule requête, si utile)
@@ -573,64 +559,57 @@ export async function POST(req: NextRequest) {
           alreadyUsedByCustomer = !!existingUsage;
         }
 
-        const verdict = evaluatePromo(promo, { subtotal, alreadyUsedByCustomer });
+        const verdict = evaluatePromo(promo, { subtotal, alreadyUsedByCustomer, now: at });
         if (!verdict.ok) return refuser(verdict.reason, verdict.minOrder);
-        if (promo.type === 'percent' && verdict.discount > 0) {
-          coupon = { percent_off: Number(promo.value), duration: 'once' };
-          discountAmount = verdict.discount;
-        } else if (promo.type === 'fixed' && verdict.discount > 0) {
-          coupon = { amount_off: versMinor(verdict.discount, devise), currency: cur, duration: 'once' };
-          discountAmount = verdict.discount;
-        } else if (promo.type === 'free_shipping') {
-          isFreeShippingPromo = true;
-        }
+        discountAmount = verdict.discount;
+        isFreeShippingPromo = verdict.freeShipping;
       }
       promoCodeId = promo.id;
     }
 
-    // Barème + opération « livraison offerte » : le serveur fait autorité,
-    // le front n'affiche qu'une estimation.
-    /* Config de LA boutique du panier. Une erreur de lecture retombe sur
-       le barème par défaut, comme l'ancienne lecture qui l'ignorait :
-       pas de paiement bloqué pour ça. */
     const shipCfg = await configBoutique(b, '*').catch((e) => {
+      if (devisAccepte) throw e;
       console.error('[checkout] lecture white_label_config', e?.message || e);
       return null;
     });
-    /* Swedish Cravings (fiche null) : barème de lib/shipping inchangé.
-       Autre boutique : ses propres pays et montants, dans sa devise. */
-    const livraison = livraisonBoutique(fiche, shipCfg, { pays: isDomicileFrais ? 'FR' : relay_point_pays, relais: isMondialRelay });
-    // Boutique sans livraison configurée : jamais les barèmes de SC.
-    if (fiche && !isPickup && livraison.configIncomplete) {
-      return NextResponse.json({ error: ERREURS.livraisonIndispo[langue], code: 'SHIPPING_NOT_CONFIGURED' }, { status: 503, headers: CORS });
+    const mode = isPickup ? 'pickup' : isMondialRelay ? 'mondial_relay' : isDomicileFrais ? 'domicile_frais' : 'delivery';
+    const resultat = calculerTotauxDevis({
+      subtotalMinor,
+      discountMinor: versMinor(discountAmount, devise),
+      codePortOffert: isFreeShippingPromo,
+      devise,
+      mode,
+      pays: isMondialRelay ? relay_point_pays : mode === 'delivery' ? devisAccepte?.pays : undefined,
+      fiche,
+      configurationLivraison: shipCfg,
+      frais: hasFrais,
+      retraitSeulement: hasPickupOnly,
+      at,
+    });
+    if (!resultat.ok) {
+      const erreurs: Record<RefusDevis, string> = {
+        COUNTRY_NOT_SERVED: ERREURS.pays[langue],
+        FRESH_DELIVERY_ONLY: ERREURS.fraisSeul[langue],
+        FRESH_HOME_ONLY: ERREURS.frais[langue],
+        MIN_TOTAL: ERREURS.minimum[langue] + ' (' + formatMontant(montantMinimum(devise), devise, langue) + ')',
+        PICKUP_ONLY: ERREURS.retrait[langue],
+        PICKUP_UNAVAILABLE: ERREURS.retraitIndispo[langue],
+        SHIPPING_NOT_CONFIGURED: ERREURS.livraisonIndispo[langue],
+        SUBTOTAL_INVALID: ERREURS.sousTotal[langue],
+      };
+      return NextResponse.json({ error: erreurs[resultat.code], code: resultat.code }, {
+        status: resultat.code === 'SHIPPING_NOT_CONFIGURED' ? 503 : 400,
+        headers: CORS,
+      });
     }
-    const isInternational = livraison.international;
-    /* Un pays hors barème (ex. Suisse, encore proposée par l'ancien panier)
-       partait au tarif France. On refuse plutôt que de vendre à perte. */
-    if (isMondialRelay && !livraison.servi) {
-      return NextResponse.json(
-        { error: ERREURS.pays[langue], code: 'COUNTRY_NOT_SERVED' },
-        { status: 400, headers: CORS },
-      );
+    const devis = resultat.devis;
+    if (devisAccepte && !correspondAuDevis(devisAccepte, devis, devise)) {
+      return NextResponse.json({
+        error: ERREURS.devis[langue], code: 'QUOTE_CHANGED', devis: { ...devis, currency: devise },
+      }, { status: 409, headers: CORS });
     }
-    const shipRules = livraison.rules;
-
-    const freeShipping = subtotal >= shipRules.threshold || isFreeShippingPromo;
-    /* Produits frais : le supplément s'ajoute au port normal et reste dû
-       même franco atteint ou code « livraison offerte » (décision du
-       19/11/2026 : le Chrono 18 coûte ~12 € TTC le colis). */
-    const portBase = isPickup ? 0 : (freeShipping ? 0 : shipRules.cost);
-    const supplementFrais = isDomicileFrais ? SUPPLEMENT_FRAIS : 0;
-    const shippingCost = Math.round((portBase + supplementFrais) * 100) / 100;
-    const grandTotal = Math.max(0, subtotal - discountAmount) + shippingCost;
-    // Minimum Stripe dans la devise de la boutique (0,50 € pour l'euro).
-    const minimum = montantMinimum(devise);
-    if (grandTotal < minimum) {
-      const detail = enEuro
-        ? `${grandTotal.toFixed(2)} € < 0.50 €`
-        : `${formatMontant(grandTotal, devise, langue)} < ${formatMontant(minimum, devise, langue)}`;
-      return NextResponse.json({ error: `Total minimum de commande non atteint (${detail})` }, { status: 400, headers: CORS });
-    }
+    const shippingCost = depuisMinor(devis.shippingMinor, devise);
+    const grandTotal = depuisMinor(devis.totalMinor, devise);
 
     // Créer la commande en statut pending AVANT Stripe
     const brouillon = {
@@ -644,10 +623,10 @@ export async function POST(req: NextRequest) {
       ...(isPickup && customerAddress ? { shipping_address: customerAddress } : {}),
       subtotal,
       shipping:         shippingCost,
-      discount:         discountAmount > 0 ? Math.round(discountAmount * 100) / 100 : 0,
+      discount:         depuisMinor(devis.discountMinor, devise),
       total:            grandTotal,
       lines:            orderLines,
-      delivery_mode:    isPickup ? 'pickup' : isMondialRelay ? 'mondial_relay' : isDomicileFrais ? 'domicile_frais' : 'delivery',
+      delivery_mode:    mode,
       /* Le transporteur du point relais choisi : c'est lui qui doit
          produire l'etiquette. Sans cette valeur, tout partait en
          Mondial Relay, y compris un point Shop2Shop. */
@@ -658,9 +637,9 @@ export async function POST(req: NextRequest) {
         relay_point_name: relay_point_name || null,
         relay_point_address: relay_point_address || null,
         // Pays par défaut : celui de la boutique (France pour Swedish Cravings).
-        relay_point_pays: relay_point_pays || (fiche ? livraison.pays : 'FR'),
+        relay_point_pays: devis.pays,
       } : {}),
-      ...(codeSaisi && (discountAmount > 0 || isFreeShippingPromo) ? { promo_code: codeSaisi } : {}),
+      ...(codeSaisi && (devis.discountMinor > 0 || isFreeShippingPromo) ? { promo_code: codeSaisi } : {}),
       ...(customer_note ? { notes: String(customer_note).slice(0, 1000) } : {}),
       // Swedish Cravings : la base pose 'sc' par défaut, insertion inchangée.
       ...(b !== BOUTIQUE_DEFAUT ? { boutique_id: b } : {}),
@@ -700,7 +679,6 @@ export async function POST(req: NextRequest) {
 
     const successUrl = `${baseUrl}/success.html?order_id=${orderId}`;
     const cancelUrl  = `${baseUrl}/panier.html`;
-    console.log('[checkout] successUrl:', successUrl, 'orderId:', orderId);
 
     const rappel: string[] = [];
     if (isMondialRelay && relay_point_name) {
@@ -716,7 +694,29 @@ export async function POST(req: NextRequest) {
     }
     const messageValidation = rappel.join(' · ').slice(0, 1200);
 
-    const stripeCouponId = coupon ? (await stripe.coupons.create(coupon)).id : null;
+    const stripeCouponId = devis.discountMinor > 0 ? (await stripe.coupons.create({
+      amount_off: devis.discountMinor, currency: cur, duration: 'once',
+    })).id : null;
+
+    let nomLivraison: string;
+    if (isPickup) {
+      nomLivraison = LIBELLES.retrait[langue];
+    } else if (isMondialRelay) {
+      nomLivraison = devis.portBaseOffert ? LIBELLES.relaisGratuit[langue]
+        : devis.international
+          ? LIBELLES.relaisIntl[langue] + ' (' + formatMontant(shippingCost, devise, langue) + ')'
+          : LIBELLES.relais[langue];
+    } else if (isDomicileFrais) {
+      const port = devis.portBaseOffert ? LIBELLES.portOffert[langue]
+        : LIBELLES.port[langue] + ' ' + eur(depuisMinor(devis.portBaseMinor, devise), langue);
+      const supplement = eur(depuisMinor(devis.supplementFraisMinor, devise), langue);
+      nomLivraison = (LIBELLES.frais[langue] + ' — ' + port + ' + ' + LIBELLES.supplement[langue] + ' ' + supplement).slice(0, 100);
+    } else {
+      nomLivraison = devis.portBaseOffert ? LIBELLES.gratuite[langue] : LIBELLES.standard[langue];
+    }
+
+    const paysDomicile = isDomicileFrais ? PAYS_FRAIS : devisAccepte ? [devis.pays]
+      : livraisonBoutique(fiche, shipCfg, { relais: false, at }).paysDomicile;
 
     const session = await stripe.checkout.sessions.create({
       mode: 'payment',
@@ -737,59 +737,17 @@ export async function POST(req: NextRequest) {
          ici. L'ancienne liste laissait partir la Suisse ou le Royaume-Uni
          à 4,90 €. */
       ...(isPickup || isMondialRelay ? {} : {
-        // Autre boutique : les pays de SA livraison (son barème est unique).
-        // Produits frais : Chrono 18, France seulement.
-        shipping_address_collection: { allowed_countries: (isDomicileFrais ? PAYS_FRAIS : fiche ? livraison.paysDomicile : ['FR', 'MC']) as any },
+        shipping_address_collection: {
+          allowed_countries: paysDomicile as NonNullable<Stripe.Checkout.SessionCreateParams['shipping_address_collection']>['allowed_countries'],
+        },
       }),
-      shipping_options: [
-        isPickup
-          ? {
-              shipping_rate_data: {
-                type: 'fixed_amount',
-                fixed_amount: { amount: 0, currency: cur },
-                display_name: LIBELLES.retrait[langue],
-              },
-            }
-          : isMondialRelay
-          ? {
-              shipping_rate_data: {
-                type: 'fixed_amount',
-                fixed_amount: { amount: freeShipping ? 0 : versMinor(shipRules.cost, devise), currency: cur },
-                display_name: freeShipping
-                  ? LIBELLES.relaisGratuit[langue]
-                  : isInternational
-                  ? `${LIBELLES.relaisIntl[langue]} (${enEuro ? eur(shipRules.cost, langue) : formatMontant(shipRules.cost, devise, langue)})`
-                  : LIBELLES.relais[langue],
-              },
-            }
-          : isDomicileFrais
-          ? {
-              shipping_rate_data: {
-                type: 'fixed_amount',
-                fixed_amount: { amount: versMinor(shippingCost, devise), currency: cur },
-                // Le détail (port + supplément) se lit chez Stripe, comme dans le panier.
-                display_name: `${LIBELLES.frais[langue]} — ${freeShipping
-                  ? LIBELLES.portOffert[langue]
-                  : `${LIBELLES.port[langue]} ${eur(shipRules.cost, langue)}`} + ${LIBELLES.supplement[langue]} ${eur(SUPPLEMENT_FRAIS, langue)}`.slice(0, 100),
-              },
-            }
-          : freeShipping
-          ? {
-              shipping_rate_data: {
-                type: 'fixed_amount',
-                fixed_amount: { amount: 0, currency: cur },
-                display_name: LIBELLES.gratuite[langue],
-              },
-            }
-          : {
-              shipping_rate_data: {
-                type: 'fixed_amount',
-                // Même barème que le panier (lib/shipping) — plus de 4,90 € en dur.
-                fixed_amount: { amount: versMinor(shipRules.cost, devise), currency: cur },
-                display_name: LIBELLES.standard[langue],
-              },
-            },
-      ],
+      shipping_options: [{
+        shipping_rate_data: {
+          type: 'fixed_amount',
+          fixed_amount: { amount: devis.shippingMinor, currency: cur },
+          display_name: nomLivraison,
+        },
+      }],
       /* promo_code_id : l'usage du code est compté par le webhook, au
          paiement — plus ici, où chaque panier abandonné consommait un
          usage (max_uses, codes à usage unique). */
@@ -809,8 +767,8 @@ export async function POST(req: NextRequest) {
          pour que le client paie bien dans la devise de la boutique. */
       ...(!enEuro ? {
         payment_intent_data: { metadata: { order_id: orderId, order_number: draftOrder.order_number, boutique: b } },
-        adaptive_pricing: { enabled: false },
       } : {}),
+      ...(!enEuro || devisAccepte ? { adaptive_pricing: { enabled: false } } : {}),
       /* 3 h au lieu de 24 : l'expiration déclenche la 1re relance
          (webhook checkout.session.expired). Un client qui revient après
          repasse par le panier, qui recrée une session. */
@@ -818,6 +776,21 @@ export async function POST(req: NextRequest) {
       success_url: successUrl,
       cancel_url:  cancelUrl,
     });
+
+    if (!session.url || (devisAccepte && !sessionRespecteDevis(session, devis, devise))) {
+      console.error('[checkout] montant de session non vérifié', { orderId });
+      // Aucun lien de paiement n'est exposé. Ce brouillon ne déclenche pas de relance.
+      const { error } = await supabaseAdmin.from('orders')
+        .update({ stripe_session_id: session.id, recovery_skip_reason: 'devis Stripe non vérifié' })
+        .eq('id', orderId).eq('status', 'pending');
+      if (error) console.error('[checkout] devis non vérifié : enregistrement incomplet', { orderId });
+      try {
+        await stripe.checkout.sessions.expire(session.id);
+      } catch {
+        console.error('[checkout] devis non vérifié : expiration à rapprocher', { orderId });
+      }
+      return NextResponse.json({ error: ERREURS.serveur[langue], code: 'STRIPE_DEVIS_MISMATCH' }, { status: 502, headers: CORS });
+    }
 
     return NextResponse.json({ url: session.url, order_id: orderId }, { headers: CORS });
   } catch (e: unknown) {
