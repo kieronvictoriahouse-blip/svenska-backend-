@@ -9,10 +9,15 @@ import SyntheseConversion from './SyntheseConversion';
 
    Quatre niveaux, rafraîchis toutes les 15 s, jamais rapprochés entre eux :
    1. En ce moment : tous les paniers ouverts de tous les visiteurs, en
-      totaux anonymes (mesure exemptée de consentement, sauf opposition).
-   2. Sur la période : compteurs anonymes (démarrés, ajouts, retraits,
-      paiement, payés, vidés, abandonnés).
-   3. Commandes : ce qui s'est passé après « Payer » (données de commande).
+      statistiques anonymes (mesure exemptée de consentement, sauf
+      opposition). Valeurs et produits masqués sous 3 paniers.
+   2. Sur la période (24 h au moins) : compteurs (démarrés, ajouts, retraits,
+      paiement, payés vus sur la page de confirmation, vidés ; abandonnés à
+      partir de 30 jours seulement, puisqu'ils sont comptés à 30 jours).
+   3. Commandes : ce qui s'est passé après « Payer », en nombres et montants
+      (données de commande, caisse exclue). Aucune commande nominative ici :
+      la liste est dans Commandes, pour qu'aucun rapprochement ne se fasse à
+      l'œil avec la photographie en direct.
    4. Détail panier par panier : seulement les visiteurs qui ont donné leur
       accord, 7 jours au plus, sans lien vers la commande.
    ═══════════════════════════════════════════════════════════════ */
@@ -24,32 +29,36 @@ type Panier = {
   mobile: boolean | null; statut: Statut; created_at: string; updated_at: string;
 };
 type Fiche = { id: string; nom: string | null; photo: string | null };
+/* null = masqué (moins de 3 paniers) : jamais affiché comme 0. */
 type Maintenant = {
-  actifs: number; actifs_valeur: number; actifs_articles: number; actifs_au_paiement: number;
-  en_sommeil: number; en_sommeil_valeur: number; en_sommeil_au_paiement: number;
+  actifs: number; actifs_valeur: number | null; actifs_articles: number | null; actifs_au_paiement: number | null;
+  en_sommeil: number; en_sommeil_valeur: number | null; en_sommeil_au_paiement: number | null;
   tranches: Record<string, number | null>;
-  produits: (Fiche & { quantite: number; paniers: number; quantite_active: number })[];
+  produits: (Fiche & { quantite: number; paniers: number })[];
 };
 type Periode = {
-  demarres: number; ajouts: number; retraits: number; valeur_ajoutee: number; valeur_retiree: number;
-  au_paiement: number; payes: number; valeur_payee: number; vides: number; abandonnes: number; valeur_abandonnee: number;
-  produits_ajoutes: (Fiche & { ajouts: number; valeur: number })[];
-  produits_retires: (Fiche & { retraits: number; valeur: number })[];
+  masque: boolean;
+  demarres: number; ajouts: number; retraits: number; valeur_ajoutee: number | null; valeur_retiree: number | null;
+  au_paiement: number; payes_confirmation: number; valeur_payee_confirmation: number | null; vides: number;
+  abandonnes: number | null; valeur_abandonnee: number | null;
+  produits_ajoutes: (Fiche & { ajouts: number; valeur: number })[] | null;
+  produits_retires: (Fiche & { retraits: number; valeur: number })[] | null;
   serie: { t: string; demarres: number; ajouts: number; au_paiement: number; payes: number }[];
 };
 type Commandes = {
   paiements_commences: number; payes: number; abandonnes: number; en_attente: number;
-  valeur_commencee: number; valeur_payee: number;
-  non_payees: { id: string; numero: string; statut: string; total: number; cree_le: string }[];
+  valeur_commencee: number; valeur_payee: number; web_rattachees: number;
 };
 
 const FRONT = (process.env.NEXT_PUBLIC_FRONT_URL || 'https://www.swedishcravings.fr').replace(/\/$/, '');
 const photo = (p: string | null) => (!p ? null : p.startsWith('/') ? FRONT + p : p);
 const PAGES: Record<string, string> = { accueil: 'accueil', boutique: 'boutique', produit: 'fiche produit', panier: 'panier', autre: 'autre page' };
-const PERIODES: [number, string][] = [[2, '2 h'], [24, '24 h'], [168, '7 jours'], [720, '30 jours'], [2160, '90 jours']];
+const PERIODES: [number, string][] = [[24, '24 h'], [168, '7 jours'], [720, '30 jours'], [2160, '90 jours']];
 const TRANCHES: [string, string][] = [['moins_20', '< 20 €'], ['20_40', '20–40 €'], ['40_60', '40–60 €'], ['60_100', '60–100 €'], ['100_plus', '100 € et +']];
+const MASQUE = 'moins de 3 paniers';
 const pluriel = (n: number, mot: string) => `${n} ${mot}${n > 1 ? 's' : ''}`;
 const taux = (a: number, b: number) => (b > 0 ? `${Math.round((a / b) * 100)} %` : '–');
+const montant = (v: number | null) => (v === null ? MASQUE : eur(v));
 
 function ilYa(iso: string, maintenant: number) {
   const s = Math.max(0, Math.round((maintenant - +new Date(iso)) / 1000));
@@ -187,7 +196,7 @@ export default function Paniers() {
         <div>
           <div className="sc-title">Paniers</div>
           <div className="sc-sub">
-            Tous les paniers de la boutique, en chiffres anonymes · mis à jour {maj ? ilYa(new Date(maj).toISOString(), horloge) : '…'}
+            Tous les paniers de la boutique, en statistiques anonymes · mis à jour {maj ? ilYa(new Date(maj).toISOString(), horloge) : '…'}
           </div>
         </div>
         <div className="pc-filtres">
@@ -206,13 +215,16 @@ export default function Paniers() {
       {/* 1. En ce moment */}
       <div className="pc-section">
         <h2>En ce moment</h2>
-        <p>Tous les visiteurs, sauf ceux qui s’y opposent. Totaux seulement, aucun panier isolé.</p>
+        <p>Statistiques anonymes de tous les visiteurs, sauf ceux qui s’y opposent. Montants et produits masqués sous 3 paniers.</p>
       </div>
       <Kpis items={[
-        ['Paniers actifs', m ? String(m.actifs) : '–', m ? `activité dans les 30 dernières minutes · ${pluriel(m.actifs_articles, 'article')}` : ''],
-        ['Valeur des paniers actifs', m ? eur(m.actifs_valeur) : '–', m ? `${m.actifs_au_paiement} au paiement` : ''],
+        ['Paniers actifs', m ? String(m.actifs) : '–',
+          m ? `activité dans les 30 dernières minutes${m.actifs_articles === null ? '' : ` · ${pluriel(m.actifs_articles, 'article')}`}` : ''],
+        ['Valeur des paniers actifs', m ? montant(m.actifs_valeur) : '–',
+          m && m.actifs_au_paiement !== null ? `${m.actifs_au_paiement} au paiement` : ''],
         ['Paniers en sommeil', m ? String(m.en_sommeil) : '–', 'sans activité depuis 30 min, ouverts depuis moins de 30 jours'],
-        ['Valeur en sommeil', m ? eur(m.en_sommeil_valeur) : '–', m ? `${m.en_sommeil_au_paiement} ont atteint le paiement` : ''],
+        ['Valeur en sommeil', m ? montant(m.en_sommeil_valeur) : '–',
+          m && m.en_sommeil_au_paiement !== null ? `${m.en_sommeil_au_paiement} ont atteint le paiement` : ''],
       ]} />
       {m && (
         <div className="pc-deux">
@@ -231,7 +243,7 @@ export default function Paniers() {
           </div>
           <ListeProduits
             titre="Dans les paniers ouverts"
-            vide="Aucun panier ouvert."
+            vide={m.actifs + m.en_sommeil > 0 ? 'Aucun produit présent dans 3 paniers au moins.' : 'Aucun panier ouvert.'}
             lignes={m.produits.slice(0, 8).map(x => ({ ...x, texte: `${x.quantite} · ${pluriel(x.paniers, 'panier')}` }))}
           />
         </div>
@@ -240,14 +252,23 @@ export default function Paniers() {
       {/* 2. Sur la période */}
       <div className="pc-section">
         <h2>Sur {libelle}</h2>
-        <p>Compteurs anonymes, valeur au prix du catalogue (prix de base pour une variante).</p>
+        <p>Statistiques anonymes, valeur au prix du catalogue (prix de base pour une variante).</p>
       </div>
       <Kpis items={[
         ['Paniers démarrés', p ? String(p.demarres) : '–', p ? `${p.vides} vidés par le visiteur` : ''],
-        ['Articles ajoutés', p ? String(p.ajouts) : '–', p ? `${eur(p.valeur_ajoutee)} · ${p.retraits} retirés (${eur(p.valeur_retiree)})` : ''],
+        ['Articles ajoutés', p ? String(p.ajouts) : '–',
+          p ? (p.masque ? `${p.retraits} retirés · montants : ${MASQUE}` : `${montant(p.valeur_ajoutee)} · ${p.retraits} retirés (${montant(p.valeur_retiree)})`) : ''],
         ['Passés au paiement', p ? String(p.au_paiement) : '–', p ? `${taux(p.au_paiement, p.demarres)} des paniers démarrés` : ''],
-        ['Payés', p ? String(p.payes) : '–', p ? `${eur(p.valeur_payee)} · ${p.abandonnes} abandonnés (30 j sans activité)` : ''],
+        ['Payés (page de confirmation)', p ? String(p.payes_confirmation) : '–',
+          p ? `${montant(p.valeur_payee_confirmation)} · vus sur la page de confirmation, les commandes font foi` : ''],
       ]} />
+      {p && (
+        <div className="sc-card pc-bloc" style={{ marginBottom: 10, fontSize: 13, color: T.text2 }}>
+          {p.abandonnes === null
+            ? 'Abandons : un panier est compté abandonné après 30 jours sans activité. Choisissez 30 ou 90 jours pour les voir.'
+            : `Abandonnés : ${p.abandonnes} (30 jours sans activité)${p.valeur_abandonnee === null ? '' : ` · ${eur(p.valeur_abandonnee)}`}.`}
+        </div>
+      )}
       {p && (
         <>
           {p.serie.length > 1 && (
@@ -264,10 +285,12 @@ export default function Paniers() {
             </div>
           )}
           <div className="pc-deux">
-            <ListeProduits titre="Les plus ajoutés" vide="Aucun ajout sur la période."
-              lignes={p.produits_ajoutes.map(x => ({ ...x, texte: `+${x.ajouts} · ${eur(x.valeur)}` }))} />
-            <ListeProduits titre="Les plus retirés" vide="Aucun retrait sur la période."
-              lignes={p.produits_retires.map(x => ({ ...x, texte: `−${x.retraits} · ${eur(x.valeur)}` }))} />
+            <ListeProduits titre="Les plus ajoutés"
+              vide={p.produits_ajoutes === null ? `Détail masqué : ${MASQUE} démarrés sur la période.` : 'Aucun ajout sur la période.'}
+              lignes={(p.produits_ajoutes || []).map(x => ({ ...x, texte: `+${x.ajouts} · ${eur(x.valeur)}` }))} />
+            <ListeProduits titre="Les plus retirés"
+              vide={p.produits_retires === null ? `Détail masqué : ${MASQUE} démarrés sur la période.` : 'Aucun retrait sur la période.'}
+              lignes={(p.produits_retires || []).map(x => ({ ...x, texte: `−${x.retraits} · ${eur(x.valeur)}` }))} />
           </div>
         </>
       )}
@@ -275,7 +298,7 @@ export default function Paniers() {
       {/* 3. Commandes */}
       <div className="pc-section">
         <h2>Après « Payer »</h2>
-        <p>Commandes créées au passage au paiement (hors tests et commandes exclues), par jour entier.</p>
+        <p>Commandes créées au passage au paiement (hors tests, commandes exclues et caisse), par jour entier, TTC.</p>
       </div>
       <Kpis items={[
         ['Paiements commencés', c ? String(c.paiements_commences) : '–', c ? eur(c.valeur_commencee) : ''],
@@ -283,24 +306,10 @@ export default function Paniers() {
         ['Abandonnées', c ? String(c.abandonnes) : '–', 'paiement non terminé'],
         ['En attente', c ? String(c.en_attente) : '–', 'paiement en cours ou pas encore expiré'],
       ]} />
-      {c && c.non_payees.length > 0 && (
-        <div className="sc-card pc-bloc" style={{ marginBottom: 14 }}>
-          <h3>Commandes non payées sur {libelle}</h3>
-          <table className="pc-table">
-            <tbody>
-              {c.non_payees.map(o => {
-                const ton = BADGE[o.statut === 'pending' ? 'amber' : 'red'];
-                return (
-                  <tr key={o.id}>
-                    <td><a href={`/admin/commandes?q=${encodeURIComponent(o.numero)}`} style={{ color: T.ink, fontWeight: 600 }}>{o.numero}</a></td>
-                    <td><span className="pc-pastille" style={{ background: ton.bg, color: ton.fg }}>{o.statut === 'pending' ? 'En attente' : 'Abandonnée'}</span></td>
-                    <td style={{ color: T.text3 }}>{ilYa(o.cree_le, horloge)}</td>
-                    <td className="r">{eur(o.total)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+      {c && c.abandonnes + c.en_attente > 0 && (
+        <div className="sc-card pc-bloc" style={{ marginBottom: 14, fontSize: 13, color: T.text2 }}>
+          Le détail des commandes non payées est dans{' '}
+          <a href="/admin/commandes" style={{ color: T.ink, fontWeight: 600 }}>Commandes</a>, pas ici : cet écran reste en chiffres.
         </div>
       )}
 

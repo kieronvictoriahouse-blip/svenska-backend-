@@ -37,10 +37,10 @@ test('PR01 : lecture des paniers sans suppression ni lien vers la commande', asy
   const from = (table) => {
     const etat = { table };
     appels.push(etat);
-    assert.ok(['live_carts', 'paniers_commandes_jour_v1', 'orders', 'products'].includes(table), 'table inattendue ' + table);
+    assert.ok(['live_carts', 'paniers_commandes_jour_v1', 'products'].includes(table), 'table inattendue ' + table);
     const fin = { data: table === 'live_carts' ? [{ sid: 'cart-test', statut: 'paiement', total: '12.30' }] : [], error: null };
     const chaine = {
-      select: (c) => { etat.colonnes = c; return chaine; }, eq: () => chaine, in: () => chaine, gte: () => chaine, gt: () => chaine,
+      select: (c) => { etat.colonnes = c; return chaine; }, eq: () => chaine, neq: () => chaine, in: () => chaine, gte: () => chaine, gt: () => chaine,
       order: () => chaine, limit: () => chaine, then: (ok, ko) => Promise.resolve(fin).then(ok, ko),
       delete: () => assert.fail('suppression'), update: () => assert.fail('modification'),
     };
@@ -59,9 +59,10 @@ test('PR01 : lecture des paniers sans suppression ni lien vers la commande', asy
   assert.equal(paniers[0].statut, 'paiement');
   assert.equal(paniers[0].commande, undefined);
   assert.equal(paniers[0].total, 12.30);
-  // Le détail sous accord n'est jamais rapproché d'une commande ; les commandes, lues à part, sans identité.
+  // Le détail sous accord n'est jamais rapproché d'une commande ; les commandes ne sont lues qu'en totaux par jour.
   assert.ok(!/order_id/.test(appels.find(a => a.table === 'live_carts').colonnes));
-  assert.ok(!/email|customer|phone|address|shipping/.test(appels.find(a => a.table === 'orders').colonnes));
+  assert.ok(!appels.some(a => a.table === 'orders'));
+  assert.ok(!/email|customer|phone|address|shipping/.test(appels.find(a => a.table === 'paniers_commandes_jour_v1').colonnes));
 });
 
 test('PR01 : le point d’entrée historique des snapshots répond sans persistance', async () => {

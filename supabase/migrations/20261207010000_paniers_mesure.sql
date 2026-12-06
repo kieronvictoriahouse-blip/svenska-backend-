@@ -4,16 +4,22 @@
 -- Référence : PANIERS_VISIBILITE_RGPD.md, validé par le titulaire le
 -- 6 décembre 2026. Trois compartiments strictement séparés :
 --
--- C. Statistiques anonymes (mesure d'audience exemptée, lignes directrices
---    CNIL 2020-091 art. 5) — tous les visiteurs, sauf opposition :
+-- C. Mesure d'audience exemptée (lignes directrices CNIL 2020-091 art. 5),
+--    tous les visiteurs, sauf opposition :
 --    - mesure_paniers_etat : état courant d'un panier sous un identifiant
---      aléatoire PROPRE AU PANIER (mid). Matière première jamais affichée,
---      jamais reliée à une commande, effacée au paiement, au vidage, à
---      l'opposition, et au plus tard 30 jours après la dernière activité.
---      Ni IP, ni navigateur, ni page, ni langue, ni e-mail.
---    - mesure_paniers_heure : compteurs anonymes par heure et par produit,
---      25 mois au plus (plafond CNIL de la mesure exemptée).
---    - mesure_paniers_jour : cumuls journaliers anonymes, 10 ans.
+--      aléatoire PROPRE AU PANIER (mid). Donnée PSEUDONYME (pas anonyme) :
+--      matière première jamais affichée, jamais lue avec une commande, le
+--      détail sous consentement ou une tentative de paiement (test statique),
+--      effacée au paiement, au vidage, à l'opposition, et au plus tard
+--      30 jours après la dernière activité. Ni IP, ni navigateur, ni page,
+--      ni langue, ni e-mail.
+--    - mesure_paniers_heure : compteurs par heure et par produit, 25 mois au
+--      plus (plafond CNIL de la mesure exemptée).
+--    - mesure_paniers_jour : cumuls journaliers, 10 ans.
+--    Sorties (statistiques anonymes) : aucune valeur ni aucun produit sous
+--    3 paniers, aucun détail par produit sur moins de 24 heures.
+--    Plafonds en base (mesure_paniers_plafonds) : nouveaux paniers par heure,
+--    paniers suivis, articles par envoi ; heures anormales signalées.
 -- B. Transactionnel : vue paniers_commandes_jour_v1 sur orders (paiements
 --    commencés, payés, abandonnés), base contractuelle, sans identité.
 -- E. Détail panier par panier sous consentement : live_carts, inchangé
@@ -79,11 +85,27 @@ CREATE TABLE IF NOT EXISTS public.mesure_paniers_jour (
 COMMENT ON TABLE public.mesure_paniers_jour IS
   'Cumuls journaliers anonymes des paniers (jour de Paris), conservés 10 ans.';
 
+-- Plafonds contre le gonflement des compteurs par des envois forgés (l'en-tête
+-- Origin ne prouve rien hors navigateur). Réglables par boutique.
+CREATE TABLE IF NOT EXISTS public.mesure_paniers_plafonds (
+  boutique_id         text PRIMARY KEY CHECK (boutique_id ~ '^[a-z]{2,8}$'),
+  nouveaux_par_heure  integer NOT NULL DEFAULT 200 CHECK (nouveaux_par_heure BETWEEN 1 AND 100000),
+  paniers_max         integer NOT NULL DEFAULT 20000 CHECK (paniers_max BETWEEN 1 AND 1000000),
+  articles_par_envoi  integer NOT NULL DEFAULT 200 CHECK (articles_par_envoi BETWEEN 1 AND 6000),
+  mouvements_par_heure integer NOT NULL DEFAULT 3000 CHECK (mouvements_par_heure BETWEEN 1 AND 1000000)
+);
+COMMENT ON TABLE public.mesure_paniers_plafonds IS
+  'Plafonds de la mesure des paniers : nouveaux paniers par heure, paniers suivis, articles par envoi, ajouts + retraits comptés par heure. Sans ligne : valeurs par défaut.';
+INSERT INTO public.mesure_paniers_plafonds (boutique_id) VALUES ('sc') ON CONFLICT DO NOTHING;
+
 ALTER TABLE public.mesure_paniers_etat  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.mesure_paniers_heure ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.mesure_paniers_jour  ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.mesure_paniers_etat, public.mesure_paniers_heure, public.mesure_paniers_jour FROM PUBLIC, anon, authenticated;
+ALTER TABLE public.mesure_paniers_plafonds ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.mesure_paniers_etat, public.mesure_paniers_heure, public.mesure_paniers_jour, public.mesure_paniers_plafonds
+  FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.mesure_paniers_etat, public.mesure_paniers_heure, public.mesure_paniers_jour TO service_role;
+GRANT SELECT, INSERT, UPDATE ON public.mesure_paniers_plafonds TO service_role;
 
 -- Ajoute des compteurs à une heure (ligne panier '' ou ligne produit).
 CREATE OR REPLACE FUNCTION public.paniers_mesure_ajouter_v1(
@@ -167,11 +189,16 @@ DECLARE
   d record;
   v_nb integer := 0;
   v_valeur numeric := 0;
+  pl record;
 BEGIN
   IF p_boutique IS NULL OR p_boutique !~ '^[a-z]{2,8}$' OR p_mid IS NULL
      OR p_action NOT IN ('etat', 'paiement', 'paye', 'effacer') THEN
     RETURN;
   END IF;
+  SELECT coalesce(x.nouveaux_par_heure, 200) AS nouveaux_par_heure, coalesce(x.paniers_max, 20000) AS paniers_max,
+         coalesce(x.articles_par_envoi, 200) AS articles_par_envoi, coalesce(x.mouvements_par_heure, 3000) AS mouvements_par_heure
+    INTO pl
+  FROM (SELECT 1) u LEFT JOIN public.mesure_paniers_plafonds x ON x.boutique_id = p_boutique;
 
   PERFORM public.paniers_mesure_expirer_v1(p_boutique, 50);
 
@@ -190,20 +217,34 @@ BEGIN
     RETURN;
   END IF;
 
-  -- Lignes nettoyées : produit valide, quantité 1..99, prix 0..10 000, 60 lignes au plus.
+  -- Lignes nettoyées : produit valide, quantité 1..99, prix 0..10 000, 60 lignes non vides au plus.
   IF jsonb_typeof(p_lignes) = 'object' THEN
     SELECT coalesce(jsonb_object_agg(k, jsonb_build_object('q', q, 'p', p)), '{}'::jsonb),
            coalesce(sum(q), 0), coalesce(sum(q * p), 0)
       INTO v_lignes, v_nb, v_valeur
     FROM (
-      SELECT e.key AS k,
-             least(greatest(floor((e.value->>'q')::numeric), 0), 99)::integer AS q,
-             round(least(greatest((e.value->>'p')::numeric, 0), 10000), 2) AS p
-      FROM jsonb_each(p_lignes) e
-      WHERE e.key ~ '^[A-Za-z0-9-]{1,64}$' AND jsonb_typeof(e.value) = 'object'
-        AND (e.value->>'q') ~ '^[0-9]{1,4}(\.[0-9]+)?$' AND (e.value->>'p') ~ '^[0-9]{1,6}(\.[0-9]{1,4})?$'
-      LIMIT 60
-    ) x WHERE q > 0;
+      SELECT * FROM (
+        SELECT e.key AS k,
+               least(greatest(floor((e.value->>'q')::numeric), 0), 99)::integer AS q,
+               round(least(greatest((e.value->>'p')::numeric, 0), 10000), 2) AS p
+        FROM jsonb_each(p_lignes) e
+        WHERE e.key ~ '^[A-Za-z0-9-]{1,64}$' AND jsonb_typeof(e.value) = 'object'
+          AND (e.value->>'q') ~ '^[0-9]{1,4}(\.[0-9]+)?$' AND (e.value->>'p') ~ '^[0-9]{1,6}(\.[0-9]{1,4})?$'
+      ) y WHERE q > 0 ORDER BY k LIMIT 60
+    ) x;
+  END IF;
+  -- Envoi au-delà du plafond d'articles : ignoré en entier (aucun vrai panier n'y arrive).
+  IF v_nb > pl.articles_par_envoi THEN
+    RETURN;
+  END IF;
+
+  -- Nouveau panier seulement sous les plafonds de l'heure et du nombre de paniers suivis.
+  IF v_nb > 0 AND NOT EXISTS (SELECT 1 FROM public.mesure_paniers_etat WHERE boutique_id = p_boutique AND mid = p_mid) THEN
+    IF coalesce((SELECT demarres FROM public.mesure_paniers_heure
+                 WHERE boutique_id = p_boutique AND heure = h AND produit_id = ''), 0) >= pl.nouveaux_par_heure
+       OR (SELECT count(*) FROM public.mesure_paniers_etat WHERE boutique_id = p_boutique) >= pl.paniers_max THEN
+      RETURN;
+    END IF;
   END IF;
 
   INSERT INTO public.mesure_paniers_etat (boutique_id, mid, cree_h, vu_5min)
@@ -219,6 +260,10 @@ BEGIN
   END IF;
 
   -- Ajouts et retraits par produit, valorisés au prix catalogue (retrait : prix mémorisé).
+  -- Au-delà du plafond horaire de mouvements, l'état suit mais rien n'est plus compté
+  -- (un même identifiant qui oscille ne gonfle pas les ajouts).
+  IF coalesce((SELECT sum(ajouts + retraits) FROM public.mesure_paniers_heure
+               WHERE boutique_id = p_boutique AND heure = h AND produit_id <> ''), 0) < pl.mouvements_par_heure THEN
   FOR d IN
     SELECT coalesce(n.k, a.k) AS produit,
            coalesce((n.v->>'q')::integer, 0) - coalesce((a.v->>'q')::integer, 0) AS delta,
@@ -235,6 +280,7 @@ BEGIN
         jsonb_build_object('retraits', -d.delta, 'valeur_retiree', -d.delta * d.prix_retrait));
     END IF;
   END LOOP;
+  END IF;
 
   IF v_nb = 0 THEN
     DELETE FROM public.mesure_paniers_etat WHERE boutique_id = p_boutique AND mid = p_mid;
@@ -266,8 +312,23 @@ AS $$
 DECLARE
   h timestamptz := date_trunc('hour', now());
   l record;
+  v_max_heure integer := coalesce((SELECT nouveaux_par_heure FROM public.mesure_paniers_plafonds WHERE boutique_id = p_boutique), 200);
+  v_max_envoi integer := coalesce((SELECT articles_par_envoi FROM public.mesure_paniers_plafonds WHERE boutique_id = p_boutique), 200);
+  v_max_mvt integer := coalesce((SELECT mouvements_par_heure FROM public.mesure_paniers_plafonds WHERE boutique_id = p_boutique), 3000);
 BEGIN
   IF p_boutique IS NULL OR p_boutique !~ '^[a-z]{2,8}$' THEN RETURN; END IF;
+  -- Mêmes plafonds horaires que la voie v3 ; envoi au-delà du plafond d'articles ignoré.
+  IF coalesce((SELECT demarres FROM public.mesure_paniers_heure
+               WHERE boutique_id = p_boutique AND heure = h AND produit_id = ''), 0) >= v_max_heure
+     OR coalesce((SELECT sum(ajouts + retraits) FROM public.mesure_paniers_heure
+                  WHERE boutique_id = p_boutique AND heure = h AND produit_id <> ''), 0) >= v_max_mvt THEN
+    RETURN;
+  END IF;
+  IF jsonb_typeof(p_lignes) = 'array' AND (
+       SELECT coalesce(sum(least(greatest(coalesce(r.ajouts, 0), 0), 99) + least(greatest(coalesce(r.retraits, 0), 0), 99)), 0)
+       FROM (SELECT * FROM jsonb_to_recordset(p_lignes) AS x(id text, ajouts integer, retraits integer) LIMIT 60) r) > v_max_envoi THEN
+    RETURN;
+  END IF;
   IF coalesce(p_demarres, 0) > 0 THEN
     PERFORM public.paniers_mesure_ajouter_v1(p_boutique, h, '', jsonb_build_object('demarres', 1));
   END IF;
@@ -301,6 +362,7 @@ DECLARE
   heures_purgees integer;
   jours_purges integer;
   detail_purge integer;
+  anormales jsonb;
 BEGIN
   expires := public.paniers_mesure_expirer_v1(NULL, 5000);
 
@@ -331,8 +393,41 @@ BEGIN
   DELETE FROM public.live_carts WHERE updated_at < now() - interval '7 days';
   GET DIAGNOSTICS detail_purge = ROW_COUNT;
 
+  -- Heures anormales des dernières 24 heures entières (méthode statistique, sans IA) :
+  -- paniers démarrés ou mouvements au-delà de max(plancher, 4 × moyenne horaire des
+  -- 28 jours précédents + marge). Signalées dans system_events, une fois par jour.
+  WITH base AS (
+    SELECT boutique_id,
+           sum(demarres) FILTER (WHERE produit_id = '')::numeric / (28 * 24) AS demarres_moy,
+           sum(ajouts + retraits) FILTER (WHERE produit_id <> '')::numeric / (28 * 24) AS mouvements_moy
+    FROM public.mesure_paniers_heure
+    WHERE heure >= date_trunc('hour', now()) - interval '29 days' AND heure < date_trunc('hour', now()) - interval '24 hours'
+    GROUP BY 1
+  ), recent AS (
+    SELECT boutique_id, heure,
+           sum(demarres) FILTER (WHERE produit_id = '') AS demarres,
+           sum(ajouts + retraits) FILTER (WHERE produit_id <> '') AS mouvements
+    FROM public.mesure_paniers_heure
+    WHERE heure >= date_trunc('hour', now()) - interval '24 hours' AND heure < date_trunc('hour', now())
+    GROUP BY 1, 2
+  )
+  SELECT coalesce(jsonb_agg(jsonb_build_object('boutique', r.boutique_id, 'heure', r.heure,
+           'demarres', coalesce(r.demarres, 0), 'mouvements', coalesce(r.mouvements, 0)) ORDER BY r.heure), '[]'::jsonb)
+    INTO anormales
+  FROM recent r LEFT JOIN base b USING (boutique_id)
+  WHERE coalesce(r.demarres, 0) > greatest(20, 4 * coalesce(b.demarres_moy, 0) + 10)
+     OR coalesce(r.mouvements, 0) > greatest(200, 4 * coalesce(b.mouvements_moy, 0) + 50);
+  IF jsonb_array_length(anormales) > 0 AND NOT EXISTS (
+       SELECT 1 FROM public.system_events
+       WHERE fingerprint = 'paniers-mesure-anomalie-' || to_char(now() AT TIME ZONE 'Europe/Paris', 'YYYY-MM-DD')) THEN
+    INSERT INTO public.system_events (level, source, message, context, fingerprint)
+    VALUES ('warn', 'paniers-mesure', 'Heures anormales dans la mesure des paniers (envois forgés possibles)',
+            jsonb_build_object('heures', anormales),
+            'paniers-mesure-anomalie-' || to_char(now() AT TIME ZONE 'Europe/Paris', 'YYYY-MM-DD'));
+  END IF;
+
   RETURN jsonb_build_object('expires', expires, 'jours_recalcules', jours, 'heures_purgees', heures_purgees,
-    'jours_purges', jours_purges, 'detail_consentement_purge', detail_purge);
+    'jours_purges', jours_purges, 'detail_consentement_purge', detail_purge, 'heures_anormales', anormales);
 END;
 $$;
 
@@ -347,9 +442,11 @@ GRANT EXECUTE ON FUNCTION public.paniers_mesurer_v1(text, uuid, text, jsonb) TO 
 GRANT EXECUTE ON FUNCTION public.paniers_mesure_compteurs_v1(text, integer, jsonb) TO service_role;
 GRANT EXECUTE ON FUNCTION public.paniers_mesure_entretien_v1() TO service_role;
 
--- Photographie anonyme des paniers ouverts : seuls des totaux sortent de la
--- base, jamais une ligne de mesure_paniers_etat. Tranches de valeur de moins
--- de 3 paniers masquées (null) pour qu'aucun panier isolé ne se lise.
+-- Photographie des paniers ouverts, en statistiques anonymes : seuls des
+-- totaux sortent de la base, jamais une ligne de mesure_paniers_etat.
+-- Sous 3 paniers, aucune valeur, aucun nombre d'articles ni de passages au
+-- paiement (null) ; un produit n'apparaît que s'il est dans 3 paniers au
+-- moins ; une tranche de valeur de moins de 3 paniers est masquée.
 CREATE OR REPLACE FUNCTION public.paniers_mesure_resume_v1(p_boutique text)
 RETURNS jsonb
 LANGUAGE sql
@@ -361,33 +458,39 @@ AS $$
     SELECT nb, valeur, paiement, lignes, vu_5min >= now() - interval '35 minutes' AS actif
     FROM public.mesure_paniers_etat
     WHERE boutique_id = p_boutique AND vu_5min >= now() - interval '30 days'
+  ), g AS (
+    SELECT actif, count(*) AS n, sum(valeur) AS valeur, sum(nb) AS articles, count(*) FILTER (WHERE paiement) AS au_paiement
+    FROM e GROUP BY 1
   ), t AS (
     SELECT CASE WHEN valeur < 20 THEN 'moins_20' WHEN valeur < 40 THEN '20_40' WHEN valeur < 60 THEN '40_60'
                 WHEN valeur < 100 THEN '60_100' ELSE '100_plus' END AS tranche, count(*) AS n
     FROM e GROUP BY 1
   ), p AS (
     SELECT l.key AS produit_id, sum((l.value->>'q')::integer) AS quantite, count(*) AS paniers,
-           sum((l.value->>'q')::integer) FILTER (WHERE e.actif) AS quantite_active
-    FROM e, jsonb_each(e.lignes) l GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 15
+           count(*) FILTER (WHERE e.actif) AS paniers_actifs
+    FROM e, jsonb_each(e.lignes) l GROUP BY 1 HAVING count(*) >= 3 ORDER BY 2 DESC, 1 LIMIT 15
   )
   SELECT jsonb_build_object(
-    'actifs', (SELECT count(*) FROM e WHERE actif),
-    'actifs_valeur', (SELECT coalesce(sum(valeur), 0) FROM e WHERE actif),
-    'actifs_articles', (SELECT coalesce(sum(nb), 0) FROM e WHERE actif),
-    'actifs_au_paiement', (SELECT count(*) FROM e WHERE actif AND paiement),
-    'en_sommeil', (SELECT count(*) FROM e WHERE NOT actif),
-    'en_sommeil_valeur', (SELECT coalesce(sum(valeur), 0) FROM e WHERE NOT actif),
-    'en_sommeil_au_paiement', (SELECT count(*) FROM e WHERE NOT actif AND paiement),
+    'seuil', 3,
+    'actifs', coalesce((SELECT n FROM g WHERE actif), 0),
+    'actifs_valeur', (SELECT valeur FROM g WHERE actif AND n >= 3),
+    'actifs_articles', (SELECT articles FROM g WHERE actif AND n >= 3),
+    'actifs_au_paiement', (SELECT au_paiement FROM g WHERE actif AND n >= 3),
+    'en_sommeil', coalesce((SELECT n FROM g WHERE NOT actif), 0),
+    'en_sommeil_valeur', (SELECT valeur FROM g WHERE NOT actif AND n >= 3),
+    'en_sommeil_au_paiement', (SELECT au_paiement FROM g WHERE NOT actif AND n >= 3),
     'tranches', (SELECT coalesce(jsonb_object_agg(tranche, CASE WHEN n >= 3 THEN n END), '{}'::jsonb) FROM t),
     'produits', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', produit_id, 'quantite', quantite,
-                   'paniers', paniers, 'quantite_active', coalesce(quantite_active, 0))), '[]'::jsonb) FROM p)
+                   'paniers', paniers) ORDER BY quantite DESC, produit_id), '[]'::jsonb) FROM p)
   );
 $$;
 REVOKE ALL ON FUNCTION public.paniers_mesure_resume_v1(text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.paniers_mesure_resume_v1(text) TO service_role;
 
 -- Compteurs d'une période (au plus 25 mois : au-delà, mesure_paniers_jour).
--- Série par heure (p_par_heure) ou par jour de Paris.
+-- Série par heure (p_par_heure) ou par jour de Paris, en nombres seulement.
+-- Statistiques anonymes : période d'au moins 24 heures (une plus courte est
+-- élargie) ; détail par produit et montants masqués sous 3 paniers démarrés.
 CREATE OR REPLACE FUNCTION public.paniers_mesure_periode_v1(p_boutique text, p_depuis timestamptz, p_par_heure boolean)
 RETURNS jsonb
 LANGUAGE sql
@@ -395,9 +498,13 @@ STABLE
 SECURITY INVOKER
 SET search_path = ''
 AS $$
-  WITH h AS (
-    SELECT * FROM public.mesure_paniers_heure
-    WHERE boutique_id = p_boutique AND heure >= date_trunc('hour', p_depuis)
+  WITH b AS (
+    SELECT least(coalesce(p_depuis, now() - interval '24 hours'), now() - interval '24 hours') AS depuis
+  ), h AS (
+    SELECT m.* FROM public.mesure_paniers_heure m, b
+    WHERE m.boutique_id = p_boutique AND m.heure >= date_trunc('hour', b.depuis)
+  ), ok AS (
+    SELECT coalesce(sum(demarres), 0) >= 3 AS assez FROM h WHERE produit_id = ''
   ), pr AS (
     SELECT produit_id, sum(ajouts) AS ajouts, sum(retraits) AS retraits,
            sum(valeur_ajoutee) AS valeur_ajoutee, sum(valeur_retiree) AS valeur_retiree
@@ -410,17 +517,21 @@ AS $$
     FROM h GROUP BY 1
   )
   SELECT jsonb_build_object(
+    'depuis', (SELECT depuis FROM b), 'seuil', 3, 'masque', NOT (SELECT assez FROM ok),
     'demarres', coalesce(sum(demarres), 0), 'au_paiement', coalesce(sum(au_paiement), 0),
-    'payes', coalesce(sum(payes), 0), 'valeur_payee', coalesce(sum(valeur_payee), 0),
+    'payes', coalesce(sum(payes), 0),
+    'valeur_payee', CASE WHEN (SELECT assez FROM ok) THEN coalesce(sum(valeur_payee), 0) END,
     'vides', coalesce(sum(vides), 0), 'abandonnes', coalesce(sum(abandonnes), 0),
-    'valeur_abandonnee', coalesce(sum(valeur_abandonnee), 0),
+    'valeur_abandonnee', CASE WHEN (SELECT assez FROM ok) THEN coalesce(sum(valeur_abandonnee), 0) END,
     'ajouts', (SELECT coalesce(sum(ajouts), 0) FROM pr), 'retraits', (SELECT coalesce(sum(retraits), 0) FROM pr),
-    'valeur_ajoutee', (SELECT coalesce(sum(valeur_ajoutee), 0) FROM pr),
-    'valeur_retiree', (SELECT coalesce(sum(valeur_retiree), 0) FROM pr),
-    'produits_ajoutes', (SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.ajouts DESC, x.produit_id), '[]'::jsonb)
-      FROM (SELECT * FROM pr WHERE ajouts > 0 ORDER BY ajouts DESC, produit_id LIMIT 12) x),
-    'produits_retires', (SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.retraits DESC, x.produit_id), '[]'::jsonb)
-      FROM (SELECT * FROM pr WHERE retraits > 0 ORDER BY retraits DESC, produit_id LIMIT 8) x),
+    'valeur_ajoutee', CASE WHEN (SELECT assez FROM ok) THEN (SELECT coalesce(sum(valeur_ajoutee), 0) FROM pr) END,
+    'valeur_retiree', CASE WHEN (SELECT assez FROM ok) THEN (SELECT coalesce(sum(valeur_retiree), 0) FROM pr) END,
+    'produits_ajoutes', CASE WHEN (SELECT assez FROM ok) THEN
+      (SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.ajouts DESC, x.produit_id), '[]'::jsonb)
+       FROM (SELECT * FROM pr WHERE ajouts > 0 ORDER BY ajouts DESC, produit_id LIMIT 12) x) END,
+    'produits_retires', CASE WHEN (SELECT assez FROM ok) THEN
+      (SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.retraits DESC, x.produit_id), '[]'::jsonb)
+       FROM (SELECT * FROM pr WHERE retraits > 0 ORDER BY retraits DESC, produit_id LIMIT 8) x) END,
     'serie', (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.t), '[]'::jsonb) FROM s)
   )
   FROM h WHERE produit_id = '';
@@ -428,23 +539,40 @@ $$;
 REVOKE ALL ON FUNCTION public.paniers_mesure_periode_v1(text, timestamptz, boolean) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.paniers_mesure_periode_v1(text, timestamptz, boolean) TO service_role;
 
--- B. Transactionnel, sans identité : paiements commencés, payés, abandonnés par jour de Paris.
+-- B. Transactionnel, sans identité : paiements commencés, payés, abandonnés par
+-- jour de Paris et par canal. Canal : règle de Conversion (synthese-commandes.ts,
+-- canalHistorique) — tentative Conversion ou jeton Snipcart → web ; marqueur de
+-- caisse → market ; les deux → unknown (conflit) ; aucun → unknown. Les écrans
+-- de paniers excluent market (la caisse ne passe jamais par « Payer »).
+-- Valeur : total TTC ACTUEL de la commande (remboursements déduits quand ils ont
+-- réécrit total, comme totalCommandeActuelTtc de Conversion), en euros ; hors
+-- euro, total_eur (converti au paiement) faute de mieux.
 -- Les brouillons annulés (doublons d'une même tentative) ne comptent pas comme paiements commencés.
 CREATE OR REPLACE VIEW public.paniers_commandes_jour_v1
 WITH (security_invoker = true) AS
-SELECT o.boutique_id,
-       (o.created_at AT TIME ZONE 'Europe/Paris')::date AS jour,
-       count(*) FILTER (WHERE o.status <> 'cancelled') AS paiements_commences,
-       count(*) FILTER (WHERE o.status IN ('paid', 'confirmed', 'preparing', 'partial', 'shipped', 'delivered', 'refunded')) AS payes,
-       count(*) FILTER (WHERE o.status = 'abandoned') AS abandonnes,
-       count(*) FILTER (WHERE o.status = 'pending') AS en_attente,
-       coalesce(sum(coalesce(o.total_eur, CASE WHEN o.currency IS NULL OR o.currency = 'EUR' THEN o.total END))
-         FILTER (WHERE o.status <> 'cancelled'), 0)::numeric(14,2) AS valeur_commencee,
-       coalesce(sum(coalesce(o.total_eur, CASE WHEN o.currency IS NULL OR o.currency = 'EUR' THEN o.total END))
-         FILTER (WHERE o.status IN ('paid', 'confirmed', 'preparing', 'partial', 'shipped', 'delivered', 'refunded')), 0)::numeric(14,2) AS valeur_payee
-FROM public.orders o
-WHERE o.is_test = false AND coalesce(o.exclude_from_stats, false) = false
-GROUP BY 1, 2;
+SELECT x.boutique_id, x.jour, x.canal,
+       count(*) FILTER (WHERE x.status <> 'cancelled') AS paiements_commences,
+       count(*) FILTER (WHERE x.paye) AS payes,
+       count(*) FILTER (WHERE x.status = 'abandoned') AS abandonnes,
+       count(*) FILTER (WHERE x.status = 'pending') AS en_attente,
+       coalesce(sum(x.valeur) FILTER (WHERE x.status <> 'cancelled'), 0)::numeric(14,2) AS valeur_commencee,
+       coalesce(sum(x.valeur) FILTER (WHERE x.paye), 0)::numeric(14,2) AS valeur_payee
+FROM (
+  SELECT o.boutique_id, o.status,
+         (o.created_at AT TIME ZONE 'Europe/Paris')::date AS jour,
+         o.status IN ('paid', 'confirmed', 'preparing', 'partial', 'shipped', 'delivered', 'refunded') AS paye,
+         CASE WHEN o.currency IS NULL OR o.currency = 'EUR' THEN o.total ELSE o.total_eur END AS valeur,
+         CASE
+           WHEN (o.conversion_attempt_id IS NOT NULL OR o.snipcart_token IS NOT NULL)
+                AND coalesce(o.notes, '') ~ '^\[CAISSE\] (QR code|Carte sans contact \(Tap to Pay\))( · |$)' THEN 'unknown'
+           WHEN o.conversion_attempt_id IS NOT NULL OR o.snipcart_token IS NOT NULL THEN 'web'
+           WHEN coalesce(o.notes, '') ~ '^\[CAISSE\] (QR code|Carte sans contact \(Tap to Pay\))( · |$)' THEN 'market'
+           ELSE 'unknown'
+         END AS canal
+  FROM public.orders o
+  WHERE o.is_test = false AND coalesce(o.exclude_from_stats, false) = false
+) x
+GROUP BY 1, 2, 3;
 REVOKE ALL ON public.paniers_commandes_jour_v1 FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.paniers_commandes_jour_v1 TO service_role;
 

@@ -26,9 +26,19 @@ export const dynamic = 'force-dynamic';
      7 jours). Inchangé depuis la version 2.
 
    Les pages encore en cache envoient v: 2 (compteurs sans identifiant) :
-   ils alimentent les mêmes compteurs, sans valeur. Une erreur ne remonte
-   jamais à la vitrine : le panier ne dépend pas de cette mesure.
+   ils alimentent les mêmes compteurs, sans valeur, jusqu'à FIN_V2 seulement.
+   Une erreur ne remonte jamais à la vitrine : le panier ne dépend pas de
+   cette mesure.
+
+   Contre le gonflement (l'en-tête Origin se forge hors navigateur) : un
+   corps v3 qui porte à la fois mesure et panier est ignoré (la vitrine
+   les envoie toujours séparément), 200 articles au plus par envoi, et les
+   plafonds horaires sont tenus en base (mesure_paniers_plafonds).
    ═══════════════════════════════════════════════════════════════ */
+
+/** Dernier jour où les pages en cache (format v2) sont encore comptées. */
+const FIN_V2 = Date.parse('2026-12-24T00:00:00+01:00');
+const ARTICLES_MAX = 200;
 
 const SID = /^[A-Za-z0-9-]{8,64}$/;
 const MID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -68,6 +78,7 @@ function lireEvenements(e: any): { demarres: number; lignes: Ligne[] } {
   const lignes: Ligne[] = (Array.isArray(e.lignes) ? e.lignes : []).slice(0, 60)
     .map((l: any) => ({ id: String(l?.id ?? ''), ajouts: entier(l?.ajouts, 99), retraits: entier(l?.retraits, 99) }))
     .filter((l: Ligne) => ID.test(l.id) && l.ajouts + l.retraits > 0);
+  if (lignes.reduce((s, l) => s + l.ajouts + l.retraits, 0) > ARTICLES_MAX) return { demarres: 0, lignes: [] };
   return { demarres: e.demarre === true ? 1 : 0, lignes };
 }
 
@@ -108,6 +119,7 @@ function lireMesure(m: any): Mesure | null {
       if (ID.test(id) && n > 0) quantites[id] = n;
     }
   }
+  if (Object.values(quantites).reduce((s, q) => s + q, 0) > ARTICLES_MAX) return null;
   return { mid: m.mid.toLowerCase(), action: m.action, quantites };
 }
 
@@ -150,11 +162,14 @@ export async function POST(req: Request) {
     const b = JSON.parse(brut || '{}');
     if (!b || (b.v !== 2 && b.v !== 3)) return ok();
 
+    // Mesure et détail ne voyagent jamais ensemble depuis la vitrine v3 : un tel corps est forgé.
+    if (b.v === 3 && b.mesure != null && b.panier != null) return ok();
+
     const travaux: Promise<unknown>[] = [];
     if (b.v === 3) {
       const mesure = lireMesure(b.mesure);
       if (mesure) travaux.push(enregistrerMesure(mesure));
-    } else {
+    } else if (Date.now() < FIN_V2) {
       const { demarres, lignes } = lireEvenements(b.evenements);
       if (demarres || lignes.length) {
         travaux.push(Promise.resolve(supabaseAdmin.rpc('paniers_mesure_compteurs_v1', {

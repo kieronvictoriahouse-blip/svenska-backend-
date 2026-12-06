@@ -26,7 +26,7 @@ const BOUTIQUE = {
   codeBoutique: (b) => (/^[a-z]{2,8}$/.test(String(b ?? '').trim().toLowerCase()) ? String(b).trim().toLowerCase() : 'sc'),
 };
 
-function loadRoute(relativePath, { modules = {}, env = {} } = {}) {
+function loadRoute(relativePath, { modules = {}, env = {}, DateSimulee = Date } = {}) {
   const filename = path.join(root, 'src', 'app', 'api', relativePath, 'route.ts');
   const exports = {};
   const tous = { '@/lib/boutique': BOUTIQUE, '@/lib/product-price': PRIX, ...modules };
@@ -39,10 +39,16 @@ function loadRoute(relativePath, { modules = {}, env = {} } = {}) {
     },
     fetch: () => { throw new Error('Réseau interdit dans ce test'); },
     process: { env },
-    URL, URLSearchParams, Date, Promise,
+    URL, URLSearchParams, Date: DateSimulee, Promise,
     console: { error() {} },
   }, { filename });
   return exports;
+}
+
+/** Date dont now() est figé (le reste se comporte comme Date). */
+function dateFigee(iso) {
+  const t = Date.parse(iso);
+  return class extends Date { static now() { return t; } };
 }
 
 const U1 = 'e1010000-0000-4000-8000-000000000001';
@@ -50,7 +56,7 @@ const U2 = 'e1010000-0000-4000-8000-000000000002';
 const U3 = 'e1010000-0000-4000-8000-000000000003';
 const MID = '5c0ffee0-1234-4abc-8def-0123456789ab';
 
-function routeEcriture({ produits = [], catalogueKo = false } = {}) {
+function routeEcriture({ produits = [], catalogueKo = false, DateSimulee } = {}) {
   const appels = [];
   const lectures = [];
   const from = (table) => {
@@ -66,7 +72,7 @@ function routeEcriture({ produits = [], catalogueKo = false } = {}) {
     return chaine;
   };
   const rpc = async (nom, args) => { appels.push({ nom, args: JSON.parse(JSON.stringify(args)) }); return { error: null }; };
-  const { POST } = loadRoute('paniers/live', { modules: { '@/lib/supabase': { supabaseAdmin: { rpc, from } } } });
+  const { POST } = loadRoute('paniers/live', { modules: { '@/lib/supabase': { supabaseAdmin: { rpc, from } } }, DateSimulee });
   const envoyer = (corps, origine = 'https://www.swedishcravings.fr') => POST(new Request('http://127.0.0.1/api/paniers/live', {
     method: 'POST', headers: { 'Content-Type': 'text/plain', ...(origine ? { origin: origine } : {}) },
     body: typeof corps === 'string' ? corps : JSON.stringify(corps),
@@ -116,9 +122,9 @@ test('Mesure v3 : une panne du catalogue n’écrit rien et ne remonte pas', asy
 
 test('Mesure v3 et détail sous accord : deux voies séparées, le détail ne compte rien', async () => {
   const { appels, envoyer } = routeEcriture({ produits: [{ id: U1, price: 3, categories: null }] });
-  await envoyer({ v: 3, mesure: { mid: MID, action: 'etat', lignes: { [U1]: 1 } },
-    panier: { sid: 'abcdefgh-1234', items: [{ id: U1, qty: 1, name: 'Kex', price: 3 }] } });
-  assert.deepEqual(appels.map(a => a.nom).sort(), ['paniers_enregistrer_v1', 'paniers_mesurer_v1']);
+  await envoyer({ v: 3, mesure: { mid: MID, action: 'etat', lignes: { [U1]: 1 } } });
+  await envoyer({ v: 3, panier: { sid: 'abcdefgh-1234', items: [{ id: U1, qty: 1, name: 'Kex', price: 3 }] } });
+  assert.deepEqual(appels.map(a => a.nom), ['paniers_mesurer_v1', 'paniers_enregistrer_v1']);
   const detail = appels.find(a => a.nom === 'paniers_enregistrer_v1').args;
   assert.equal(detail.p_demarres, 0);
   assert.deepEqual(detail.p_lignes, []);
@@ -127,8 +133,36 @@ test('Mesure v3 et détail sous accord : deux voies séparées, le détail ne co
   assert.ok(!JSON.stringify(appels.find(a => a.nom === 'paniers_mesurer_v1').args).includes('abcdefgh-1234'));
 });
 
+test('Mesure et détail dans le même corps : forgé (la vitrine ne le fait jamais), rien n’est écrit', async () => {
+  const { appels, envoyer } = routeEcriture({ produits: [{ id: U1, price: 3, categories: null }] });
+  await envoyer({ v: 3, mesure: { mid: MID, action: 'etat', lignes: { [U1]: 1 } },
+    panier: { sid: 'abcdefgh-1234', items: [{ id: U1, qty: 1, name: 'Kex', price: 3 }] } });
+  assert.equal(appels.length, 0);
+});
+
+test('Plus de 200 articles par envoi : ignoré, en v3 comme en v2', async () => {
+  const ids = Array.from({ length: 3 }, (_, i) => `e1010000-0000-4000-8000-00000000001${i}`);
+  const { appels, envoyer } = routeEcriture({ produits: ids.map(id => ({ id, price: 1, categories: null })) });
+  await envoyer({ v: 3, mesure: { mid: MID, action: 'etat', lignes: Object.fromEntries(ids.map(id => [id, 99])) } }); // 297
+  await envoyer({ v: 2, evenements: { demarre: true, lignes: ids.map(id => ({ id, ajouts: 99 })) } }); // 297
+  assert.equal(appels.length, 0);
+  // À la limite (200 tout juste), l'envoi passe.
+  await envoyer({ v: 3, mesure: { mid: MID, action: 'etat', lignes: { [ids[0]]: 99, [ids[1]]: 99, [ids[2]]: 2 } } });
+  assert.equal(appels.length, 1);
+});
+
+test('Pages en cache (v2) : comptées jusqu’au 23 décembre seulement', async () => {
+  const corps = { v: 2, evenements: { demarre: true, lignes: [{ id: U1, ajouts: 1 }] } };
+  const avant = routeEcriture({ DateSimulee: dateFigee('2026-12-23T23:59:00+01:00') });
+  await avant.envoyer(corps);
+  assert.equal(avant.appels.length, 1);
+  const apres = routeEcriture({ DateSimulee: dateFigee('2026-12-24T00:00:00+01:00') });
+  await apres.envoyer(corps);
+  assert.equal(apres.appels.length, 0);
+});
+
 test('Pages en cache (v2) : compteurs sans valeur vers les nouvelles tables', async () => {
-  const { appels, envoyer } = routeEcriture();
+  const { appels, envoyer } = routeEcriture({ DateSimulee: dateFigee('2026-12-10T12:00:00+01:00') });
   await envoyer({ v: 2, evenements: { demarre: true, lignes: [{ id: U1, ajouts: 2 }, { id: U2, ajouts: 500, retraits: -3 }, { id: 'x y', ajouts: 1 }] } });
   assert.deepEqual(appels, [{ nom: 'paniers_mesure_compteurs_v1', args: {
     p_boutique: 'sc', p_demarres: 1, p_lignes: [{ id: U1, ajouts: 2, retraits: 0 }, { id: U2, ajouts: 99, retraits: 0 }],
@@ -159,6 +193,7 @@ function routeAdmin({ rpc = {}, tables = {}, erreurs = {}, auth = true } = {}) {
       eq: (c, v) => { etat.filtres.push(['eq', c, v]); return chaine; },
       gte: (c, v) => { etat.filtres.push(['gte', c, v]); return chaine; },
       gt: (c, v) => { etat.filtres.push(['gt', c, v]); return chaine; },
+      neq: (c, v) => { etat.filtres.push(['neq', c, v]); return chaine; },
       in: (c, v) => { etat.filtres.push(['in', c, v]); return chaine; },
       order: () => chaine, limit: () => chaine,
       then: (ok, ko) => fin().then(ok, ko),
@@ -177,53 +212,95 @@ function routeAdmin({ rpc = {}, tables = {}, erreurs = {}, auth = true } = {}) {
   return { GET, lectures, appels };
 }
 
-test('Admin : quatre niveaux, totaux de la base, noms de produits, commandes non payées', async () => {
+const RESUME = { actifs: 2, actifs_valeur: '31.40', actifs_articles: 5, actifs_au_paiement: 1, en_sommeil: 4,
+  en_sommeil_valeur: 80, en_sommeil_au_paiement: 2, tranches: { moins_20: null, '20_40': 4 },
+  produits: [{ id: U2, quantite: 3, paniers: 3 }, { id: U1, quantite: 6, paniers: 4 }] };
+const PERIODE = { demarres: 9, ajouts: 20, retraits: 3, valeur_ajoutee: 88.5, valeur_retiree: 9, au_paiement: 4,
+  payes: 2, valeur_payee: 41, vides: 1, abandonnes: 1, valeur_abandonnee: 12, masque: false, seuil: 3,
+  produits_ajoutes: [{ produit_id: U1, ajouts: 12, valeur_ajoutee: 50 }], produits_retires: [{ produit_id: U2, retraits: 3, valeur_retiree: 9 }],
+  serie: [{ t: '2026-12-07T01', demarres: 9, ajouts: 20, au_paiement: 4, payes: 2, abandonnes: 1 }] };
+
+test('Admin : quatre niveaux, totaux de la base, noms de produits, commandes en chiffres seulement', async () => {
   const { GET, lectures, appels } = routeAdmin({
-    rpc: {
-      paniers_mesure_resume_v1: { actifs: 2, actifs_valeur: '31.40', actifs_articles: 5, actifs_au_paiement: 1, en_sommeil: 4,
-        en_sommeil_valeur: 80, en_sommeil_au_paiement: 2, tranches: { moins_20: null, '20_40': 4 },
-        produits: [{ id: U2, quantite: 3, paniers: 2, quantite_active: 1 }, { id: U1, quantite: 6, paniers: 3, quantite_active: 2 }] },
-      paniers_mesure_periode_v1: { demarres: 9, ajouts: 20, retraits: 3, valeur_ajoutee: 88.5, valeur_retiree: 9, au_paiement: 4,
-        payes: 2, valeur_payee: 41, vides: 1, abandonnes: 1, valeur_abandonnee: 12,
-        produits_ajoutes: [{ produit_id: U1, ajouts: 12, valeur_ajoutee: 50 }], produits_retires: [{ produit_id: U2, retraits: 3, valeur_retiree: 9 }],
-        serie: [{ t: '2026-12-07T01', demarres: 9, ajouts: 20, au_paiement: 4, payes: 2, abandonnes: 1 }] },
-    },
+    rpc: { paniers_mesure_resume_v1: RESUME, paniers_mesure_periode_v1: PERIODE },
     tables: {
       paniers_commandes_jour_v1: [
-        { jour: '2026-12-06', paiements_commences: 3, payes: 2, abandonnes: 1, en_attente: 0, valeur_commencee: '60.00', valeur_payee: '41.00' },
-        { jour: '2026-12-07', paiements_commences: 1, payes: 0, abandonnes: 0, en_attente: 1, valeur_commencee: '20.00', valeur_payee: '0' },
+        { jour: '2026-12-06', canal: 'web', paiements_commences: 1, payes: 1, abandonnes: 0, en_attente: 0, valeur_commencee: '20.00', valeur_payee: '20.00' },
+        { jour: '2026-12-06', canal: 'unknown', paiements_commences: 2, payes: 1, abandonnes: 1, en_attente: 0, valeur_commencee: '40.00', valeur_payee: '21.00' },
+        { jour: '2026-12-07', canal: 'unknown', paiements_commences: 1, payes: 0, abandonnes: 0, en_attente: 1, valeur_commencee: '20.00', valeur_payee: '0' },
       ],
-      orders: [{ id: 'o1', order_number: 'SD-0360', status: 'pending', total: '20.00', created_at: '2026-12-07T00:10:00Z', email: 'ne-doit-pas@sortir.example' }],
       live_carts: [{ sid: 'abcdefgh-1', statut: 'en_cours', total: '7.00', nb: 2, items: [] }],
       products: [{ id: U1, name_fr: 'Kex', image_url: null }, { id: U2, name_fr: 'Daim', image_url: '/media/daim.webp' }],
     },
   });
   const d = await (await GET(new Request('http://127.0.0.1/api/admin/paniers?h=24'))).json();
+  assert.equal(d.seuil, 3);
   assert.equal(d.maintenant.actifs_valeur, 31.4);
   assert.deepEqual(d.maintenant.produits.map(p => [p.nom, p.quantite]), [['Kex', 6], ['Daim', 3]]);
+  assert.ok(d.maintenant.produits.every(p => !('quantite_active' in p)));
   assert.equal(d.maintenant.tranches.moins_20, null);
   assert.equal(d.periode.produits_ajoutes[0].nom, 'Kex');
   assert.equal(d.periode.produits_retires[0].nom, 'Daim');
+  // Payés vus sur la page de confirmation : nommés comme tels, pas comme des commandes.
+  assert.equal(d.periode.payes_confirmation, 2);
+  assert.equal(d.periode.valeur_payee_confirmation, 41);
+  assert.equal(d.periode.payes, undefined);
+  // Sous 30 jours, les abandons (comptés à 30 jours) ne sont pas donnés.
+  assert.equal(d.periode.abandonnes, null);
+  assert.equal(d.periode.valeur_abandonnee, null);
   assert.equal(d.commandes.paiements_commences, 4);
   assert.equal(d.commandes.valeur_payee, 41);
-  assert.deepEqual(d.commandes.non_payees, [{ id: 'o1', numero: 'SD-0360', statut: 'pending', total: 20, cree_le: '2026-12-07T00:10:00Z' }]);
+  assert.equal(d.commandes.web_rattachees, 1);
+  assert.equal(d.commandes.non_payees, undefined);
   assert.equal(d.paniers[0].total, 7);
-  // Série horaire jusqu'à 48 h, boutique par défaut, commandes de test exclues, aucune colonne d'identité lue.
+  // Série horaire jusqu'à 48 h, boutique par défaut, caisse exclue, aucune commande lue ici.
   assert.equal(appels.find(a => a.nom === 'paniers_mesure_periode_v1').args.p_par_heure, true);
   assert.equal(appels.find(a => a.nom === 'paniers_mesure_resume_v1').args.p_boutique, 'sc');
-  const cmd = lectures.find(l => l.table === 'orders');
-  assert.ok(cmd.filtres.some(f => f[0] === 'eq' && f[1] === 'is_test' && f[2] === false));
-  assert.ok(!/email|customer|address|phone|shipping/.test(cmd.colonnes));
+  assert.ok(!lectures.some(l => l.table === 'orders'), 'aucune lecture de orders sur cet écran');
+  const vue = lectures.find(l => l.table === 'paniers_commandes_jour_v1');
+  assert.ok(vue.filtres.some(f => f[0] === 'neq' && f[1] === 'canal' && f[2] === 'market'));
+  assert.ok(vue.filtres.some(f => f[0] === 'eq' && f[1] === 'boutique_id' && f[2] === 'sc'));
   assert.ok(!/order_id/.test(lectures.find(l => l.table === 'live_carts').colonnes));
 });
 
-test('Admin : période bornée à 90 jours, détail sous accord à 7 jours, série par jour au-delà de 48 h', async () => {
+test('Admin : valeurs masquées par la base sous 3 paniers restent nulles (jamais 0)', async () => {
+  const { GET } = routeAdmin({
+    rpc: {
+      paniers_mesure_resume_v1: { actifs: 2, actifs_valeur: null, actifs_articles: null, actifs_au_paiement: null, en_sommeil: 0,
+        en_sommeil_valeur: null, en_sommeil_au_paiement: null, tranches: {}, produits: [] },
+      paniers_mesure_periode_v1: { demarres: 2, ajouts: 3, retraits: 0, valeur_ajoutee: null, valeur_retiree: null, au_paiement: 1,
+        payes: 1, valeur_payee: null, vides: 0, abandonnes: 0, valeur_abandonnee: null, masque: true,
+        produits_ajoutes: null, produits_retires: null, serie: [] },
+    },
+  });
+  const d = await (await GET(new Request('http://127.0.0.1/api/admin/paniers?h=720'))).json();
+  assert.equal(d.maintenant.actifs, 2);
+  for (const cle of ['actifs_valeur', 'actifs_articles', 'actifs_au_paiement', 'en_sommeil_valeur', 'en_sommeil_au_paiement']) {
+    assert.equal(d.maintenant[cle], null, cle);
+  }
+  assert.equal(d.periode.masque, true);
+  assert.equal(d.periode.valeur_ajoutee, null);
+  assert.equal(d.periode.valeur_payee_confirmation, null);
+  assert.equal(d.periode.produits_ajoutes, null);
+  assert.equal(d.periode.produits_retires, null);
+  // 30 jours : les abandons sont donnés (0 ici), leur valeur reste masquée.
+  assert.equal(d.periode.abandonnes, 0);
+  assert.equal(d.periode.valeur_abandonnee, null);
+});
+
+test('Admin : période de 24 h à 90 jours, détail sous accord à 7 jours, série par jour au-delà de 48 h', async () => {
   const { GET, lectures, appels } = routeAdmin({ rpc: { paniers_mesure_resume_v1: {}, paniers_mesure_periode_v1: {} } });
   const d = await (await GET(new Request('http://127.0.0.1/api/admin/paniers?h=99999'))).json();
   assert.equal(d.heures, 2160);
   assert.equal(appels.find(a => a.nom === 'paniers_mesure_periode_v1').args.p_par_heure, false);
   const detail = lectures.find(l => l.table === 'live_carts').filtres.find(f => f[0] === 'gte')[2];
   assert.ok(Date.now() - Date.parse(detail) <= 168 * 3600_000 + 5000);
+  // Moins de 24 h n'est pas proposé : 2 h deviendrait un rapprochement trop fin.
+  const court = routeAdmin({ rpc: { paniers_mesure_resume_v1: {}, paniers_mesure_periode_v1: {} } });
+  const c = await (await court.GET(new Request('http://127.0.0.1/api/admin/paniers?h=2'))).json();
+  assert.equal(c.heures, 24);
+  const depuis = court.appels.find(a => a.nom === 'paniers_mesure_periode_v1').args.p_depuis;
+  assert.ok(Date.now() - Date.parse(depuis) >= 24 * 3600_000 - 5000);
 });
 
 test('Admin : autre boutique sans détail sous accord ; migration absente signalée ; accès refusé sans session', async () => {
