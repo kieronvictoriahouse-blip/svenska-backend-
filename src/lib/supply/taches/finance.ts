@@ -11,6 +11,8 @@ import { ecrireAnomalies, ecrireFaits, type FaitNouveau, lireParametres, mesure,
 import { anomaliesStripe, classerStripe, type FactureCaisse, type MouvementClasse, rapprocherVentesWeb, type VenteRetenue } from '../finance/stripe';
 import { mouvementsSansPiece, produitsIncomplets, type MouvementStock } from '../socle/anomalies';
 import { caJourPrudent, disponiblePrudent, fluxProjection, projeter, provisionUrssaf, valeurSaisie } from '../tresorerie/tresorerie';
+import { urssafParPeriode } from '../finance/banque';
+import { dernierSoldeImporte, lireBanque } from './compta';
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHES S00 / S07 / S10 / S13 (au type Tache de l'orchestrateur Growth)
@@ -196,13 +198,15 @@ const faitsEtAnomalies: Tache = async (ctx) => {
 const tresorerie: Tache = async (ctx) => {
   const auj = jourDe(ctx.maintenant);
   const debut90 = ajouterJours(auj, -90);
-  const [params, commandes, horsStats, soldeStripe, classes, produits] = await Promise.all([
+  const [params, commandes, horsStats, soldeStripe, classes, produits, releveImporte, banque] = await Promise.all([
     lireParametres(ctx.boutique),
     commandesPayees(ctx.boutique, debut90 < moisPrecedent(auj) ? debut90 : moisPrecedent(auj), auj),
     commandesHorsStats(ctx.boutique, moisPrecedent(auj)),
     soldeStripeAu(ajouterJours(auj, 1)),
     classesStockees(ctx.boutique, ajouterJours(auj, -90)),
     toutLire((de, a) => supabaseAdmin.from('products').select('id, price, cost_price, stock, track_stock').eq('boutique_id', ctx.boutique).order('id').range(de, a), 'produits'),
+    dernierSoldeImporte(ctx.boutique),
+    lireBanque(ctx.boutique),
   ]);
   const taux = params['cotisations.taux'] || {};
   const tauxCotisations = (Number(taux.urssaf) || 0) + (Number(taux.cfp) || 0);
@@ -211,16 +215,26 @@ const tresorerie: Tache = async (ctx) => {
   const remboursements = (m: string) => classes.filter(c => c.categorie === 'remboursement' && mois(c.date) === m).reduce((s, c) => s + Math.abs(c.montantMinor), 0);
   const caMois = (m: string) => Math.max(0, versMinor([...commandes, ...horsStats].filter(o => mois(o.jour) === m).reduce((s, o) => s + o.total, 0)) - remboursements(m));
   const precedent = mois(moisPrecedent(auj));
-  // Paiements déjà faits : saisis par le titulaire (cotisations.urssaf_payees) tant que la banque n'est pas lue.
+  // Paiements déjà faits : lus dans le relevé importé (paiement en M → CA de M − 1) ; une saisie du titulaire
+  // (cotisations.urssaf_payees) pour un mois l'emporte sur la banque.
   const payees = params['cotisations.urssaf_payees'] && typeof params['cotisations.urssaf_payees'] === 'object' ? params['cotisations.urssaf_payees'] : {};
-  const paye = Object.entries(payees).map(([m, eur]) => ({ mois: m, minor: versMinor(Number(eur) || 0) }));
+  const parBanque = urssafParPeriode(banque);
+  const paye = [
+    ...Object.entries(payees).map(([m, eur]) => ({ mois: m, minor: versMinor(Number(eur) || 0) })),
+    ...Object.entries(parBanque).filter(([m]) => !(m in payees)).map(([m, minor]) => ({ mois: m, minor })),
+  ];
   const prov = provisionUrssaf([{ mois: precedent, caMinor: caMois(precedent) }, { mois: mois(auj), caMinor: caMois(mois(auj)) }], tauxCotisations, paye)
     .filter(p => p.echeance >= auj);
   const provTotal = prov.reduce((s, p) => s + p.resteMinor, 0);
   const reserveEur = Number(params['tresorerie.reserve_eur']) || 0;
 
+  // Banque : le plus récent du relevé importé et du solde saisi à la main (même vieillissement A → B → D).
+  const saisi = params['tresorerie.banque_releve'];
+  const importeAuPlusRecent = releveImporte && !(saisi?.au && String(saisi.au) > releveImporte.au);
   const composantes = [
-    { libelle: 'Banque (relevé saisi)', valeur: valeurSaisie(params['tresorerie.banque_releve'], 'releve_banque', auj), signe: 1 as const },
+    importeAuPlusRecent
+      ? { libelle: 'Banque (relevé importé)', valeur: valeurSaisie({ minor: releveImporte.minor, au: releveImporte.au }, 'releve_importe', auj), signe: 1 as const }
+      : { libelle: 'Banque (relevé saisi)', valeur: valeurSaisie(saisi, 'releve_banque', auj), signe: 1 as const },
     { libelle: 'Solde Stripe', valeur: reel(versMinor(soldeStripe), 'stripe', 'A', auj), signe: 1 as const },
     { libelle: `Provision URSSAF (${(tauxCotisations * 100).toFixed(1)} % du CA)`, valeur: estime(provTotal, 'S07 provision', 'C'), signe: -1 as const },
     { libelle: 'Factures fournisseurs ouvertes (saisie)', valeur: valeurSaisie(params['tresorerie.dettes_fournisseurs'], 'dettes_fournisseurs', auj, 30), signe: -1 as const },

@@ -36,6 +36,7 @@ export const TACHES_SUPPLY: TacheSupply[] = [
   { code: 'supply.disponibilite', module: 'S01', cadence: 'daily', priorite: 410, dureeMaxSecondes: 120, utiliseIA: false, description: 'Intervalles de disponibilité et écoulement des lots' },
   { code: 'supply.scenarios_demande', module: 'S02', cadence: 'daily', priorite: 420, dureeMaxSecondes: 120, utiliseIA: false, description: 'Scénarios de demande 7–90 jours sur la prévision PIE' },
   { code: 'supply.faits_et_anomalies', module: 'S00', cadence: 'daily', priorite: 430, dureeMaxSecondes: 120, utiliseIA: false, description: 'Faits financiers et anomalies' },
+  { code: 'supply.rapprochement_compta', module: 'S10', cadence: 'daily', priorite: 435, dureeMaxSecondes: 60, utiliseIA: false, description: 'Banque et comptabilité importées : soldes, attente, transit Stripe, doublons, justificatifs manquants' },
   { code: 'supply.tresorerie', module: 'S07', cadence: 'daily', priorite: 440, dureeMaxSecondes: 60, utiliseIA: false, description: 'Disponible prudent et projection 7/30/60/90 jours' },
   { code: 'supply.bloc_rapport_matin', module: 'S13', cadence: 'daily', priorite: 490, dureeMaxSecondes: 60, utiliseIA: false, description: 'Bloc Supply du rapport du matin (agrégats)' },
   { code: 'supply.erreurs_prevision', module: 'S02', cadence: 'weekly:1', priorite: 450, dureeMaxSecondes: 120, utiliseIA: false, description: 'Prévision de la semaine figée, réel de la semaine écoulée, WAPE et biais' },

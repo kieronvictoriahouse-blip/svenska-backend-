@@ -8,6 +8,7 @@ import { candidatsSupply } from '@/lib/supply/achats/candidats';
 import { corpsJson, estReponse, garde, reponse } from '@/lib/supply/api';
 import { versMinor } from '@/lib/supply/commun';
 import { lireParametres, supplyDb, verifier } from '@/lib/supply/db';
+import { joursDeVente90, mouvementsParProduit } from '@/lib/supply/stock/calcul';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -51,7 +52,8 @@ export async function POST(req: NextRequest) {
   const r = reglagesPie(await lireReglages(g.boutique));
   const d = await chargerDonneesPie(g.boutique, new Date());
   const res = analyser(d, r, { budget: null });
-  const prop = proposer(candidatsSupply(res.produits, res.aujourdhui), budget, repartition, Number.isFinite(minimum) ? minimum : 575);
+  const joursVente = joursDeVente90(mouvementsParProduit(d), res.aujourdhui);
+  const prop = proposer(candidatsSupply(res.produits, res.aujourdhui, joursVente), budget, repartition, Number.isFinite(minimum) ? minimum : 575);
 
   const { data: cree, error } = await supplyDb().from('propositions_achat').insert({
     boutique_id: g.boutique, statut: prop.statut,

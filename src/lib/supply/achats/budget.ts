@@ -60,7 +60,8 @@ export function proposer(
   let report = 0;
   let total = 0;
   for (const e of ['tests', 'croissance', 'reassort'] as Enveloppe[]) {
-    const b = Math.round((budget * repartition[e] + report) * 100) / 100;
+    // Arrondi vers le bas (contre-audit Growth du 6/12) : la somme des enveloppes ne dépasse jamais le budget.
+    const b = Math.floor((budget * repartition[e] + report) * 100 + 1e-6) / 100;
     const r = optimiser(candidats.filter(c => c.enveloppe === e), b);
     env[e] = { budget: b, depense: r.depense, lignes: r.choix.length };
     choix.push(...r.choix.map(c => ({ ...c, enveloppe: e })));
