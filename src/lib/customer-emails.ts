@@ -93,6 +93,7 @@ export type OptEmail = {
   lang?: LangueClient; produits?: Record<string, any>; mentionTva?: string;
   /** Codes fidélité / ami à annoncer (confirmation, après le paiement). */
   fidelite?: BlocsFidelite;
+  lienRecu?: string;
 };
 
 const langueDe = (order: any, o?: OptEmail): LangueClient => o?.lang || langueDeCommande(order);
@@ -123,6 +124,8 @@ export async function confirmationCommande(order: any, o: OptEmail = {}) {
          annonçaient un paiement du 12 août 2026. */
       mention_paiement: mentionPaiement(
         order.paid_at || order.created_at, lang, o.mentionTva || TVA_DEFAUT),
+      lien_recu: o.lienRecu || '',
+      libelle_recu: { fr: 'Consulter mon reçu', en: 'View my receipt', sv: 'Visa mitt kvitto' }[lang],
       ...(o.fidelite ? blocsFidelite(o.fidelite, lang) : {}),
     }, lang),
   };

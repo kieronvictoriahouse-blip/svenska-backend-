@@ -7,6 +7,10 @@ async function majTentative(session: Stripe.Checkout.Session, statut: 'paid' | '
   if (!session.metadata?.conversion_attempt_id) return true;
   try {
     await enregistrerEvenementTentative(session.id, statut);
+    if ((statut === 'expired' || statut === 'failed') && session.metadata.conversion_pilot) {
+      const { libererQuotaPilote } = await import('@/lib/conversion/checkout-offres-recette');
+      if (!await libererQuotaPilote(session.metadata, session.currency, session.livemode)) return false;
+    }
     return true;
   } catch {
     console.error('[webhook Stripe] transition de tentative à réessayer');
@@ -44,7 +48,7 @@ export async function POST(req: NextRequest) {
   const configurations = [
     { key: stripeKey, secret: webhookSecret, live: true },
     { key: stripeKeyTest, secret: webhookSecretTest, live: false },
-  ];
+  ].filter(({ live }) => !live || process.env.CONVERSION_RECIPE_MODE !== '1');
   if (!configurations.some(({ key, secret }) => key && secret)) {
     return NextResponse.json({ error: 'webhook configuration incomplete' }, { status: 500 });
   }
@@ -105,11 +109,18 @@ export async function POST(req: NextRequest) {
        paiements (/api/admin/reconcile-orders) emprunte le même chemin. */
     const { traiterSessionPayee } = await import('@/lib/session-payee');
     const session = event.data.object;
-    const r = await traiterSessionPayee(session, { stripe, isTestEvent, eventId: event.id });
-    if (r.status === 200 && session.payment_status === 'paid' && !await majTentative(session, 'paid')) {
+    try {
+      const r = await traiterSessionPayee(session, { stripe, isTestEvent, eventId: event.id });
+      if (r.status === 200 && r.body.payment_work === 'queued' && process.env.CONVERSION_PAYMENT_WORKER === '1') {
+        try {
+          const { traiterTravauxPaiement } = await import('@/lib/conversion/travaux-paiement');
+          await traiterTravauxPaiement(isTestEvent, 1);
+        } catch { console.warn('[webhook Stripe] travail différé conservé pour le cron'); }
+      }
+      return NextResponse.json(r.body, { status: r.status });
+    } catch {
       return transitionIndisponible();
     }
-    return NextResponse.json(r.body, { status: r.status });
   } else if (event.type === 'checkout.session.expired') {
     // Panier abandonné : la session Checkout a expiré sans paiement.
     // On marque la commande brouillon liée comme "abandonnée" (si toujours

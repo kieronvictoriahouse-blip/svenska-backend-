@@ -132,6 +132,7 @@ test('PR01 : checkout de test sans clé de test ne peut pas utiliser la clé liv
       '@/lib/conversion/preuve-devis': {},
       '@/lib/conversion/tentative': {},
       '@/lib/conversion/vue-commande': {},
+      '@/lib/conversion/prestataires-recette': {},
       '@/lib/precommande': {},
       crypto: {},
       '@/lib/secret-interne': {},

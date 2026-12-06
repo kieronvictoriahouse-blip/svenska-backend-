@@ -7,7 +7,7 @@ import { cleVueCommande, creerVueCommande } from '@/lib/conversion/vue-commande'
 import { correspondAuDevis, lireDevisAccepte, sessionRespecteDevis } from '@/lib/conversion/preuve-devis';
 import {
   cleStripeTentative, empreinteTentative, enregistrerEvenementTentative, enregistrerSessionTentative,
-  lireIdentiteTentative, reserverTentative,
+  lireIdentiteTentative, reserverStockTentative, reserverTentative,
 } from '@/lib/conversion/tentative';
 import { evaluatePromo, PromoRefusal } from '@/lib/promo';
 import { precommandeActive, SUFFIXE_PRECOMMANDE } from '@/lib/precommande';
@@ -17,6 +17,7 @@ import { BOUTIQUE_DEFAUT, boutiqueDeRequete, configBoutique, boutiqueStricte, ty
 import { normDevise, deviseStripe, versMinor, depuisMinor, montantMinimum, formatMontant } from '@/lib/devise';
 import { etatSeuilUe } from '@/lib/seuil-ue';
 import { verifierPanier, type Ajustement } from '@/lib/panier-dispo';
+import { optionsStripeRecette } from '@/lib/conversion/prestataires-recette';
 
 function verifyCustomerToken(token: string): string | null {
   try {
@@ -183,6 +184,11 @@ export async function POST(req: NextRequest) {
       });
     }
     const cleVue = identiteTentative ? cleVueCommande() : null;
+    if (!identiteTentative && process.env.CONVERSION_CHECKOUT_REQUIRE_ATTEMPT === '1') {
+      return NextResponse.json({ error: ERREURS.devis[langue], code: 'CHECKOUT_ATTEMPT_REQUIRED' }, {
+        status: 409, headers: CORS,
+      });
+    }
     if (identiteTentative && (process.env.CONVERSION_CHECKOUT_ATTEMPTS !== '1' || !cleVue)) {
       return NextResponse.json({ error: ERREURS.serveur[langue], code: 'CHECKOUT_ATTEMPTS_UNAVAILABLE' }, {
         status: 503, headers: CORS,
@@ -230,16 +236,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: ERREURS.retraitIndispo[langue], code: 'PICKUP_UNAVAILABLE' }, { status: 400, headers: CORS });
     }
 
-    const isTestMode = !!customer_email && ADMIN_TEST_EMAILS.includes(customer_email.toLowerCase());
+    const recette = process.env.CONVERSION_RECIPE_MODE === '1';
+    const isTestMode = recette || (!!customer_email && ADMIN_TEST_EMAILS.includes(customer_email.toLowerCase()));
     const stripeKey = isTestMode
       ? process.env.STRIPE_SECRET_KEY_TEST
       : process.env.STRIPE_SECRET_KEY;
-    if (!stripeKey) {
+    if (!stripeKey || (recette && !/^(sk|rk)_test_/.test(stripeKey))) {
       console.error('[checkout] clé Stripe absente');
       return NextResponse.json({ error: ERREURS.serveur[langue], code: 'SERVER_ERROR' }, { status: 500, headers: CORS });
     }
 
-    const stripe = new Stripe(stripeKey, { apiVersion: '2026-04-22.dahlia' });
+    const stripe = new Stripe(stripeKey, { apiVersion: '2026-04-22.dahlia', ...(recette ? optionsStripeRecette() : {}) });
 
     // Verify customer token and load profile for name + address
     let customerName = '';
@@ -291,7 +298,7 @@ export async function POST(req: NextRequest) {
     const lineItems: any[] = [];
     // Cadeaux du colis, dans les trois langues, pour le rappel chez Stripe.
     const cadeaux: Array<Record<Langue, string>> = [];
-    const orderLines: Array<{ product_id: string; variant?: string | null; name: string; name_en?: string; name_sv?: string; qty: number; price: number; image_url?: string }> = [];
+    const orderLines: Array<{ product_id: string; preorder?: boolean; variant?: string | null; name: string; name_en?: string; name_sv?: string; qty: number; price: number; image_url?: string }> = [];
     const lignesDevis: LigneDevis[] = [];
     let subtotalMinor = 0;
     /* Part du panier hors articles déjà en promotion : c'est la seule
@@ -303,7 +310,7 @@ export async function POST(req: NextRequest) {
     /* Calculé une fois pour tout le panier : le réservé se déduit des
        commandes, il ne dépend pas de la ligne qu'on examine. */
     const { quantitesReservees } = await import('@/lib/reserve');
-    const { chargerLots } = await import('@/lib/lots');
+    const { chargerLots, developper } = await import('@/lib/lots');
     const [reserve, lots] = await Promise.all([quantitesReservees(), chargerLots()]);
 
     /* Contrôle de stock côté serveur (l'UI peut être contournée), AVANT
@@ -548,6 +555,27 @@ export async function POST(req: NextRequest) {
     let promoCodeId: string | null = null;
     let isFreeShippingPromo = false;
     const codeSaisi = typeof promo_code === 'string' ? promo_code.toUpperCase().trim() : '';
+    let pilote: { reservationId: string; version: string; quoteId: string; cartId: string; tentativeId: string } | null = null;
+    const refuserPilote = () => NextResponse.json({ error: ERREURS.devis[langue], code: 'CHECKOUT_PILOT_UNAVAILABLE' }, {
+      status: 409, headers: CORS,
+    });
+
+    if (body.conversion_pilot != null) {
+      const { reservationId, version, quoteId } = body.conversion_pilot;
+      if (!recette || !identiteTentative || !isPickup || !devisAccepte || codeSaisi || items.some((item: { gift?: boolean }) => item.gift) ||
+          typeof reservationId !== 'string' || typeof version !== 'string' || typeof quoteId !== 'string') return refuserPilote();
+      const [{ lireDemandeDevis }, { chargerDevis }, { verifierReservationCheckoutRecette }] = await Promise.all([
+        import('@/lib/conversion/devis-public'), import('@/lib/conversion/charger-devis'), import('@/lib/conversion/checkout-offres-recette'),
+      ]);
+      const demande = lireDemandeDevis({ items, delivery_mode: 'pickup', country: devisAccepte.pays });
+      if (!demande) return refuserPilote();
+      const actuel = await chargerDevis(demande, b, at);
+      if (!actuel.ok || actuel.quote.quote_id !== quoteId) return refuserPilote();
+      pilote = { reservationId, version, quoteId, cartId: identiteTentative.cartId, tentativeId: identiteTentative.id };
+      const droit = await verifierReservationCheckoutRecette({ ...pilote, phase: 'lire', boutique: b, devise, isTest: isTestMode });
+      if (!droit.ok) return refuserPilote();
+      discountAmount = depuisMinor(droit.remiseMinor, devise);
+    }
 
     if (codeSaisi) {
       const refuser = (reason: PromoRefusal, minOrder = 0) => NextResponse.json(
@@ -639,7 +667,7 @@ export async function POST(req: NextRequest) {
       empreinte: empreinteTentative(cleVue, {
         devise, devis, orderLines, lineItems, customer_email, customerAddress, customerName,
         relay_point_id, relay_point_name, relay_point_address, relay_carrier_uuid, customer_note,
-        promoCodeId, langue, langClient, newsletterOptIn: body.newsletter_optin === true,
+        promoCodeId, langue, langClient, newsletterOptIn: body.newsletter_optin === true, pilote,
       }),
       at,
     }) : null;
@@ -649,6 +677,16 @@ export async function POST(req: NextRequest) {
       });
     }
     const tentative = reservation?.tentative ?? null;
+    if (tentative && !await reserverStockTentative(tentative.id, developper(orderLines.filter(l => !l.preorder), lots))) {
+      return NextResponse.json({ error: ERREURS.produits[langue], code: 'CHECKOUT_STOCK_CONFLICT' }, {
+        status: 409, headers: CORS,
+      });
+    }
+    if (pilote) {
+      const { verifierReservationCheckoutRecette } = await import('@/lib/conversion/checkout-offres-recette');
+      const droit = await verifierReservationCheckoutRecette({ ...pilote, phase: 'lier', boutique: b, devise, isTest: isTestMode });
+      if (!droit.ok || droit.remiseMinor !== devis.discountMinor) return refuserPilote();
+    }
 
     // Créer la commande en statut pending AVANT Stripe
     const brouillon = {
@@ -656,7 +694,7 @@ export async function POST(req: NextRequest) {
       ...(tentative ? { conversion_attempt_id: tentative.id } : {}),
       customer_email:   customer_email || null,
       // Jeton du lien « reprendre mon panier » envoyé par la relance.
-      ...(customer_email ? { recovery_token: (await import('@/lib/relance-panier')).jetonRelance() } : {}),
+      ...(customer_email && !tentative ? { recovery_token: (await import('@/lib/relance-panier')).jetonRelance() } : {}),
       ...(langClient ? { lang: langClient } : {}),
       customer_name:    customerName || null,
       // For pickup, Stripe won't collect address — store profile address now
@@ -826,6 +864,7 @@ export async function POST(req: NextRequest) {
       metadata: {
         order_id: orderId,
         ...(tentative ? { conversion_attempt_id: tentative.id } : {}),
+        ...(pilote ? { conversion_pilot: pilote.reservationId, conversion_pilot_version: pilote.version, conversion_pilot_quote: pilote.quoteId } : {}),
         ...(promoCodeId ? { promo_code_id: promoCodeId } : {}),
         ...(b !== BOUTIQUE_DEFAUT ? { boutique: b } : {}),
         /* Case « nouveautés » cochée dans le panier : l'inscription à la

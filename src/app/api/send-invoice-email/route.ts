@@ -6,6 +6,7 @@ import { factureEmail } from '@/lib/customer-emails';
 import { sendEmail } from '@/lib/email-send';
 import { getWlConfig } from '@/lib/mailer';
 import { secretServeur } from '@/lib/secret-interne';
+import { collecterCourrielRecette, destinationRecette } from '@/lib/conversion/prestataires-recette';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -52,13 +53,20 @@ export async function POST(req: NextRequest) {
       .from('orders').select('*').eq('id', inv.order_id).maybeSingle();
     const mail = await factureEmail(ord || {}, inv);
 
-    await sendEmail({
+    const message = {
       from:    fromEmail,
       to:      toEmail,
       subject: mail.sujet,
       html:    mail.html,
       attachments: [{ filename: `facture-${inv.number}.pdf`, content: pdfBuffer }],
-    }, cfg);
+    };
+    if (process.env.CONVERSION_RECIPE_MODE === '1') {
+      const collecteur = destinationRecette(process.env.CONVERSION_RECIPE_EMAIL_URL);
+      if (!collecteur) throw new Error('Collecteur de recette absent');
+      await collecterCourrielRecette(collecteur, 'conversion:' + order_id + ':envoi_facture', message);
+    } else {
+      await sendEmail(message, cfg);
+    }
 
     return NextResponse.json({ ok: true });
   } catch (err: any) {

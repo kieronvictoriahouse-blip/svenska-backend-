@@ -18,8 +18,8 @@ const accepted = {
 };
 const requestBody = { items: defaultItems, delivery_mode: 'mondial_relay', relay_point_id: 'fixture', relay_point_pays: 'FR' };
 
-function fixture({ products = [classic, second], promo = null, mismatch = false, tentatives = false, receipt = null } = {}) {
-  const traces = { sessions: [], orders: [], coupons: [], expired: [], updates: [], reprises: [] };
+function fixture({ products = [classic, second], promo = null, mismatch = false, tentatives = false, receipt = null, stock = true, recette = false } = {}) {
+  const traces = { sessions: [], orders: [], coupons: [], expired: [], updates: [], reprises: [], reserves: [], pilote: [] };
   const registre = new Map();
   let sessionCreee;
 
@@ -59,9 +59,19 @@ function fixture({ products = [classic, second], promo = null, mismatch = false,
     '@/lib/seuil-ue': {},
     '@/lib/urls-instance': { urlVitrine: async () => 'https://boutique.example.invalid' },
     '@/lib/reserve': { quantitesReservees: async () => ({}) },
-    '@/lib/lots': { chargerLots: async () => ({}) },
+    '@/lib/lots': { chargerLots: async () => ({}), developper: lines => lines.map(({ product_id, qty }) => ({ product_id, qty })) },
     '@/lib/panier-dispo': { verifierPanier: async () => [] },
+    '@/lib/conversion/charger-devis': { chargerDevis: async () => ({ ok: true, quote: { quote_id: 'a'.repeat(64) } }) },
+    '@/lib/conversion/checkout-offres-recette': { verifierReservationCheckoutRecette: async (scope) => {
+      traces.pilote.push(scope);
+      return { ok: true, etat: 'reserved', remiseMinor: 100 };
+    } },
     '@/lib/supabase': { supabaseAdmin: {
+      rpc: async (nom, valeurs) => {
+        assert.equal(nom, 'conversion_reserve_stock');
+        traces.reserves.push(valeurs);
+        return { data: stock, error: null };
+      },
       from(table) {
         if (table === 'conversion_checkout_attempts') {
           return {
@@ -145,6 +155,7 @@ function fixture({ products = [classic, second], promo = null, mismatch = false,
         STRIPE_SECRET_KEY: 'stripe-fixture',
         CONVERSION_CHECKOUT_ATTEMPTS: tentatives ? '1' : '0',
         CONVERSION_ORDER_VIEW_SECRET: viewKey,
+        ...(recette ? { CONVERSION_RECIPE_MODE: '1', STRIPE_SECRET_KEY_TEST: 'sk_test_recette' } : {}),
       } },
       console: { log() {}, warn() {}, error() {} },
       require(name) {
@@ -330,6 +341,35 @@ test('PR04 : deux révisions du même panier ne produisent pas chacune une sessi
   assert.equal((await response.json()).code, 'CHECKOUT_ACTIVE');
   assert.equal(traces.sessions.length, 1);
   assert.equal(traces.orders.length, 1);
+});
+
+test('PR04 : un panier concurrent bloqué sur le stock ne crée ni brouillon ni session', async () => {
+  const { commander, traces } = fixture({ tentatives: true, stock: false });
+  const response = await commander(tentativeBody);
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, 'CHECKOUT_STOCK_CONFLICT');
+  assert.equal(traces.reserves.length, 1);
+  assert.equal(traces.orders.length, 0);
+  assert.equal(traces.sessions.length, 0);
+});
+
+test('PR10 : la remise est liée à la tentative avant le coupon Stripe test', async () => {
+  const payload = {
+    items: defaultItems, delivery_mode: 'pickup', checkout_attempt: identite,
+    devis_accepte: { ...accepted, mode: 'pickup', discountMinor: 100, totalMinor: 2800 },
+    conversion_pilot: { version: 'v1', quoteId: 'a'.repeat(64), reservationId: '169a72a3-4f11-4aa3-93ea-f31d98d51c1e' },
+  };
+  const live = fixture({ tentatives: true });
+  assert.equal((await live.commander(payload)).status, 409);
+  assert.equal(live.traces.coupons.length, 0);
+
+  const test = fixture({ tentatives: true, recette: true });
+  const réponse = await test.commander(payload);
+  assert.equal(réponse.status, 200);
+  assert.deepEqual(test.traces.pilote.map(scope => scope.phase), ['lire', 'lier']);
+  assert.equal(test.traces.orders[0].is_test, true);
+  assert.equal(test.traces.coupons[0].amount_off, 100);
+  assert.equal(test.traces.sessions[0].metadata.conversion_pilot, payload.conversion_pilot.reservationId);
 });
 
 test('PR04 : désactivé par défaut, le nouveau flux ne crée ni commande ni session', async () => {

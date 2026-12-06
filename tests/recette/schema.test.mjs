@@ -78,13 +78,96 @@ test('rejoue le schéma historique et son delta sur un Postgres de recette vierg
   await insererTentative(tentativeA, 'fixture-a');
   await assert.rejects(() => insererTentative(tentativeB, 'fixture-b'), { code: '23505' });
   await db.query("UPDATE public.conversion_checkout_attempts SET status = 'paid' WHERE id = $1", [tentativeA]);
-  await assert.rejects(() => insererTentative(tentativeB, 'fixture-a'), { code: '23505' });
-  await insererTentative(tentativeB, 'fixture-b');
+  await assert.rejects(() => insererTentative(tentativeB, 'fixture-a'), { code: '23514' });
+  await assert.rejects(() => insererTentative(tentativeB, 'fixture-b'), { code: '23514' });
+  await db.query(
+    "INSERT INTO public.conversion_checkout_attempts (id, boutique_id, is_test, cart_id, cart_revision, request_hash, expires_at) VALUES ($1,'sc',TRUE,$2,'test-stock-a',repeat('c',64),now()+interval '3 hours')",
+    [tentativeB, '51a0c7fe-1732-4c93-b9e3-1d3cb2f8bdc4'],
+  );
   const droitsTentatives = await db.query(
     "SELECT has_table_privilege('anon', 'public.conversion_checkout_attempts', 'SELECT') AS read_public, " +
     "has_table_privilege('service_role', 'public.conversion_checkout_attempts', 'UPDATE') AS update_service",
   );
   assert.deepEqual(droitsTentatives.rows, [{ read_public: false, update_service: true }]);
+
+  const produitBloque = 'e1010000-0000-4000-8000-000000000001';
+  const tentativeConcurrente = '169a72a3-4f11-4aa3-93ea-f31d98d51c1f';
+  const autrePanier = '51a0c7fe-1732-4c93-b9e3-1d3cb2f8bdc3';
+  await db.query(
+    "INSERT INTO public.conversion_checkout_attempts (id, boutique_id, is_test, cart_id, cart_revision, request_hash, expires_at) VALUES ($1,'sc',TRUE,$2,'test-stock-b',repeat('b',64),now()+interval '3 hours')",
+    [tentativeConcurrente, autrePanier],
+  );
+  const reserver = async (id, n) => (await db.query(
+    'SELECT public.conversion_reserve_stock($1, $2::jsonb) AS ok', [id, JSON.stringify([{ product_id: produitBloque, qty: n }])],
+  )).rows[0].ok;
+  assert.equal(await reserver(tentativeB, 6), true);
+  assert.equal(await reserver(tentativeB, 6), true);
+  assert.equal(await reserver(tentativeConcurrente, 3), false);
+  const engagement = async (testMode) => (await db.query(
+    'SELECT quantity::int FROM public.conversion_stock_engaged(ARRAY[$1::uuid],$2)', [produitBloque, testMode],
+  )).rows[0]?.quantity ?? 0;
+  assert.equal(await engagement(true), 6);
+  assert.equal(await engagement(false), 0);
+
+  const ordre = '07d41e31-4704-489e-816e-ca81fa4fb914';
+  await db.query("UPDATE public.conversion_checkout_attempts SET status = 'open', stripe_session_id = 'cs_test_fixture' WHERE id = $1", [tentativeB]);
+  await db.query(
+    "INSERT INTO public.orders (id, order_number, boutique_id, is_test, lines, conversion_attempt_id) VALUES ($1, 'REC-FIX-STOCK', 'sc', TRUE, $2::jsonb, $3)",
+    [ordre, JSON.stringify([{ product_id: produitBloque, qty: 6, price: 12.20 }]), tentativeB],
+  );
+  const payer = async (session) => (await db.query(
+    'SELECT public.conversion_commit_paid_order($1,$2,$3,TRUE,$4::jsonb,NULL) AS ok',
+    [ordre, tentativeB, session, JSON.stringify({ subtotal: 73.2, total: 73.2, discount: 0, shipping: 0 })],
+  )).rows[0].ok;
+  assert.equal(await payer('cs_test_autre'), false);
+  assert.equal(await payer('cs_test_fixture'), true);
+  assert.equal(await payer('cs_test_fixture'), true);
+  assert.equal(await engagement(true), 6);
+  const getJobs = async () => (await db.query('SELECT order_id FROM public.conversion_claim_payment_jobs(TRUE, 1)')).rows;
+  assert.deepEqual(await getJobs(), [{ order_id: ordre }]);
+  assert.deepEqual(await getJobs(), []);
+  await db.query("UPDATE public.conversion_payment_jobs SET lease_until = now() - interval '1 minute' WHERE order_id = $1", [ordre]);
+  assert.deepEqual(await getJobs(), [{ order_id: ordre }]);
+  const privileges = await db.query("SELECT has_function_privilege('anon', 'public.conversion_reserve_stock(uuid,jsonb)', 'execute') AS allowed");
+  assert.equal(privileges.rows[0].allowed, false);
+
+  const panierCohorte = 'e2010000-0000-4000-8000-000000000001';
+  const tentativeCohorte = 'e2010000-0000-4000-8000-000000000002';
+  const commandeCohorte = 'e2010000-0000-4000-8000-000000000003';
+  await db.query(
+    "INSERT INTO public.conversion_cart_registry (boutique_id,is_test,cart_id,created_at) VALUES ('sc',true,$1,'2026-11-01')",
+    [panierCohorte],
+  );
+  await db.query(
+    'INSERT INTO public.conversion_checkout_attempts (id, boutique_id, is_test, cart_id, cart_revision, request_hash, expires_at, stripe_session_id)' +
+    " VALUES ($1,'sc',true,$2,'fixture-registre',repeat('a',64),now()+interval '3 hours','cs_test_cohorte')",
+    [tentativeCohorte, panierCohorte],
+  );
+  await db.exec("UPDATE public.products SET cost_price = 4 WHERE id = 'e1010000-0000-4000-8000-000000000001'");
+  await db.query(
+    'INSERT INTO public.orders (id,order_number,boutique_id,is_test,conversion_attempt_id,status,stripe_session_id,total,shipping,lines)' +
+    " VALUES ($1,'SD-TEST-COHORTE','sc',true,$2,'paid','cs_test_cohorte',29,5,$3::jsonb)",
+    [commandeCohorte, tentativeCohorte, JSON.stringify([{ product_id: 'e1010000-0000-4000-8000-000000000001', qty: 2, price: 12 }])],
+  );
+  await db.query("UPDATE public.conversion_checkout_attempts SET status = 'paid' WHERE id = $1", [tentativeCohorte]);
+  // Le coût courant et le total courant peuvent changer. Le snapshot reste celui du paiement.
+  await db.exec("UPDATE public.products SET cost_price = 6 WHERE id = 'e1010000-0000-4000-8000-000000000001'");
+  await db.query("UPDATE public.orders SET total = 27, stripe_fee_eur = 0.96, stripe_balance_tx = 'txn_fixture', fx_source = 'stripe' WHERE id = $1", [commandeCohorte]);
+  const cohorte = await db.query(
+    "SELECT cart_id, cart_created_at IS NOT NULL AS inscrit, attempt_status, session_rapprochee, capture_amount::text AS capture," +
+    " pmp_marchandises_minor::text AS pmp, pmp_cadeaux_minor::text AS cadeaux, stripe_fee_verified" +
+    " FROM public.conversion_lire_cohorte('sc',true,'2026-11-01','2026-11-02')",
+  );
+  assert.deepEqual(cohorte.rows, [{
+    cart_id: panierCohorte, inscrit: true, attempt_status: 'paid', session_rapprochee: true,
+    capture: '29.00', pmp: '800', cadeaux: '0', stripe_fee_verified: true,
+  }]);
+  assert.deepEqual((await db.query("SELECT * FROM public.conversion_lire_cohorte('sc',false,'2026-11-01','2026-11-02')")).rows, []);
+  const droitsCohorte = await db.query(
+    "SELECT has_table_privilege('anon','public.conversion_cart_registry','SELECT') AS read_public," +
+    " has_function_privilege('authenticated','public.conversion_lire_cohorte(text,boolean,timestamptz,timestamptz)','execute') AS execute_public",
+  );
+  assert.deepEqual(droitsCohorte.rows, [{ read_public: false, execute_public: false }]);
 
   const permissions = await db.query(
     "SELECT has_column_privilege('anon', 'public.products', 'cost_price', 'SELECT') AS cost_visible",

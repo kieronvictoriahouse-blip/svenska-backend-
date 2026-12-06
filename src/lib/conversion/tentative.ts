@@ -59,6 +59,9 @@ export async function reserverTentative(entree: ReservationTentative): Promise<
   };
   const creation = await supabaseAdmin.from(TABLE).insert(data).select('*').single();
   if (!creation.error && creation.data) return { ok: true, tentative: creation.data as TentativeStockee };
+  if (creation.error?.code === '23514' && creation.error.message === 'Conversion cart already paid') {
+    return { ok: false, code: 'CHECKOUT_ALREADY_PAID' };
+  }
   if (creation.error?.code !== '23505') throw new Error('Enregistrement de la tentative indisponible');
 
   const lecture = await supabaseAdmin.from(TABLE).select('*').eq('id', identite.id).maybeSingle();
@@ -84,6 +87,12 @@ export async function enregistrerSessionTentative(tentativeId: string, sessionId
     .update({ stripe_session_id: sessionId, status: 'open', updated_at: new Date().toISOString() })
     .eq('id', tentativeId).in('status', ['creating', 'open']).select('id');
   return !error && Boolean(data?.length);
+}
+
+export async function reserverStockTentative(tentativeId: string, articles: Array<{ product_id: string; qty: number }>) {
+  const { data, error } = await supabaseAdmin.rpc('conversion_reserve_stock', { p_attempt: tentativeId, p_items: articles });
+  if (error) throw new Error('Réservation du stock indisponible');
+  return data === true;
 }
 
 export async function enregistrerEvenementTentative(sessionId: string, statut: 'paid' | 'pending' | 'expired' | 'failed') {

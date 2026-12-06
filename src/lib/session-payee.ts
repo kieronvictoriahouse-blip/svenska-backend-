@@ -4,11 +4,16 @@ import { getWlConfig } from '@/lib/mailer';
 import { confirmationCommande } from '@/lib/customer-emails';
 import { sendEmail } from '@/lib/email-send';
 import { secretServeur } from '@/lib/secret-interne';
-import { normDevise, formatMontant, reglementDeSessionAvecRelance, type ReglementEur } from '@/lib/devise';
+import { champsReglementCommande, normDevise, formatMontant, reglementDeSessionAvecRelance, type ReglementEur } from '@/lib/devise';
 import { assurerContreValeur, comptabiliserVenteHorsEur, extraireContreValeur } from '@/lib/vente-hors-eur';
 import { logSystemEvent } from '@/lib/system-events';
 import { codeBoutique } from '@/lib/boutique';
 import { montantsSessionPayee } from '@/lib/conversion/preuve-devis';
+import { publierPaiement, type SuiviPaiement } from '@/lib/conversion/paiement-durable';
+import { cleVueCommande, lienRecuCommande } from '@/lib/conversion/vue-commande';
+import { urlVitrine } from '@/lib/urls-instance';
+import { collecterCourrielRecette, destinationRecette } from '@/lib/conversion/prestataires-recette';
+import type { SendOpts } from '@/lib/email-send';
 
 /* ═══════════════════════════════════════════════════════════════
    SESSION STRIPE PAYÉE — tout ce qui suit un paiement
@@ -57,12 +62,14 @@ async function compterUsagePromo(promoId: string, email: string) {
 /* Jour de l'écriture à PARIS : le serveur tourne en UTC, et un paiement
    du 1er janvier entre minuit et 1 h (2 h l'été) était comptabilisé la
    veille, dans l'exercice clos. */
-const jourParis = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+const jourParis = (date = new Date()) => date.toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
 
 export async function traiterSessionPayee(
   session: any,
-  { stripe, isTestEvent, eventId }: { stripe: Stripe; isTestEvent: boolean; eventId?: string },
+  { stripe, isTestEvent, eventId, suivi }: { stripe: Stripe; isTestEvent: boolean; eventId?: string; suivi?: SuiviPaiement },
 ): Promise<{ status: number; body: Record<string, unknown> }> {
+  const etape = <T>(nom: string, action: () => Promise<T>, options?: { externe?: boolean; resultat?: boolean }) =>
+    suivi ? suivi.etape(nom, action, options) : action();
 
   const fmtAddr = (a?: { line1?: string; line2?: string; postal_code?: string; city?: string; country?: string } | null) =>
     a ? [a.line1, a.line2, `${a.postal_code || ''} ${a.city || ''}`.trim(), a.country].filter(Boolean).join(', ') : '';
@@ -79,9 +86,12 @@ export async function traiterSessionPayee(
 
   const orderId = session.metadata?.order_id;
 
-  const { data: existing } = orderId
+  const { data: existing, error: existingError } = orderId
     ? await supabaseAdmin.from('orders').select('*').eq('id', orderId).maybeSingle()
-    : { data: null as any };
+    : { data: null as any, error: null };
+  if (existingError || (session.metadata?.conversion_attempt_id && !existing)) {
+    return { status: 500, body: { error: 'order unavailable' } };
+  }
 
   /* Devise de la commande (celle de sa boutique, posée au checkout).
      En EUR (Swedish Cravings), rien de ce qui suit ne change : les
@@ -107,6 +117,42 @@ export async function traiterSessionPayee(
       ? ['Point relais', existing.relay_point_name, '—', existing.relay_point_address].filter(Boolean).join(' ')
       : '';
     const effectiveAddress = shippingAddress || relayAddress || billingAddress;
+    const tracked = Boolean(existing.conversion_attempt_id);
+    const recette = isTestEvent && process.env.CONVERSION_RECIPE_MODE === '1';
+    const payeLe = new Date(suivi?.job.paid_at || Date.now());
+    if (tracked && !suivi) {
+      if (session.metadata?.conversion_attempt_id !== existing.conversion_attempt_id ||
+          (session.payment_status !== 'paid' && !(session.payment_status === 'no_payment_required' && session.amount_total === 0))) {
+        return { status: 409, body: { error: 'tracked payment mismatch' } };
+      }
+      const accepte = await publierPaiement({
+        order: orderId, attempt: existing.conversion_attempt_id, session: session.id, isTest: isTestEvent,
+      }, {
+        subtotal, total, shipping: shippingCost, discount: remiseStripe,
+        name: customerName, email: customerEmail, phone: customerPhone, address: effectiveAddress,
+      }, session.metadata?.promo_code_id || null);
+      return accepte
+        ? { status: 200, body: { received: true, payment_work: 'queued' } }
+        : { status: 409, body: { error: 'tracked payment not reconciled' } };
+    }
+    if (suivi && (!tracked || existing.stripe_session_id !== session.id || suivi.job.order_id !== orderId)) {
+      return { status: 409, body: { error: 'payment work mismatch' } };
+    }
+    if (suivi && session.metadata?.conversion_pilot) {
+      await etape('quota_pilote', async () => {
+        const { data: a, error } = await supabaseAdmin.from('conversion_checkout_attempts').select('cart_id')
+          .eq('id', existing.conversion_attempt_id).eq('is_test', true).maybeSingle();
+        if (error || !a?.cart_id) throw new Error('Panier du pilote introuvable');
+        const { verifierReservationCheckoutRecette } = await import('@/lib/conversion/checkout-offres-recette');
+        const droit = await verifierReservationCheckoutRecette({
+          phase: 'consommer', isTest: isTestEvent, boutique: existing.boutique_id, devise,
+          quoteId: session.metadata.conversion_pilot_quote, version: session.metadata.conversion_pilot_version,
+          reservationId: session.metadata.conversion_pilot, cartId: a.cart_id,
+          tentativeId: existing.conversion_attempt_id, commandeId: orderId,
+        });
+        if (!droit.ok || droit.etat !== 'consumed') throw new Error('Quota du pilote non rapproché');
+      });
+    }
 
     // 1) Mise à jour ESSENTIELLE — uniquement des colonnes garanties + statut payé.
     //    Ne doit jamais échouer : c'est ce qui rend la commande visible/payée.
@@ -120,25 +166,26 @@ export async function traiterSessionPayee(
        calculée ici, Stripe recalcule la sienne (pourcentage arrondi
        ligne à ligne) : un centime d'écart suffisait pour que
        « sous-total − remise + port » ne retombe plus sur le total. */
-    const { data: claimed, error: coreErr } = await supabaseAdmin.from('orders').update({
-      customer_name:     customerName,
-      customer_email:    customerEmail,
-      subtotal,
-      shipping:          shippingCost,
-      total,
-      ...(remiseStripe !== null ? { discount: remiseStripe } : {}),
-      status:            'paid',
-      stripe_session_id: session.id,
-      updated_at:        new Date().toISOString(),
-    }).eq('id', orderId).in('status', ['pending', 'abandoned', 'cancelled']).select('id');
-    if (coreErr) {
-      console.error('[webhook] MAJ commande (essentiel) échouée:', coreErr.message);
-      // 500 → Stripe réessaiera ; rien d'autre n'a été fait.
-      return { status: 500, body: { error: 'order update failed' } };
-    }
-    if (!claimed?.length) {
-      console.log('[webhook] commande déjà traitée, événement ignoré', orderId, eventId);
-      return { status: 200, body: { received: true, duplicate: true } };
+    if (!suivi) {
+      const { data: claimed, error: coreErr } = await supabaseAdmin.from('orders').update({
+        customer_name:     customerName,
+        customer_email:    customerEmail,
+        subtotal,
+        shipping:          shippingCost,
+        total,
+        ...(remiseStripe !== null ? { discount: remiseStripe } : {}),
+        status:            'paid',
+        stripe_session_id: session.id,
+        updated_at:        new Date().toISOString(),
+      }).eq('id', orderId).in('status', ['pending', 'abandoned', 'cancelled']).select('id');
+      if (coreErr) {
+        console.error('[webhook] MAJ commande (essentiel) échouée:', coreErr.message);
+        return { status: 500, body: { error: 'order update failed' } };
+      }
+      if (!claimed?.length) {
+        console.log('[webhook] commande déjà traitée, événement ignoré', orderId, eventId);
+        return { status: 200, body: { received: true, duplicate: true } };
+      }
     }
 
     /* Anomalie journalisée sans bloquer le « payé » : l'argent est
@@ -160,7 +207,7 @@ export async function traiterSessionPayee(
     const optional: Record<string, unknown> = {};
     if (customerPhone)   optional.customer_phone = customerPhone;
     if (effectiveAddress) optional.shipping_address = effectiveAddress;
-    if (Object.keys(optional).length) {
+    if (!suivi && Object.keys(optional).length) {
       const { error: optErr } = await supabaseAdmin.from('orders').update(optional).eq('id', orderId);
       if (optErr) console.error('[webhook] MAJ commande (optionnel, non bloquant):', optErr.message);
     }
@@ -169,28 +216,30 @@ export async function traiterSessionPayee(
        Seules les sessions qui portent promo_code_id sont concernées —
        celles ouvertes avant ce changement ont déjà été comptées. */
     const promoId = session.metadata?.promo_code_id;
-    if (promoId) {
+    if (promoId && !suivi) {
       try { await compterUsagePromo(promoId, customerEmail || existing?.customer_email || ''); }
       catch (e) { console.error('[webhook] usage du code promo non enregistré (non bloquant):', e); }
     }
 
     /* Case « nouveautés » cochée au panier : inscription à la newsletter,
        maintenant que la commande est payée. Non bloquant. */
-    if (session.metadata?.newsletter === '1' && (customerEmail || existing?.customer_email)) {
+    if (session.metadata?.newsletter === '1' && (customerEmail || existing?.customer_email) && !(suivi && isTestEvent)) {
       try {
-        const { inscrireNewsletter } = await import('@/lib/newsletter-inscrire');
-        const r = await inscrireNewsletter(customerEmail || existing.customer_email, {
-          lang: session.metadata?.lang, nom: customerName,
-          ...(session.metadata?.boutique ? { boutique: codeBoutique(session.metadata.boutique) } : {}),
+        await etape('newsletter', async () => {
+          const { inscrireNewsletter } = await import('@/lib/newsletter-inscrire');
+          const r = await inscrireNewsletter(customerEmail || existing.customer_email, {
+            lang: session.metadata?.lang, nom: customerName,
+            ...(session.metadata?.boutique ? { boutique: codeBoutique(session.metadata.boutique) } : {}),
+          });
+          if (!r.ok) throw new Error('Inscription newsletter indisponible');
         });
-        if (!r.ok) console.error('[webhook] inscription newsletter (non bloquant):', r.error);
       } catch (e) { console.error('[webhook] inscription newsletter (non bloquant):', e); }
     }
 
     /* Relance des paniers : si ce client avait été relancé, son panier
        abandonné est marqué « récupéré » — AVANT l'annulation des
        brouillons ci-dessous, qui les sortirait du périmètre. */
-    if (customerEmail) {
+    if (customerEmail && !suivi) {
       try {
         const { marquerRecupere } = await import('@/lib/relance-panier');
         await marquerRecupere(customerEmail, orderId);
@@ -198,11 +247,12 @@ export async function traiterSessionPayee(
     }
 
     // Annuler les brouillons en attente du même client (doublons de checkout)
-    if (customerEmail) {
+    if (customerEmail && !suivi) {
       await supabaseAdmin.from('orders')
         .update({ status: 'cancelled', updated_at: new Date().toISOString() })
         .eq('customer_email', customerEmail)
         .eq('status', 'pending')
+        .is('conversion_attempt_id', null)
         .neq('id', orderId);
     }
 
@@ -223,6 +273,16 @@ export async function traiterSessionPayee(
        à un autre EUR que le livre. La synchro les passera ensuite. */
     let reglement: ReglementEur | null = null;
     let champsEur: Record<string, unknown> = {};
+    if (suivi && enEuro && !devisesIncoherentes && total > 0) {
+      champsEur = (await etape('reglement', async () => {
+        const reglementReel = await reglementDeSessionAvecRelance(stripe, session);
+        if (!reglementReel) throw new Error('Solde Stripe en attente');
+        const champs = champsReglementCommande(reglementReel);
+        const { error } = await supabaseAdmin.from('orders').update(champs).eq('id', orderId);
+        if (error) throw new Error('Règlement Stripe non enregistré');
+        return champs;
+      }, { resultat: true })) ?? {};
+    }
     if (!enEuro && !devisesIncoherentes) {
       reglement = await reglementDeSessionAvecRelance(stripe, session).catch((e) => {
         console.error('[webhook] balance transaction', e?.message);
@@ -243,27 +303,32 @@ export async function traiterSessionPayee(
           orderNumber: existing?.order_number,
         });
       }
+      if (suivi && !reglement) suivi.signaler('reglement');
     }
 
     // Facture + compta : skip pour les commandes test
-    if (isTestEvent || existing?.is_test) { /* skip */ } else
+    if ((isTestEvent || existing?.is_test) && !(suivi && recette)) { /* skip */ } else
     // Facture automatique via invoice-utils (format correct)
     try {
       /* Hors EUR sans contre-valeur posée (relevé Stripe absent, écriture
          en échec ou devises incohérentes) : pas de facture ici, la synchro
          la crée avec la contre-valeur. */
+      await etape('facturation', async () => {
+      if (suivi && (devisesIncoherentes || (!enEuro && !champsEur.fx_rate))) throw new Error('Contre-valeur indisponible');
       if (enEuro || (reglement && champsEur.fx_rate != null)) {
-        const { data: existingInv } = await supabaseAdmin
-          .from('invoices').select('id, status').eq('order_id', orderId).neq('status', 'avoir')
+        const { data: existingInv, error: existingInvoiceError } = await supabaseAdmin
+          .from('invoices').select('id, status, number').eq('order_id', orderId).neq('status', 'avoir')
           .order('created_at', { ascending: true }).limit(1).maybeSingle();
+        if (suivi && existingInvoiceError) throw new Error('Lecture facture indisponible');
 
         /* Commande manuelle : sa facture est née « brouillon » à la
            création. Le lien de paiement réglé la solde ; elle restait
            sinon due à jamais (Factur-X avec un reste à payer). */
         if (existingInv?.status === 'draft') {
-          await supabaseAdmin.from('invoices')
-            .update({ status: 'paid', paid_at: new Date().toISOString(), payment_method: 'stripe' })
+          const { error } = await supabaseAdmin.from('invoices')
+            .update({ status: 'paid', paid_at: payeLe.toISOString(), payment_method: 'stripe' })
             .eq('id', existingInv.id);
+          if (suivi && error) throw new Error('Mise à jour facture indisponible');
         }
 
         if (!existingInv) {
@@ -285,24 +350,31 @@ export async function traiterSessionPayee(
             ...champsEur,
           });
 
+          if (suivi && !invoice?.number) throw new Error('Facture non créée');
           if (invoice?.number) {
-            await supabaseAdmin.from('orders')
-              .update({ invoice_number: invoice.number }).eq('id', orderId);
+            const { error } = await supabaseAdmin.from('orders').update({ invoice_number: invoice.number }).eq('id', orderId);
+            if (suivi && error) throw new Error('Lien de facture indisponible');
           }
+        } else if (suivi && existingInv.number !== existing.invoice_number) {
+          const { error } = await supabaseAdmin.from('orders').update({ invoice_number: existingInv.number }).eq('id', orderId);
+          if (error) throw new Error('Lien de facture indisponible');
         }
       }
+      });
 
+      await etape('comptabilite', async () => {
       if (enEuro) {
         // Entrée comptable automatique
         // .limit(1) et non .maybeSingle() : sur doublons existants, maybeSingle
         // renvoie une erreur → data null → réinsertion (cause du CA gonflé).
-        const { data: entryRows } = await supabaseAdmin
+        const { data: entryRows, error: readIncomeError } = await supabaseAdmin
           .from('accounting_entries').select('id')
           .eq('reference_type', 'order').eq('reference_id', orderId).eq('type', 'income')
           .limit(1);
+        if (suivi && readIncomeError) throw new Error('Lecture comptable indisponible');
         if (!(entryRows && entryRows.length > 0)) {
-          await supabaseAdmin.from('accounting_entries').insert({
-            date:             jourParis(),
+          const { error } = await supabaseAdmin.from('accounting_entries').insert({
+            date:             jourParis(payeLe),
             type:             'income',
             category:         'vente_en_ligne',
             description:      `Commande ${existing?.order_number || ''}${customerName ? ' — ' + customerName : ''}`,
@@ -311,17 +383,21 @@ export async function traiterSessionPayee(
             reference_id:     orderId,
             reference_number: existing?.order_number || '',
           });
+          if (suivi && error && error.code !== '23505') throw new Error('Recette non enregistrée');
         }
 
         // Frais Stripe automatiques (~1,5% + 0,25€ par transaction)
-        const { data: stripeEntryRows } = await supabaseAdmin
+        const { data: stripeEntryRows, error: readStripeError } = await supabaseAdmin
           .from('accounting_entries').select('id')
           .eq('reference_type', 'order').eq('reference_id', orderId).eq('category', 'frais_stripe')
           .limit(1);
+        if (suivi && readStripeError) throw new Error('Lecture des frais indisponible');
+        const stripeFee = suivi ? champsEur.stripe_fee_eur as number | undefined
+          : Math.round((total * 0.015 + 0.25) * 100) / 100;
         if (!(stripeEntryRows && stripeEntryRows.length > 0) && total > 0) {
-          const stripeFee = Math.round((total * 0.015 + 0.25) * 100) / 100;
-          await supabaseAdmin.from('accounting_entries').insert({
-            date:             jourParis(),
+          if (stripeFee === undefined) throw new Error('Frais Stripe en attente');
+          const { error } = await supabaseAdmin.from('accounting_entries').insert({
+            date:             jourParis(payeLe),
             type:             'expense',
             category:         'frais_stripe',
             description:      `Frais Stripe — ${existing?.order_number || ''}`,
@@ -330,15 +406,20 @@ export async function traiterSessionPayee(
             reference_id:     orderId,
             reference_number: existing?.order_number || '',
           });
+          if (suivi && error && error.code !== '23505') throw new Error('Frais non enregistrés');
         }
       } else if (reglement && !devisesIncoherentes) {
         /* Hors EUR : recette = EUR crédité, frais = frais Stripe réels,
            via le module partagé (même logique que la synchro, idempotente). */
         const r = await comptabiliserVenteHorsEur(orderId, { stripe, reglement, repliBce: 'jamais' });
         if (r.statut === 'reportee' || r.statut === 'incoherente') {
+          if (suivi) throw new Error('Contre-valeur indisponible');
           console.error('[webhook] recette hors EUR non passée', r.statut);
         }
+      } else if (suivi) {
+        throw new Error('Contre-valeur indisponible');
       }
+      });
     } catch (invErr) {
       console.error('[webhook] invoice/accounting error:', invErr);
     }
@@ -346,25 +427,31 @@ export async function traiterSessionPayee(
     /* Fidélité & parrainage : parrainage éventuel et codes mérités,
        annoncés dans la confirmation juste en dessous. Non bloquant. */
     let fidelite: import('@/lib/fidelite').BilanFidelite | undefined;
-    if (customerEmail) {
+    if (customerEmail && (!suivi || !isTestEvent || recette)) {
       try {
         const { apresPaiement } = await import('@/lib/fidelite');
-        fidelite = await apresPaiement({
+        fidelite = await etape('fidelite', () => apresPaiement({
           orderId,
           email:     customerEmail,
           nom:       customerName,
           telephone: customerPhone,
           promoCode: existing?.promo_code || null,
           estTest:   isTestEvent || !!existing?.is_test,
-        });
+        }), { resultat: true });
+        if (fidelite?.finBonus) fidelite.finBonus = new Date(fidelite.finBonus);
       } catch (e) { console.error('[webhook] fidélité (non bloquant):', e); }
     }
 
     // Email de confirmation
+    if (suivi && isTestEvent && !recette) return { status: 200, body: { received: true } };
     try {
-      const cfg = await getWlConfig();
-      const siteName  = cfg.site_name || '';
+      const cfg = await getWlConfig(codeBoutique(existing.boutique_id));
       const fromEmail = cfg.smtp_from || process.env.SMTP_FROM || process.env.RESEND_FROM || '';
+      const collecteur = recette ? destinationRecette(process.env.CONVERSION_RECIPE_EMAIL_URL) : null;
+      if (recette && !collecteur) throw new Error('Collecteur de courriels de recette absent');
+      const envoyer = (nom: string, message: SendOpts) => etape(nom, () => collecteur
+        ? collecterCourrielRecette(collecteur, 'conversion:' + orderId + ':' + nom, message)
+        : sendEmail(message, cfg), { externe: !collecteur });
 
       const orderForEmail = {
         ...(existing || {}),
@@ -379,13 +466,19 @@ export async function traiterSessionPayee(
       };
 
       // Gabarit du handoff (src/emails/templates), rendu par customer-emails.
-      const mail = await confirmationCommande({ ...existing, ...orderForEmail }, { fidelite });
-      await sendEmail({
+      const cle = tracked && process.env.CONVERSION_DURABLE_RECEIPT === 'true' ? cleVueCommande() : null;
+      let lienRecu: string | undefined;
+      if (cle) {
+        try { lienRecu = lienRecuCommande(cle, await urlVitrine(codeBoutique(existing.boutique_id)), orderId, payeLe); }
+        catch { console.warn('[conversion] lien de reçu indisponible'); }
+      }
+      const mail = await confirmationCommande({ ...existing, ...orderForEmail, paid_at: payeLe.toISOString() }, { fidelite, lienRecu });
+      await envoyer('confirmation', {
         from:    fromEmail,
         to:      customerEmail,
         subject: mail.sujet,
         html:    mail.html,
-      }, cfg);
+      });
 
       // Notification interne — nouvelle commande
       try {
@@ -451,15 +544,16 @@ export async function traiterSessionPayee(
             </div>
           </div>`;
 
-        await sendEmail({
+        await envoyer('notification', {
           from:    fromEmail,
           /* L'alerte interne va a la boite du marchand — sa config,
               jamais une adresse en dur. */
           to:      (cfg as any).email || (cfg as any).smtp_user || process.env.SMTP_FROM || '',
           subject: `Nouvelle commande ${existing?.order_number || ''} — ${customerName} (${fmtNotif(total)}${equivEur})`,
           html:    notifHtml,
-        }, cfg);
+        });
       } catch (notifErr) {
+        suivi?.signaler('notification');
         console.error('[webhook] notification email error:', notifErr);
       }
 
@@ -481,9 +575,11 @@ export async function traiterSessionPayee(
          commande, puis on crée l'étiquette (bouton « Créer l'étiquette UGO »).
          LOGSPHER_AUTO_LABEL=1 rétablit l'ancien fonctionnement. */
       const etiquetteAuto = process.env.LOGSPHER_AUTO_LABEL === '1';
-      if (etiquetteAuto && !isTestEvent && !existing?.is_test && existing?.delivery_mode === 'mondial_relay') {
+      if (etiquetteAuto && !isTestEvent && !existing?.is_test && existing?.delivery_mode === 'mondial_relay' &&
+          (!suivi || !existing.logspher_shipment_id)) {
         try {
           const { createLogspherRelayLabel } = await import('@/lib/logspher');
+          await etape('etiquette', async () => {
           const label = await createLogspherRelayLabel({
             order_number:        existing?.order_number || '',
             customer_name:       customerName,
@@ -505,7 +601,7 @@ export async function traiterSessionPayee(
             } : {}),
           }, cfg);
 
-          await supabaseAdmin.from('orders').update({
+          const { error } = await supabaseAdmin.from('orders').update({
             tracking_number:       label.tracking_number,
             logspher_shipment_id:  label.shipment_id,
             logspher_tracking:     label.tracking_number,
@@ -514,7 +610,10 @@ export async function traiterSessionPayee(
             logspher_carrier_code: label.carrier_code,
             updated_at:            new Date().toISOString(),
           }).eq('id', orderId);
+          if (suivi && error) throw new Error('Étiquette non rattachée');
+          }, { externe: true });
         } catch (lsErr: any) {
+          suivi?.signaler('etiquette');
           console.error('[webhook] logspher label error:', lsErr?.message || lsErr);
           try {
             await supabaseAdmin.from('orders').update({
@@ -526,20 +625,30 @@ export async function traiterSessionPayee(
       }
 
       // Second email facture
-      if (!isTestEvent && !existing?.is_test) {
+      if ((!isTestEvent && !existing?.is_test) || (suivi && recette)) {
         try {
           const baseUrl = process.env.NEXT_PUBLIC_BACKEND_URL || '';
-          await fetch(`${baseUrl}/api/send-invoice-email`, {
+          if (suivi) {
+            const { data: facture, error } = await supabaseAdmin.from('invoices')
+              .select('id').eq('order_id', orderId).neq('status', 'avoir').limit(1).maybeSingle();
+            if (error || !facture) throw new Error('Facture en attente');
+          }
+          await etape('envoi_facture', async () => {
+          const response = await fetch(`${baseUrl}/api/send-invoice-email`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             // Même secret que /api/send-invoice-email (plus de repli en clair : le dépôt est public).
             body: JSON.stringify({ order_id: orderId, secret: secretServeur('INTERNAL_SECRET', 'facture-interne') }),
           });
+          if (suivi && !response.ok) throw new Error('Envoi de facture indisponible');
+          }, { externe: !recette });
         } catch (invMailErr) {
+          suivi?.signaler('envoi_facture');
           console.error('[webhook] invoice email error:', invMailErr);
         }
       }
     } catch (emailErr) {
+      suivi?.signaler('courriels');
       console.error('[webhook] email error:', emailErr);
     }
 

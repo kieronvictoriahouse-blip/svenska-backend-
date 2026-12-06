@@ -45,6 +45,11 @@ export async function GET(req: NextRequest) {
     }
   };
 
+  if (process.env.CONVERSION_RECIPE_MODE === '1') {
+    const conversion = await call('/api/cron/conversion');
+    return NextResponse.json({ ok: conversion.ok, conversion: conversion.body }, { status: conversion.ok ? 200 : 502 });
+  }
+
   const reconcile = await call('/api/admin/reconcile-orders');
   const accounting = await call('/api/accounting/sync');
   // Après la synchro : les factures qu'elle vient de créer partent aussi.
@@ -52,9 +57,12 @@ export async function GET(req: NextRequest) {
   // Puis le relevé Stripe de la veille : Odoo y lettre les paiements.
   const releveStripe = await call('/api/odoo/releve-stripe');
 
-  const ok = [reconcile, accounting, odoo, releveStripe].every((etape) => etape.ok);
+  const conversion = process.env.CONVERSION_PAYMENT_WORKER === '1' || process.env.CONVERSION_CART_RECOVERY_MODE
+    ? await call('/api/cron/conversion') : { ok: true, body: null };
+  const ok = [reconcile, accounting, odoo, releveStripe, conversion].every((etape) => etape.ok);
   return NextResponse.json({
     ok, ranAt: new Date().toISOString(),
     reconcile: reconcile.body, accounting: accounting.body, odoo: odoo.body, releveStripe: releveStripe.body,
+    ...(conversion.body ? { conversion: conversion.body } : {}),
   }, { status: ok ? 200 : 502 });
 }

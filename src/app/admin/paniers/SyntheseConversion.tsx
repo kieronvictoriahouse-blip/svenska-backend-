@@ -3,11 +3,14 @@
 import { useEffect, useState } from 'react';
 import { T } from '@/lib/admin-theme';
 import { adminFetch } from '@/lib/auth-client';
+import type { synthetiserCohortePaniers } from '@/lib/conversion/cohorte-paniers';
 import type { lirePeriodeSynthese, synthetiserCommandes } from '@/lib/conversion/synthese-commandes';
 import { depuisMinor, formatMontant, jourParis } from '@/lib/devise';
 
 type Synthese = ReturnType<typeof synthetiserCommandes> & {
   periode: NonNullable<ReturnType<typeof lirePeriodeSynthese>>;
+  cohorte?: ReturnType<typeof synthetiserCohortePaniers> | null;
+  isTest?: boolean;
 };
 type Groupe = Synthese['canaux'][number];
 type Mesure = Groupe['montantsParDevise'][number]['totalCommandeActuelTtc'];
@@ -59,6 +62,9 @@ function Montant({ nom, mesure, devise }: { nom: string; mesure: Mesure; devise:
 export function SyntheseConversionVue({ data }: { data: Synthese }) {
   const debut = FORMAT_JOUR.format(new Date(data.periode.from));
   const fin = FORMAT_JOUR.format(new Date(data.periode.to));
+  const cohorte = data.cohorte;
+  const moyenne = cohorte?.contribution.contributionParPanierMinor;
+  const devise = cohorte?.contribution.devise;
   return (
     <>
       <p>Commandes créées du {debut} au {fin}, date de fin exclue, heure de Paris.</p>
@@ -86,7 +92,36 @@ export function SyntheseConversionVue({ data }: { data: Synthese }) {
           </section>
         ))}
       </div>
-      <p>Conversion des paniers historiques et contribution indisponibles pour cette période.</p>
+      {data.isTest && <p>Données de recette.</p>}
+      {cohorte ? (
+        <section className="pc-synthese-canal" style={{ marginTop: 8 }} aria-label="Paniers créés">
+          <h3>Cohorte des paniers créés</h3>
+          <dl>
+            <div><dt>Paniers enregistrés</dt><dd>{cohorte.paniersCrees}</dd></div>
+            <div><dt>Paniers avec tentative de paiement</dt><dd>{cohorte.paniersAvecTentative}</dd></div>
+            <div><dt>Paniers avec paiement rapproché</dt><dd>{cohorte.paniersPayesRapproches}</dd></div>
+            <div><dt>Paniers observés depuis au moins {cohorte.maturationJours} jours</dt><dd>{cohorte.paniersMatures}</dd></div>
+            <div><dt>Paniers en observation</dt><dd>{cohorte.paniersRecents}</dd></div>
+            <div>
+              <dt>Contribution par panier observé</dt>
+              <dd>
+                {devise && moyenne !== null && moyenne !== undefined
+                  ? <>{formatMontant(depuisMinor(moyenne, devise), devise)} <small>({cohorte.contribution.etat})</small></>
+                  : 'Indisponible'}
+              </dd>
+            </div>
+            {cohorte.contribution.paniersAvecCoutsManquants > 0 && (
+              <div><dt>Paniers payés avec coûts ou règlements incomplets</dt><dd>{cohorte.contribution.paniersAvecCoutsManquants}</dd></div>
+            )}
+            {cohorte.paniersMaturesNonResolus > 0 && (
+              <div><dt>Paniers observés avec paiement à rapprocher</dt><dd>{cohorte.paniersMaturesNonResolus}</dd></div>
+            )}
+            {cohorte.paniersAvecTentativeSansInscription > 0 && (
+              <div><dt>Identifiants de panier avec tentative et sans création enregistrée</dt><dd>{cohorte.paniersAvecTentativeSansInscription}</dd></div>
+            )}
+          </dl>
+        </section>
+      ) : <p>Conversion des paniers historiques et contribution indisponibles pour cette période.</p>}
     </>
   );
 }
@@ -102,7 +137,7 @@ export default function SyntheseConversion() {
       try {
         const res = await adminFetch(urlSyntheseConversion(jours), { signal: controle.signal });
         if (res.status === 422) {
-          if (!controle.signal.aborted) setChargement({ etat: 'erreur', message: 'Trop de commandes. Choisissez une période plus courte.' });
+          if (!controle.signal.aborted) setChargement({ etat: 'erreur', message: 'Période trop volumineuse. Choisissez une période plus courte.' });
           return;
         }
         if (!res.ok) throw new Error('Synthèse indisponible');

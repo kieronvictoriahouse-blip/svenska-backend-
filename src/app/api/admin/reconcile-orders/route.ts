@@ -5,6 +5,7 @@ import { requireAuth } from '@/lib/auth';
 import { traiterSessionPayee } from '@/lib/session-payee';
 import { enregistrerEvenementTentative } from '@/lib/conversion/tentative';
 import { depuisMinor } from '@/lib/devise';
+import { optionsStripeRecette } from '@/lib/conversion/prestataires-recette';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
@@ -22,9 +23,12 @@ export async function POST(req: NextRequest) {
   const cronOk = !!cronSecret && req.headers.get('authorization') === `Bearer ${cronSecret}`;
   if (!cronOk && !await requireAuth(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
 
-  const stripeKey = process.env.STRIPE_SECRET_KEY;
-  if (!stripeKey) return NextResponse.json({ error: 'Stripe non configuré' }, { status: 500 });
-  const stripe = new Stripe(stripeKey, { apiVersion: '2026-04-22.dahlia' });
+  const recette = process.env.CONVERSION_RECIPE_MODE === '1';
+  const stripeKey = recette ? process.env.STRIPE_SECRET_KEY_TEST : process.env.STRIPE_SECRET_KEY;
+  if (!stripeKey || (recette && !/^(sk|rk)_test_/.test(stripeKey))) {
+    return NextResponse.json({ error: 'Stripe non configuré' }, { status: 500 });
+  }
+  const stripe = new Stripe(stripeKey, { apiVersion: '2026-04-22.dahlia', ...(recette ? optionsStripeRecette() : {}) });
 
   const fixed: any[] = [];
   const skipped: string[] = [];
@@ -39,7 +43,7 @@ export async function POST(req: NextRequest) {
       if (!orderId) continue;
 
       const { data: order, error } = await supabaseAdmin
-        .from('orders').select('id, order_number, status, conversion_attempt_id').eq('id', orderId).maybeSingle();
+        .from('orders').select('id, order_number, status, conversion_attempt_id').eq('id', orderId).eq('is_test', recette).maybeSingle();
       if (error) return NextResponse.json({ error: 'Lecture du rapprochement indisponible' }, { status: 503 });
       if (!order) { skipped.push(`${s.id} (commande introuvable)`); continue; }
       const tracked = Boolean(order.conversion_attempt_id);
@@ -82,6 +86,7 @@ export async function POST(req: NextRequest) {
     .from('orders')
     .update({ status: 'abandoned', updated_at: new Date().toISOString() })
     .eq('status', 'pending')
+    .eq('is_test', recette)
     .is('stripe_session_id', null)
     .is('conversion_attempt_id', null)
     .lt('created_at', cutoff)

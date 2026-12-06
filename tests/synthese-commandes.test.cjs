@@ -13,8 +13,18 @@ let authorized = true;
 let data = [];
 let failRead = false;
 let reads = [];
+let donneesCohorte = [];
+let lecturesCohorte = [];
 
 const fakeSupabase = {
+  rpc(name, params) {
+    lecturesCohorte.push({ name, params });
+    const query = {
+      order() { return query; },
+      range(from, to) { return Promise.resolve({ data: donneesCohorte.slice(from, to + 1) }); },
+    };
+    return query;
+  },
   from(table) {
     const appel = { table, filtres: [] };
     reads.push(appel);
@@ -58,6 +68,45 @@ const defaut = {
 };
 const commande = (champs) => ({ ...defaut, ...champs });
 const req = (search = '') => new Request('http://127.0.0.1/api/admin/conversion-intelligence' + search);
+
+test('la route agrège la cohorte du registre sans renvoyer les références internes', async () => {
+  lecturesCohorte = [];
+  donneesCohorte = [{ cart_id: 'panier-fixture-prive', cart_created_at: '2026-10-01T10:00:00Z' }];
+  const res = await GET(req('?boutique=sc&from=2026-10-01&to=2026-10-02'));
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.cohorte.paniersCrees, 1);
+  assert.equal(body.cohorte.schemaVersion, 1);
+  assert.equal(JSON.stringify(body).includes('panier-fixture-prive'), false);
+  assert.deepEqual(lecturesCohorte, [{ name: 'conversion_lire_cohorte', params: {
+    p_boutique: 'sc', p_is_test: false, p_from: '2026-09-30T22:00:00.000Z', p_to: '2026-10-01T22:00:00.000Z',
+  } }]);
+  donneesCohorte = [];
+  reads = [];
+});
+
+test('Growth reçoit uniquement la synthèse de la boutique configurée avec son propre jeton', async () => {
+  const value = 'jeton-growth-de-recette-'.repeat(2);
+  const ancien = process.env.CONVERSION_GROWTH_READ_TOKEN;
+  authorized = false;
+  process.env.CONVERSION_GROWTH_READ_TOKEN = value;
+  try {
+    const get = (boutique, secret = value) => GET(new Request('http://127.0.0.1/api/admin/conversion-intelligence?boutique=' + boutique, {
+      headers: { Authorization: 'Bearer ' + secret },
+    }));
+    assert.equal((await get('sc', value + 'x')).status, 401);
+    assert.equal((await get('fc')).status, 403);
+    const resultat = await get('sc');
+    assert.equal(resultat.status, 200);
+    const data = await resultat.json();
+    assert.equal(data.cohorte.schemaVersion, 1);
+    assert.equal(JSON.stringify(data).includes('panier-fixture-prive'), false);
+  } finally {
+    authorized = true;
+    if (ancien == null) delete process.env.CONVERSION_GROWTH_READ_TOKEN;
+    else process.env.CONVERSION_GROWTH_READ_TOKEN = ancien;
+  }
+});
 
 test('limites exclusives des journées de Paris autour des changements d’heure', () => {
   const at = new Date('2026-03-30T12:00:00.000Z');

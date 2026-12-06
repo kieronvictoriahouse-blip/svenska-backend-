@@ -61,6 +61,7 @@ export type EntreeContribution = IndicesCanal & {
   encaissementInitialMinor: number | null;
   remboursementsAttendusMinor: number | null;
   ventilationInitiale?: VentilationEncaissement | null;
+  taxeInitialeMinor?: number | null;
   mouvements: readonly MouvementContribution[];
   couts: Partial<Record<PosteContribution, MontantJustifie>>;
 };
@@ -100,9 +101,9 @@ function memeMouvement(a: MouvementContribution, b: MouvementContribution): bool
 }
 
 export function rapprocherEncaissement(entree: Pick<EntreeContribution,
-  'devise' | 'encaissementInitialMinor' | 'remboursementsAttendusMinor' | 'ventilationInitiale' | 'mouvements'
+  'devise' | 'encaissementInitialMinor' | 'remboursementsAttendusMinor' | 'ventilationInitiale' | 'taxeInitialeMinor' | 'mouvements'
 >): Rapprochement {
-  const { devise, encaissementInitialMinor, remboursementsAttendusMinor, ventilationInitiale, mouvements } = entree;
+  const { devise, encaissementInitialMinor, remboursementsAttendusMinor, ventilationInitiale, taxeInitialeMinor, mouvements } = entree;
   const nonRapproche = (motif: MotifRapprochement, encaissesMinor: number | null = null, remboursesMinor: number | null = null): Rapprochement => ({
     etat: 'unreconciled', motif, encaissesMinor, remboursesMinor,
     encaissementNetMinor: null, recetteNetteMinor: null, ventilationNette: null,
@@ -158,11 +159,20 @@ export function rapprocherEncaissement(entree: Pick<EntreeContribution,
     return nonRapproche('montants_divergents', encaissesMinor, remboursesMinor);
   }
   if (ventilationInitiale && (!ventilationValide(ventilationInitiale, encaissesMinor) ||
-      DETAILS_VENTILATION.some((detail) => remboursementsVentilation[detail] > ventilationInitiale[detail]))) {
+      DETAILS_VENTILATION.some((detail) => remboursementsVentilation[detail] > ventilationInitiale[detail]) ||
+      (taxeInitialeMinor != null && ventilationInitiale.taxeMinor !== taxeInitialeMinor))) {
+    return nonRapproche('ventilation_invalide', encaissesMinor, remboursesMinor);
+  }
+  if (taxeInitialeMinor != null && (!montantValide(taxeInitialeMinor) || taxeInitialeMinor > encaissesMinor ||
+      remboursementsVentilation.taxeMinor > taxeInitialeMinor)) {
     return nonRapproche('ventilation_invalide', encaissesMinor, remboursesMinor);
   }
 
   const encaissementNetMinor = encaissesMinor - remboursesMinor;
+  if (taxeInitialeMinor != null && remboursementsVentiles &&
+      taxeInitialeMinor - remboursementsVentilation.taxeMinor > encaissementNetMinor) {
+    return nonRapproche('ventilation_invalide', encaissesMinor, remboursesMinor);
+  }
   let ventilationNette: VentilationEncaissement | null = null;
   if (encaissementNetMinor === 0) {
     ventilationNette = { marchandisesHtMinor: 0, portHtMinor: 0, taxeMinor: 0 };
@@ -173,10 +183,13 @@ export function rapprocherEncaissement(entree: Pick<EntreeContribution,
       taxeMinor: ventilationInitiale.taxeMinor - remboursementsVentilation.taxeMinor,
     };
   }
-  // Pour une commande sans taxe attestée, un avoir non ventilé n'empêche pas de connaître la recette totale HT.
+  const taxeInitiale = ventilationInitiale?.taxeMinor ?? taxeInitialeMinor;
+  // La taxe totale suffit à la contribution. Un remboursement non ventilé reste bloquant si l'achat était taxé.
   const recetteNetteMinor = ventilationNette
     ? encaissementNetMinor - ventilationNette.taxeMinor
-    : ventilationInitiale?.taxeMinor === 0 ? encaissementNetMinor : null;
+    : taxeInitiale != null && (remboursementsVentiles || taxeInitiale === 0)
+      ? encaissementNetMinor - taxeInitiale + remboursementsVentilation.taxeMinor
+      : null;
 
   return {
     etat: 'reconciled', motif: null, encaissesMinor, remboursesMinor,
@@ -191,7 +204,7 @@ export function calculerContribution(entree: EntreeContribution) {
   for (const poste of POSTES) {
     const cout = entree.couts[poste];
     const signeAutorise = poste === 'fraisPaiement'; // Un remboursement de commission net peut être créditeur.
-    couts[poste] = !cout || cout.etat === 'missing' || typeof cout.source !== 'string' || !cout.source.trim() ||
+    couts[poste] = !cout || (cout.etat !== 'realized' && cout.etat !== 'estimated') || typeof cout.source !== 'string' || !cout.source.trim() ||
         !Number.isSafeInteger(cout.minor) || (!signeAutorise && cout.minor < 0)
       ? { etat: 'missing', minor: null }
       : cout;

@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
-import { cleVueCommande, verifierVueCommande } from '@/lib/conversion/vue-commande';
+import { cleVueCommande, identifiantsAchatConsenti, verifierRecuCommande, verifierVueCommande } from '@/lib/conversion/vue-commande';
 
 export const dynamic = 'force-dynamic';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-SD-Purchase-Purposes',
   'Cache-Control': 'no-store',
 };
 const ETATS_REACHAT = new Set(['paid', 'confirmed', 'preparing', 'partial', 'shipped', 'delivered']);
@@ -51,21 +51,31 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   if (error) return NextResponse.json({ error: 'Récapitulatif indisponible' }, { status: 500, headers: CORS });
   if (!data) return NextResponse.json({ error: 'Commande introuvable' }, { status: 404, headers: CORS });
   const { currency, conversion_attempt_id, ...reste } = data;
+  const payee = ETATS_REACHAT.has(reste.status);
+  let vueCourte = false;
   if (conversion_attempt_id) {
     const cle = cleVueCommande();
     const authorization = req.headers.get('authorization');
     const jeton = authorization?.startsWith('Bearer ') ? authorization.slice(7) : '';
-    if (!cle || !verifierVueCommande(cle, params.id, jeton, new Date())) {
+    const at = new Date();
+    vueCourte = !!cle && verifierVueCommande(cle, params.id, jeton, at);
+    const recu = !!cle && payee && process.env.CONVERSION_DURABLE_RECEIPT === 'true'
+      && verifierRecuCommande(cle, params.id, jeton, at);
+    if (!vueCourte && !recu) {
       return NextResponse.json({ error: 'Commande introuvable' }, { status: 404, headers: CORS });
     }
   }
+
+  const mesures = vueCourte && payee
+    ? identifiantsAchatConsenti(params.id, req.headers.get('x-sd-purchase-purposes')) : {};
 
   /* La devise n'est renvoyée que hors EUR : pour Swedish Cravings, le
      JSON reste exactement celui d'avant. */
   const order = {
     ...reste,
     ...(currency && currency !== 'EUR' ? { currency } : {}),
-    ...(conversion_attempt_id && ETATS_REACHAT.has(reste.status) ? { reorder_lines: lignesReachats(reste.lines) } : {}),
+    ...(conversion_attempt_id && payee ? { reorder_lines: lignesReachats(reste.lines) } : {}),
+    ...(Object.keys(mesures).length ? { purchase_measurement: mesures } : {}),
   };
   return NextResponse.json({ order }, { headers: CORS });
 }

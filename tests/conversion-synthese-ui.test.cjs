@@ -28,6 +28,7 @@ Module._load = function (name, parent, isMain) {
 const { SyntheseConversionVue, urlSyntheseConversion } = require('../src/app/admin/paniers/SyntheseConversion.tsx');
 const { default: PaniersEnCours } = require('../src/app/admin/paniers/page.tsx');
 const { lirePeriodeSynthese, synthetiserCommandes } = require('../src/lib/conversion/synthese-commandes.ts');
+const { synthetiserCohortePaniers } = require('../src/lib/conversion/cohorte-paniers.ts');
 Module._load = originalLoad;
 extensions.forEach((extension, index) => {
   if (compileBefore[index]) require.extensions[extension] = compileBefore[index];
@@ -92,6 +93,21 @@ test('une période vide affiche des compteurs nuls sans fabriquer de montants', 
   const html = renderToStaticMarkup(createElement(SyntheseConversionVue, { data }));
   assert.equal((html.match(/<dt>Commandes<\/dt><dd>0<\/dd>/g) ?? []).length, 3);
   assert.doesNotMatch(html, /0,00|Total TTC enregistré|Captures Stripe attestées/);
+});
+
+test('le panneau rend la cohorte opérationnelle et signale une moyenne non documentée', () => {
+  const cohorte = synthetiserCohortePaniers([
+    { cart_id: 'registre-interne', cart_created_at: '2026-10-01T10:00:00Z' },
+    { cart_id: 'orphelin-interne', cart_created_at: null },
+  ], maintenant);
+  const data = { periode: lirePeriodeSynthese(new URLSearchParams(), maintenant), ...synthetiserCommandes([]), cohorte, isTest: true };
+  const html = renderToStaticMarkup(createElement(SyntheseConversionVue, { data }));
+  assert.match(html, /Cohorte des paniers créés/);
+  assert.match(html, /Paniers enregistrés<\/dt><dd>1<\/dd>/);
+  assert.match(html, /Contribution par panier observé<\/dt><dd>Indisponible<\/dd>/);
+  assert.match(html, /Identifiants de panier avec tentative et sans création enregistrée<\/dt><dd>1<\/dd>/);
+  assert.match(html, /Données de recette/);
+  assert.doesNotMatch(html, /registre-interne|orphelin-interne|0,00/);
 });
 
 test('la page de paniers conserve le direct et ajoute un panneau indépendant', () => {
