@@ -341,7 +341,7 @@ function Depenses({ dire }: { dire: (m: string) => void }) {
 
 /* ─── Opportunités de la Market Intelligence (contrat v1) ────── */
 // Types sans historique de ventes ici : un volume à 0 veut dire « inconnu », jamais « aucune demande ».
-const SANS_VOLUME = new Set(['saison', 'ecart_concurrence', 'nouveaute_suede']);
+const SANS_VOLUME = new Set(['saison', 'ecart_concurrence', 'nouveaute_suede', 'rupture_concurrents']);
 function Opportunites({ dire }: { dire: (m: string) => void }) {
   const [d, setD] = useState<any>(null);
   async function charger() { try { setD(await appel('/api/supply/opportunites')); } catch (e: any) { dire(e.message); } }

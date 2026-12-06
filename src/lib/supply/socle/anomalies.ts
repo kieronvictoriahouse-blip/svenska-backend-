@@ -130,15 +130,27 @@ export type ProduitControle = {
   coutEur: number | null; poidsTexte: string | null;
 };
 
-/** Poids net en grammes depuis le texte du catalogue (« 155 g », « 1,2 kg », « 33 cl »). Null si illisible. */
+const enGrammes = (n: number, unite: string) => {
+  const u = unite.toLowerCase();
+  return u === 'kg' || u === 'l' ? n * 1000 : u === 'cl' ? n * 10 : n;
+};
+
+/** Poids net en grammes depuis le texte du catalogue (« 155 g », « 1,2 kg », « 33 cl »),
+ *  lots compris (« 16x22g », « 6 x 40 g », « 22 g × 16 » : poids du lot entier). Null si illisible. */
 export function poidsNetGrammes(texte: string | null | undefined): number | null {
   if (!texte) return null;
-  const m = String(texte).replace(',', '.').match(/(\d+(?:\.\d+)?)\s*(kg|g|ml|cl|l)\b/i);
-  if (!m) return null;
-  const n = Number(m[1]);
-  const unite = m[2].toLowerCase();
-  const g = unite === 'kg' || unite === 'l' ? n * 1000 : unite === 'cl' ? n * 10 : n;
-  return g > 0 ? g : null;
+  const t = String(texte).replace(/(\d),(\d)/g, '$1.$2');
+  const Q = '(\\d+(?:\\.\\d+)?)\\s*(kg|g|ml|cl|l)\\b';
+  const avant = t.match(new RegExp('(?<![\\d.])(\\d{1,3})\\s*[x×*]\\s*' + Q, 'i'));        // 16 x 22 g
+  const apres = t.match(new RegExp(Q + '\\s*[x×*]\\s*(\\d{1,3})(?![\\d.])', 'i'));         // 22 g × 16
+  let g: number | null = null;
+  if (avant && Number(avant[1]) >= 1) g = Number(avant[1]) * enGrammes(Number(avant[2]), avant[3]);
+  else if (apres && Number(apres[3]) >= 1) g = Number(apres[3]) * enGrammes(Number(apres[1]), apres[2]);
+  else {
+    const m = t.match(new RegExp(Q, 'i'));
+    if (m) g = enGrammes(Number(m[1]), m[2]);
+  }
+  return g !== null && g > 0 ? Math.round(g * 1000) / 1000 : null;
 }
 
 export function produitsIncomplets(produits: ProduitControle[]): Anomalie[] {

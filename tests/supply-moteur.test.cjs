@@ -75,6 +75,13 @@ test('S00 : poids net lisible, produits incomplets, stock sans pièce valorisé 
   assert.equal(ano.poidsNetGrammes('1,2 kg'), 1200);
   assert.equal(ano.poidsNetGrammes('33 cl'), 330);
   assert.equal(ano.poidsNetGrammes('20 serviettes · 33 × 33 cm'), null);
+  // Lots (signalé par Conversion le 7/12) : le poids du lot entier, pas d'une unité.
+  assert.equal(ano.poidsNetGrammes('16x22g'), 352);
+  assert.equal(ano.poidsNetGrammes('6 x 40 g'), 240);
+  assert.equal(ano.poidsNetGrammes('22 g × 16'), 352);
+  assert.equal(ano.poidsNetGrammes('2 x 1,5 kg'), 3000);
+  assert.equal(ano.poidsNetGrammes('Pack 4 × 33 cl'), 1320);
+  assert.equal(ano.poidsNetGrammes('460 g'), 460);
   const inc = ano.produitsIncomplets([
     { id: '1', sku: 'A', ean: '7300000000001', actif: true, coutEur: 1, poidsTexte: '100 g' },
     { id: '2', sku: null, ean: null, actif: true, coutEur: null, poidsTexte: 'paquet' },
