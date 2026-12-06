@@ -77,7 +77,7 @@ async function ready(address, child, startupTimeout = 90000, requestTimeout = 50
   throw new Error('Délai de démarrage dépassé pour ' + address);
 }
 
-async function start(serve) {
+async function start(serve, exerciceStripeHttps) {
   const dir = mkdtempSync(join(tmpdir(), 'sc-recette-http-'));
   const pg = join(dir, 'postgres');
   const app = join(dir, 'next');
@@ -87,6 +87,7 @@ async function start(serve) {
   let databaseStarted = false;
   let stopping = false;
   console.log('Dossier local de recette  ' + dir);
+  exerciceStripeHttps?.retenirDossier(dir);
 
   function stop() {
     if (stopping) return;
@@ -186,7 +187,13 @@ async function start(serve) {
     const restBase = 'http://' + loopback + ':' + proxyPort;
     const base = 'http://' + loopback + ':' + appPort;
     const checkoutEnv = {};
-    if (process.env.SC_RECETTE_STRIPE_LOOPBACK === '1') {
+    if (exerciceStripeHttps) {
+      const fixture = await exerciceStripeHttps.preparer({ appOrigin: base, psql, productId });
+      assert.match(fixture.apiKey, /^(?:rkcs|rk|sk)_test_[A-Za-z0-9_]+$/);
+      assert.match(fixture.webhookSecret, /^whsec_[A-Za-z0-9_]+$/);
+      checkoutEnv.STRIPE_SECRET_KEY_TEST = fixture.apiKey;
+      checkoutEnv.STRIPE_WEBHOOK_SECRET_TEST = fixture.webhookSecret;
+    } else if (process.env.SC_RECETTE_STRIPE_LOOPBACK === '1') {
       checkout = await require('./integrated-checkout.cjs').prepare({ appOrigin: base, frontOrigin: restBase, psql });
       for (const name of ['CONVERSION_RECIPE_STRIPE_API_URL', 'CONVERSION_RECIPE_EMAIL_URL']) {
         const url = new URL(checkout.env[name]);
@@ -204,7 +211,10 @@ async function start(serve) {
     const anon = jwt(jwtSecret, 'anon');
     const service = jwt(jwtSecret, 'service_role');
     const securityHook = join(__dirname, 'loopback-only.cjs').replace(/\\/g, '/');
-    const backend = launch(process.execPath, [next, 'dev', '--hostname', loopback, '--port', String(appPort)], app, {
+    const argumentsBackend = exerciceStripeHttps?.handlerDirect
+      ? [join(__dirname, 'stripe-https-handler-process.cjs'), String(appPort)]
+      : [next, 'dev', '--hostname', loopback, '--port', String(appPort)];
+    const backend = launch(process.execPath, argumentsBackend, app, {
       ...baseEnv,
       ...checkoutEnv,
       NODE_OPTIONS: '--require "' + securityHook + '"',
@@ -226,6 +236,10 @@ async function start(serve) {
     });
     const api = base + '/api';
     await ready(api + '/public-config', backend, 240000, 120000);
+    if (exerciceStripeHttps) {
+      await exerciceStripeHttps.verifier({ api, psql });
+      return;
+    }
     const endpoint = restBase + '/rest/v1/conversion_checkout_attempts?select=id';
     const headers = token => ({ Authorization: 'Bearer ' + token, apikey: token });
     const blocked = await localFetch(endpoint, { headers: headers(anon), signal: AbortSignal.timeout(30000) });
@@ -341,4 +355,5 @@ async function main() {
   if (mode !== 'check') await start(mode === 'serve');
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+module.exports = { diagnostics, start };
