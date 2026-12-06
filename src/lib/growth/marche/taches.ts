@@ -16,6 +16,9 @@ import { SourceTrendsNonConfiguree, collecterTrendsApi, manquantsTrendsApi, term
 import { jetonAcces } from '../connecteurs/google-auth';
 import type { FetchLike } from '../connecteurs/google-api';
 import type { Fenetre, PointSignal, ProduitCatalogue, Resolution } from './types';
+import { evenementsAVenir, type EvenementCalendrier } from './calendrier';
+import { ORDRE_SOURCES_SAISON, detecterSaisons, lundiDe, profilSujet, reglagesSaison, type ProfilSaisonnier, type SerieSource } from './saisons';
+import { articlesSuivis, lireArticle, type FetchWiki } from './sources/wikipedia';
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHES DU MOTEUR MIE (G07)
@@ -26,7 +29,10 @@ import type { Fenetre, PointSignal, ProduitCatalogue, Resolution } from './types
      qu'une correction en amont se retrouve ici. Aucun appel externe.
    - mie.detection (lundi) : rapprochement avec le catalogue, détecteurs,
      propositions dans growth.opportunities. Rien n'est exécuté : le
-     moteur MIE reste au niveau 1 → 2 (il propose).
+     moteur MIE reste au niveau 1 → 2 (il propose). Depuis M2 : profils
+     saisonniers et détecteur D3 dans le même passage.
+   - mie.calendrier (le 1er du mois) : fêtes des 400 prochains jours.
+   - mie.wikipedia (lundi, avant la détection) : pages vues fr.wikipedia.
    ═══════════════════════════════════════════════════════════════ */
 
 const LOT = 500;
@@ -178,12 +184,141 @@ export async function lancerDetection(boutique: string, maintenant: Date) {
   const resolutions = await resoudreSujets(boutique, cles, produits, marque, libelles);
   const opportunites = detecter({ fenetres, resolutions, produits, reglages: r, ref, verifieLe: maintenant.toISOString() });
   for (const o of opportunites) await proposerOpportunite(boutique, o, reglages);
-  return { ref, series: fenetres.length, sujets: cles.length, opportunites: opportunites.length };
+
+  // M2 : profils saisonniers et D3.
+  const jour = jourParis(maintenant);
+  const evenements = await chargerEvenements(boutique, jour);
+  const sujetsProfil = new Set<string>();
+  evenements.forEach(e => e.sujets.forEach(s => sujetsProfil.add(s)));
+  articlesSuivis(reglages['mie.wikipedia_articles']).forEach(a => sujetsProfil.add(a.cle));
+  termesSuivis(reglages['mie.trends_termes']).forEach(t => sujetsProfil.add(t.cle));
+  fenetres
+    .filter(f => f.source === 'gsc' && f.mesure === 'impressions' && ['oui', 'masque', 'epuise'].includes(resolutions.get(f.sujet_cle)?.catalog_match ?? ''))
+    .sort((a, b) => b.s13 - a.s13).slice(0, 50).forEach(f => sujetsProfil.add(f.sujet_cle));
+  const manquants = Array.from(sujetsProfil).filter(c => !resolutions.has(c));
+  if (manquants.length) (await resoudreSujets(boutique, manquants, produits, marque)).forEach((v, k) => resolutions.set(k, v));
+  const lundiRef = lundiDe(ref);
+  const series = await chargerSeriesProfils(boutique, Array.from(sujetsProfil), ajouterJours(lundiRef, -7 * 52 * 5));
+  const profils = new Map<string, ProfilSaisonnier>();
+  for (const [cle, s] of Array.from(series.entries())) {
+    const p = profilSujet(cle, s, lundiRef);
+    if (p) profils.set(cle, p);
+  }
+  await ecrireProfils(boutique, Array.from(profils.values()));
+  const saisons = detecterSaisons({ jour, evenements, profils, resolutions, reglages: reglagesSaison(reglages), verifieLe: maintenant.toISOString() });
+  for (const o of saisons) await proposerOpportunite(boutique, o, reglages);
+
+  return { ref, series: fenetres.length, sujets: cles.length, opportunites: opportunites.length, profils: profils.size, saisons: saisons.length };
+}
+
+/* ─── Saisons (M2) ───────────────────────────────────────────────── */
+
+export async function chargerEvenements(boutique: string, jour: string): Promise<EvenementCalendrier[]> {
+  const lignes = await toutLire<any>((de, a) => growthDb().from('calendar_events')
+    .select('code, year, date_debut, date_pic, name_fr, name_sv, name_en, marche, lead_days, sujets, products_tags, content_angles')
+    .eq('boutique_id', boutique).eq('actif', true).gte('date_pic', jour).lte('date_debut', ajouterJours(jour, 400))
+    .order('date_pic').order('code').range(de, a), 'calendrier');
+  return lignes.map(l => ({
+    code: l.code, year: Number(l.year), date_debut: String(l.date_debut).slice(0, 10), date_pic: String(l.date_pic).slice(0, 10),
+    name_fr: l.name_fr, name_sv: l.name_sv ?? null, name_en: l.name_en ?? null, marche: l.marche, lead_days: Number(l.lead_days) || 0,
+    sujets: Array.isArray(l.sujets) ? l.sujets : [], products_tags: Array.isArray(l.products_tags) ? l.products_tags : [],
+    content_angles: Array.isArray(l.content_angles) ? l.content_angles.filter((x: unknown) => typeof x === 'string') : [],
+  }));
+}
+
+/** Séries hebdomadaires des sources de saisonnalité, par sujet. */
+export async function chargerSeriesProfils(boutique: string, sujets: string[], du: string): Promise<Map<string, SerieSource[]>> {
+  const out = new Map<string, SerieSource[]>();
+  const sources = Array.from(new Set(ORDRE_SOURCES_SAISON.map(o => o.source)));
+  for (let i = 0; i < sujets.length; i += 100) {
+    const lot = sujets.slice(i, i + 100);
+    const lignes = await toutLire<any>((de, a) => growthDb().from('market_signal_points')
+      .select('source, mesure, sujet_cle, periode_debut, valeur')
+      .eq('boutique_id', boutique).eq('granularite', 'semaine').eq('geo', 'FR')
+      .in('source', sources).in('sujet_cle', lot).gte('periode_debut', du)
+      .order('sujet_cle').order('source').order('mesure').order('periode_debut').range(de, a), 'séries saisonnières');
+    for (const l of lignes) {
+      if (!ORDRE_SOURCES_SAISON.some(o => o.source === l.source && o.mesure === l.mesure)) continue;
+      const liste = out.get(l.sujet_cle) || [];
+      let s = liste.find(x => x.source === l.source && x.mesure === l.mesure);
+      if (!s) { s = { source: l.source, mesure: l.mesure, points: [] }; liste.push(s); }
+      s.points.push({ periode_debut: String(l.periode_debut).slice(0, 10), valeur: Number(l.valeur) || 0 });
+      out.set(l.sujet_cle, liste);
+    }
+  }
+  return out;
+}
+
+async function ecrireProfils(boutique: string, profils: ProfilSaisonnier[]) {
+  const maintenant = new Date().toISOString();
+  const lignes = profils.map(p => ({ boutique_id: boutique, ...p, calcule_le: maintenant }));
+  for (let i = 0; i < lignes.length; i += LOT) {
+    verifier(await growthDb().from('seasonal_profiles').upsert(lignes.slice(i, i + LOT), { onConflict: 'boutique_id,sujet_cle' }), 'profils');
+  }
+}
+
+/** Fêtes des 400 prochains jours ; une ligne manuelle ou désactivée n'est jamais réécrite. */
+export async function remplirCalendrier(boutique: string, jour: string) {
+  const evenements = evenementsAVenir(jour, 400);
+  const existants = await toutLire<any>((de, a) => growthDb().from('calendar_events').select('code, year, origine, actif')
+    .eq('boutique_id', boutique).gte('year', Number(jour.slice(0, 4))).order('year').order('code').range(de, a), 'calendrier');
+  const figes = new Set(existants.filter(e => e.origine === 'manuel' || e.actif === false).map(e => `${e.code}:${e.year}`));
+  const maintenant = new Date().toISOString();
+  const lignes = evenements.filter(e => !figes.has(`${e.code}:${e.year}`))
+    .map(e => ({ boutique_id: boutique, ...e, origine: 'regle', actif: true, updated_at: maintenant }));
+  if (lignes.length) verifier(await growthDb().from('calendar_events').upsert(lignes, { onConflict: 'boutique_id,code,year' }), 'calendrier');
+  return { evenements: evenements.length, ecrits: lignes.length, figes: figes.size };
+}
+
+const calendrier: Tache = async (ctx: ContexteTache): Promise<ResultatTache> => {
+  const r = await remplirCalendrier(ctx.boutique, jourParis(ctx.maintenant));
+  await sourceReussie(ctx.boutique, 'calendrier', { regle: 'dates calculées (Pâques grégorienne, jours fixes)', horizon_jours: 400, ...r }, 45);
+  return { statut: 'ok', compteurs: r };
+};
+
+export function creerTacheWikipedia(dep: { fetch?: FetchWiki } = {}): Tache {
+  return async (ctx: ContexteTache): Promise<ResultatTache> => {
+    const reglages = await lireReglages(ctx.boutique);
+    const articles = articlesSuivis(reglages['mie.wikipedia_articles']);
+    if (!articles.length) {
+      await sourceEnEchec(ctx.boutique, 'wikipedia_vues', 'Aucun article suivi (réglage mie.wikipedia_articles)', false);
+      return { statut: 'ignoré', message: 'Aucun article suivi' };
+    }
+    const au = dimancheDeReference(jourParis(ctx.maintenant));
+    const semaines = (await dejaCollectee(ctx.boutique, 'wikipedia_vues')) ? SEMAINES_REPRISE : 156;
+    const du = ajouterJours(au, -7 * semaines + 1);
+    const f: FetchWiki = dep.fetch ?? ((url, init) => fetch(url, { ...init, cache: 'no-store' } as RequestInit) as any);
+    const introuvables: string[] = [];
+    const erreurs: string[] = [];
+    let points = 0;
+    for (const a of articles) {
+      try {
+        const pts = await lireArticle(f, a, du, au);
+        if (pts === null) { introuvables.push(a.article); continue; }
+        points += await remplacerPoints(ctx.boutique, 'wikipedia_vues', du, au, pts, [a.cle]);
+      } catch (e: any) {
+        erreurs.push(`${a.article} : ${String(e?.message || e).slice(0, 120)}`);
+      }
+    }
+    const lus = articles.length - introuvables.length - erreurs.length;
+    if (!lus) {
+      const message = erreurs.length ? erreurs.join(' ; ') : 'Aucun article trouvé sur fr.wikipedia';
+      await sourceEnEchec(ctx.boutique, 'wikipedia_vues', message, true);
+      return { statut: 'erreur', message };
+    }
+    await sourceReussie(ctx.boutique, 'wikipedia_vues', {
+      mesure: 'Pages vues hebdomadaires, fr.wikipedia, utilisateurs (robots exclus)', du, au, articles: lus, introuvables, erreurs: erreurs.length,
+    }, 14);
+    const compteurs = { articles: lus, introuvables: introuvables.length, erreurs: erreurs.length, points };
+    return erreurs.length || introuvables.length
+      ? { statut: 'partiel', message: [...introuvables.map(x => 'introuvable : ' + x), ...erreurs].join(' ; ').slice(0, 500), compteurs }
+      : { statut: 'ok', compteurs };
+  };
 }
 
 const detection: Tache = async (ctx: ContexteTache): Promise<ResultatTache> => {
   const r = await lancerDetection(ctx.boutique, ctx.maintenant);
-  return { statut: 'ok', message: `Semaine close le ${r.ref}`, compteurs: { series: r.series, sujets: r.sujets, opportunites: r.opportunites } };
+  return { statut: 'ok', message: `Semaine close le ${r.ref}`, compteurs: { series: r.series, sujets: r.sujets, opportunites: r.opportunites, profils: r.profils, saisons: r.saisons } };
 };
 
 /* ─── Google Trends API (M4) : ignorée tant que l'accès n'est pas actif ── */
@@ -216,7 +351,9 @@ export function creerTacheTrendsApi(dep: { env?: Record<string, string | undefin
 }
 
 export const TACHES_MIE: Record<string, Tache> = {
+  'mie.calendrier': calendrier,
   'mie.collecte': collecte,
+  'mie.wikipedia': creerTacheWikipedia(),
   'mie.trends_api': creerTacheTrendsApi(),
   'mie.detection': detection,
 };

@@ -9,10 +9,11 @@ import { ErreurImport, lireCsvTrends } from './sources/trends-csv';
    Lecture seule sur la file (opportunités MIE ouvertes) ; l'import
    n'écrit que dans le schéma growth. */
 
-const SOURCES_ECRAN = ['gsc', 'mie_gsc', 'suggestions_clients', 'alertes_stock', 'paniers_agregats', 'trends_manuel', 'trends_api'];
+const SOURCES_ECRAN = ['gsc', 'mie_gsc', 'suggestions_clients', 'alertes_stock', 'paniers_agregats', 'trends_manuel', 'trends_api', 'wikipedia_vues', 'calendrier'];
 
 export async function donneesEcranMarche(boutique: string) {
-  const [opportunites, sources, imports, sujets, taches] = await Promise.all([
+  const aujourdhui = new Date().toISOString().slice(0, 10);
+  const [opportunites, sources, imports, sujets, taches, evenements, profils] = await Promise.all([
     growthDb().from('opportunities')
       .select('id, type, subject_type, subject_ref, title, signals, value_90d_eur, confidence, priority_score, status, detected_at, updated_at, expires_at')
       .eq('boutique_id', boutique).eq('engine', 'MIE').in('status', ['new', 'queued'])
@@ -28,7 +29,13 @@ export async function donneesEcranMarche(boutique: string) {
       .eq('boutique_id', boutique).eq('catalog_match', 'partiel').order('updated_at', { ascending: false }).limit(50),
     growthDb().from('jobs')
       .select('code, cadence, enabled, last_run_at, last_status, last_message')
-      .eq('boutique_id', boutique).in('code', ['mie.collecte', 'mie.detection']),
+      .eq('boutique_id', boutique).in('code', ['mie.calendrier', 'mie.collecte', 'mie.wikipedia', 'mie.trends_api', 'mie.detection']),
+    growthDb().from('calendar_events')
+      .select('code, year, name_fr, date_debut, date_pic, lead_days, marche, sujets, origine, actif')
+      .eq('boutique_id', boutique).gte('date_pic', aujourdhui).order('date_pic').limit(12),
+    growthDb().from('seasonal_profiles')
+      .select('sujet_cle, source, annees_observees, semaine_pic, coefficient_pic, confiance, calcule_le')
+      .eq('boutique_id', boutique).order('coefficient_pic', { ascending: false }).limit(30),
   ]);
   return {
     registre: SOURCES_MIE,
@@ -37,6 +44,8 @@ export async function donneesEcranMarche(boutique: string) {
     imports: verifier(imports, 'imports') || [],
     a_confirmer: verifier(sujets, 'sujets') || [],
     taches: verifier(taches, 'tâches') || [],
+    calendrier: verifier(evenements, 'calendrier') || [],
+    profils: verifier(profils, 'profils') || [],
   };
 }
 

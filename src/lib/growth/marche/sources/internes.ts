@@ -23,6 +23,10 @@ export const SOURCES_MIE: DescriptionSource[] = [
     mesure: 'Intérêt relatif 0–100, comparable seulement à l’intérieur d’un même fichier. Chaque import remplace la série de ses termes.' },
   { code: 'trends_api', nom: 'Google Trends (API officielle)', nature: 'demande_marche', echelle: 'relative_0_100', cadence: 'weekly:1', cout: 'gratuit',
     mesure: 'Intérêt relatif mis à l’échelle de façon cohérente. En attente de l’accès accordé par Google (candidature du 6 décembre 2026).' },
+  { code: 'wikipedia_vues', nom: 'Wikipedia (pages vues)', nature: 'demande_marche', echelle: 'absolue', cadence: 'weekly:1', cout: 'gratuit',
+    mesure: 'Pages vues hebdomadaires des articles suivis sur fr.wikipedia, robots exclus : intérêt culturel en français, pas une intention d’achat. Sert aux profils saisonniers (3 ans d’historique).' },
+  { code: 'calendrier', nom: 'Calendrier des fêtes', nature: 'calendrier', echelle: 'compte', cadence: 'monthly:1', cout: 'gratuit',
+    mesure: 'Fêtes suédoises et accroches françaises des 400 prochains jours, dates calculées par règle ; une ligne corrigée à la main n’est jamais réécrite.' },
 ];
 
 export const ajouterJours = (d: string, n: number) =>

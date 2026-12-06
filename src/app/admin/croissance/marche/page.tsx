@@ -168,7 +168,8 @@ export default function MarcheCroissancePage() {
                         {ouvert === o.id && (
                           <tr className="mi-detail"><td colSpan={8}>
                             <div style={{ display: 'grid', gap: 6, padding: '6px 0' }}>
-                              <div><b>{t('concurrence')}</b> : {s.concurrence ?? t('aVenir')} · <b>{t('saisonnalite')}</b> : {s.saisonnalite ?? t('aVenir')}</div>
+                              <div><b>{t('concurrence')}</b> : {typeof s.concurrence === 'string' ? s.concurrence : t('aVenir')} · <b>{t('saisonnalite')}</b> : {s.saison ? `${jour(s.saison.date_pic)} · ${t('limiteStock')} ${jour(s.saison.date_limite_stock)} · ${t('derniereTournee')} ${jour(s.saison.derniere_tournee)}` : t('aVenir')}</div>
+                              {s.saison?.sujets?.length > 0 && <div className="mi-chips">{s.saison.sujets.map((x: any) => <span key={x.cle} className="mi-chip">{x.produit || x.cle} · {x.catalogue}{x.profil ? ` · ×${x.profil.coefficient_a_la_fete}` : ''}</span>)}</div>}
                               <div><b>{t('rentabilite')}</b> : {s.rentabilite?.hypotheses} ({s.rentabilite?.origine_marge})</div>
                               <pre>{JSON.stringify(s.demande?.par_source || {}, null, 2)}</pre>
                             </div>
@@ -180,6 +181,36 @@ export default function MarcheCroissancePage() {
                 </tbody>
               </table>
             </div>
+          )}
+        </div>
+
+        <div className="sc-card" style={{ overflow: 'hidden' }}>
+          {entete(t('saisons'))}
+          <div className="mi-note">{t('saisonsAide')}</div>
+          {!!(data?.calendrier || []).length && (
+            <div className="sc-scroll-x">
+              <table className="sc-table sc-stack">
+                <thead><tr><th>{t('fete')}</th><th>{t('periode')}</th><th>{t('preparation')}</th><th>{t('sujet')}</th></tr></thead>
+                <tbody>{data.calendrier.map((e: any) => (
+                  <tr key={e.code + e.year} style={e.actif ? undefined : { opacity: 0.5 }}>
+                    <td data-label={t('fete')}><b style={{ color: T.ink }}>{e.name_fr}</b> <span className="mi-chip">{e.marche}</span></td>
+                    <td data-label={t('periode')}>{jour(e.date_debut)} → {jour(e.date_pic)}</td>
+                    <td data-label={t('preparation')} className="sc-num">{e.lead_days}</td>
+                    <td data-label={t('sujet')}><div className="mi-chips">{(e.sujets || []).map((x: string) => <span key={x} className="mi-chip">{x}</span>)}</div></td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          )}
+          {!!(data?.profils || []).length && (
+            <>
+              <div className="mi-note"><b>{t('profils')}</b> · {t('profilsAide')}</div>
+              <div className="mi-chips" style={{ padding: '10px 15px' }}>
+                {data.profils.map((p: any) => (
+                  <span key={p.sujet_cle} className="mi-chip">{p.sujet_cle} · {t('semainePic')} {p.semaine_pic} · ×{Number(p.coefficient_pic).toLocaleString(loc, { maximumFractionDigits: 2 })} · {p.source} · {t('annees')} {p.annees_observees} ({tt('niv_' + (p.confiance === 'forte' ? 'fort' : p.confiance === 'moyenne' ? 'moyen' : 'faible'))})</span>
+                ))}
+              </div>
+            </>
           )}
         </div>
 

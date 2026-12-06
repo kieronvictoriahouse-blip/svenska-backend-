@@ -50,7 +50,7 @@ test('MIE : schéma, droits, agrégats, fenêtres, contrat M7, retour arrière',
     const src = (await db.query(`SELECT source, configured FROM growth.source_status WHERE source IN ('mie_gsc','suggestions_clients','alertes_stock','paniers_agregats','trends_manuel','trends_api') ORDER BY source`)).rows;
     assert.equal(src.length, 6);
     assert.ok(src.every(s => s.configured === false));
-    const jobs = (await db.query(`SELECT code, engine, cadence FROM growth.jobs WHERE code LIKE 'mie.%' ORDER BY code`)).rows;
+    const jobs = (await db.query(`SELECT code, engine, cadence FROM growth.jobs WHERE code IN ('mie.collecte', 'mie.detection', 'mie.trends_api') ORDER BY code`)).rows;
     assert.deepEqual(jobs, [{ code: 'mie.collecte', engine: 'MIE', cadence: 'daily' }, { code: 'mie.detection', engine: 'MIE', cadence: 'weekly:1' }, { code: 'mie.trends_api', engine: 'MIE', cadence: 'weekly:1' }]);
     await fichier(db, resolve(migrations, '107_growth_marche.sql'));
     const n = await valeur(db, `SELECT count(*)::int AS n FROM growth.settings WHERE key = 'mie.d1_impressions_min'`);
@@ -154,7 +154,7 @@ test('MIE : schéma, droits, agrégats, fenêtres, contrat M7, retour arrière',
       const r = await valeur(db, `SELECT to_regclass($1) AS r`, ['growth.' + o]);
       assert.equal(r.r, null, o + ' supprimé');
     }
-    const j = await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE code LIKE 'mie.%'`);
+    const j = await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE code IN ('mie.collecte', 'mie.detection', 'mie.trends_api')`);
     assert.equal(j.n, 0);
     const opp = await valeur(db, `SELECT count(*)::int AS n FROM growth.opportunities WHERE engine = 'MIE'`);
     assert.equal(opp.n, 3, 'l’historique de la file est conservé');
