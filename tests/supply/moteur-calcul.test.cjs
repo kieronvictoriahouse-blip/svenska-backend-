@@ -159,6 +159,39 @@ test('achats : enveloppes, proposition sous budget, aucun état de commande auto
   assert.equal(cand.transitionAutorisee('proposee', 'commande_fournisseur'), false);
 });
 
+test('S01 en euros : capital par âge, dormant, péremption de PIE chiffrée, lancement épuisé', () => {
+  const val = S('stock/valeur.ts');
+  const per = (restants, risque) => ({ restants, premiereDluo: restants[0]?.best_before || null, unitesARisque: risque, dureeVieJours: null });
+  const produits = [
+    { id: 'p1', nom: 'Kaviar', disponible: 10, cout_achat: 2, jours_depuis_vente: 1, derniere_vente: '2026-12-05', masque: false, peremption: per([{ quantite: 10, best_before: '2027-06-01' }], 0) },
+    { id: 'p2', nom: 'Dormant', disponible: 5, cout_achat: 3, jours_depuis_vente: 75, derniere_vente: '2026-09-22', masque: false, peremption: per([{ quantite: 5, best_before: '2026-12-20' }], 4) },
+    { id: 'p3', nom: 'Sans coût', disponible: 4, cout_achat: null, jours_depuis_vente: null, derniere_vente: null, masque: true, peremption: per([], 0) },
+  ];
+  const ec = [
+    { product_id: 'p1', lot: 'R1#1', recu: '2026-11-01', quantite: 12, vendu: 12, censure: true, tauxBorneBasseJour: 6, jalons: [{ pct: 100, jour: '2026-11-03', joursExposes: 2 }] },
+    { product_id: 'p1', lot: 'R2#1', recu: '2026-11-26', quantite: 8, vendu: 0, censure: false, tauxBorneBasseJour: null, jalons: [] },
+    { product_id: 'p1', lot: 'R3#1', recu: '2026-12-04', quantite: 4, vendu: 2, censure: false, tauxBorneBasseJour: null, jalons: [] },
+    { product_id: 'p2', lot: 'R0#1', recu: '2026-05-01', quantite: 20, vendu: 15, censure: false, tauxBorneBasseJour: null, jalons: [{ pct: 50, jour: '2026-06-01', joursExposes: 30 }] },
+  ];
+  const c = val.capitalParAge(produits, ec, AUJ);
+  // p1 : 10 unités portées par les lots les plus récents (4 du 4/12, 6 du 26/11) ; p2 : 5 unités du 1/5 (219 jours).
+  assert.deepEqual(c.tranches['0_30'], { minor: 2000, unites: 10, unitesSansCout: 0 });
+  assert.deepEqual(c.tranches.plus_180, { minor: 1500, unites: 5, unitesSansCout: 0 });
+  assert.deepEqual(c.tranches.age_inconnu, { minor: 0, unites: 4, unitesSansCout: 4 }, 'sans coût : compté à part, jamais 0 €');
+  assert.deepEqual(c.total, { minor: 3500, unites: 19, unitesSansCout: 4 });
+  const d = val.stockDormant(produits, 60);
+  assert.deepEqual(d.liste.map(x => [x.id, x.minor]), [['p2', 1500], ['p3', null]], 'jamais vendu, âge inconnu : dormant');
+  const ages = val.agePlusAncien(produits, ec, AUJ);
+  assert.deepEqual([ages.get('p1'), ages.get('p2'), ages.get('p3')], [10, 219, null]);
+  assert.deepEqual(val.stockDormant(produits, 60, new Map([['p3', 10]])).liste.map(x => x.id), ['p2'], 'jamais vendu mais reçu il y a 10 jours : pas dormant');
+  const r = val.risquePeremption(produits);
+  assert.deepEqual([r.total.minor, r.total.unites, r.liste[0].premiereDluo], [1200, 4, '2026-12-20']);
+  assert.equal(r.couvertureDluo, 15 / 19, 'DLUO connue pour 15 unités sur 19 : le reste est inconnu, pas sans risque');
+  const l = val.lancementsEpuises(ec, 14);
+  assert.deepEqual(l, [{ product_id: 'p1', lot: 'R1#1', recu: '2026-11-01', quantite: 12, epuiseLe: '2026-11-03', joursExposes: 2, plancherJour: 6 }]);
+  assert.deepEqual(val.lancementsEpuises(ec, 14, '2026-11-15'), [], 'lancement plus ancien que la fenêtre : ignoré');
+});
+
 test('contre-audit Growth (6/12) : réassort sur 3 jours de vente, budget jamais dépassé au centime, semaines exposées', () => {
   // 7 : une seule commande de 6 unités (1 jour de vente) n'est pas une demande prouvée.
   assert.equal(cand.enveloppeDe({ unites_90j: 6, cree_le: '2026-01-01' }, AUJ, 1), 'croissance');

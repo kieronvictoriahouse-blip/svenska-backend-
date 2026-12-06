@@ -4,7 +4,8 @@ import { jourDe, reglagesPie, type ReglagesPie } from '@/lib/growth/moteurs/pie/
 import { chargerDonneesPie } from '@/lib/growth/moteurs/pie/donnees';
 import type { ContexteTache, ResultatTache, Tache } from '@/lib/growth/types';
 import { categoriser } from '@/lib/mouvements';
-import { ajouterJours, REGLE_VERSION } from '../commun';
+import { ajouterJours, estime, REGLE_VERSION } from '../commun';
+import { agePlusAncien, capitalParAge, lancementsEpuises, risquePeremption, stockDormant } from '../stock/valeur';
 import { ecrireFaits, mesure, remplacerDerivee, supplyDb, toutLire, verifier } from '../db';
 import { erreurs } from '../prevision/scenarios';
 import { calculerDisponibilite, calculerScenarios, HORIZON_ERREUR, lundi, mouvementsParProduit, ventesSemaine } from '../stock/calcul';
@@ -114,8 +115,14 @@ const scenariosDemande: Tache = async (ctx) => {
   const lignes = calculerScenarios(res, p.d, p.r, dispo.resumes);
   // Indicateurs du bloc du matin : couverture sous une semaine, stock dormant depuis 60 jours.
   const ruptures = res.produits.filter(a => !a.masque && (a.rupture_en_cours || (a.couverture !== null && a.couverture < 7))).length;
-  const dormants = res.produits.filter(a => a.disponible > 0 && (a.jours_depuis_vente === null || a.jours_depuis_vente >= 60)).length;
-  const compteurs = { lignes: lignes.length, produits: res.produits.length, ruptures, dormants };
+  // S01 en euros (estimations C au coût catalogue ; unités sans coût à part, jamais à 0).
+  const capital = capitalParAge(res.produits, dispo.ecoulements, res.aujourdhui);
+  const dormant = stockDormant(res.produits, 60, agePlusAncien(res.produits, dispo.ecoulements, res.aujourdhui));
+  const dormants = dormant.liste.length;
+  const peremption = risquePeremption(res.produits);
+  const lancements = lancementsEpuises(dispo.ecoulements, 14, ajouterJours(res.aujourdhui, -120));
+  const noms = new Map(res.produits.map(a => [a.id, a.nom]));
+  const compteurs = { lignes: lignes.length, produits: res.produits.length, ruptures, dormants, lancements_epuises: lancements.length };
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };
   const calcule = debut.toISOString();
   await remplacerDerivee('scenarios_demande', ctx.boutique, lignes.map(l => ({ boutique_id: ctx.boutique, ...l, calcule_le: calcule })),
@@ -123,6 +130,15 @@ const scenariosDemande: Tache = async (ctx) => {
   await ecrireFaits(ctx.boutique, [
     mesure('stock', 'stock.ruptures_imminentes', ruptures, 'S02 × PIE', 'B', {}, res.aujourdhui),
     mesure('stock', 'stock.dormants_60j', dormants, 'S02 × PIE', 'B', {}, res.aujourdhui),
+    { domaine: 'stock', cle: 'stock.capital_par_age', valeur: estime(capital.total.minor, 'S01 lots × coût catalogue', 'C'), quantite: capital.total.unites,
+      periodeFin: res.aujourdhui, detail: { unites_sans_cout: capital.total.unitesSansCout, tranches: capital.tranches, produits: capital.parProduit.slice(0, 20) } },
+    { domaine: 'stock', cle: 'stock.valeur_dormante_60j', valeur: estime(dormant.total.minor, 'S01 × PIE', 'C'), quantite: dormant.total.unites,
+      periodeFin: res.aujourdhui, detail: { unites_sans_cout: dormant.total.unitesSansCout, produits: dormant.liste.slice(0, 20) } },
+    { domaine: 'stock', cle: 'stock.valeur_risque_peremption', valeur: estime(peremption.total.minor, 'PIE péremption × coût', 'C'), quantite: peremption.total.unites,
+      periodeFin: res.aujourdhui, detail: { unites_sans_cout: peremption.total.unitesSansCout, couverture_dluo: peremption.couvertureDluo,
+        unites_avec_dluo: peremption.unitesAvecDluo, unites_stock: peremption.unitesStock, produits: peremption.liste.slice(0, 20) } },
+    mesure('stock', 'stock.lancements_epuises', lancements.length, 'S01 écoulement des lots', 'B',
+      { produits: lancements.slice(0, 20).map(l => ({ ...l, nom: noms.get(l.product_id) || null })) }, res.aujourdhui),
   ], ctx.maintenant);
   return { statut: 'ok', compteurs };
 };
