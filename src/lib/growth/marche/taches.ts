@@ -19,6 +19,7 @@ import type { Fenetre, PointSignal, ProduitCatalogue, Resolution } from './types
 import { evenementsAVenir, type EvenementCalendrier } from './calendrier';
 import { ORDRE_SOURCES_SAISON, detecterSaisons, lundiDe, profilSujet, reglagesSaison, type ProfilSaisonnier, type SerieSource } from './saisons';
 import { articlesSuivis, lireArticle, type FetchWiki } from './sources/wikipedia';
+import { detecterConcurrence, reglagesConcurrence, type ObservationConnue } from './concurrence';
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHES DU MOTEUR MIE (G07)
@@ -208,7 +209,33 @@ export async function lancerDetection(boutique: string, maintenant: Date) {
   const saisons = detecterSaisons({ jour, evenements, profils, resolutions, reglages: reglagesSaison(reglages), verifieLe: maintenant.toISOString() });
   for (const o of saisons) await proposerOpportunite(boutique, o, reglages);
 
-  return { ref, series: fenetres.length, sujets: cles.length, opportunites: opportunites.length, profils: profils.size, saisons: saisons.length };
+  // M3 : concurrence (D4, D8) et nouveautés suédoises (D7), concurrents validés seulement.
+  const rc = reglagesConcurrence(reglages);
+  const observations = await chargerObservations(boutique, ajouterJours(jour, -rc.jours));
+  const sujetsObs = Array.from(new Set(observations.map(o => o.sujet_cle).filter((s): s is string => !!s)));
+  const aResoudre = sujetsObs.filter(c => !resolutions.has(c));
+  if (aResoudre.length) (await resoudreSujets(boutique, aResoudre, produits, marque)).forEach((v, k) => resolutions.set(k, v));
+  const concurrence = detecterConcurrence({ jour, observations, produits, resolutions, reglages: rc, verifieLe: maintenant.toISOString() });
+  for (const o of concurrence) await proposerOpportunite(boutique, o, reglages);
+
+  return {
+    ref, series: fenetres.length, sujets: cles.length, opportunites: opportunites.length, profils: profils.size, saisons: saisons.length,
+    concurrence: concurrence.length,
+  };
+}
+
+/* ─── Concurrence (M3) ───────────────────────────────────────────── */
+
+export async function chargerObservations(boutique: string, depuis: string): Promise<ObservationConnue[]> {
+  const lignes = await toutLire<any>((de, a) => growthDb().from('v_concurrence_derniere')
+    .select('competitor_code, competitor_nom, role, pays, valide, actif, observe_le, type, sujet_cle, libelle, gtin, prix_eur, prix_barre_eur, disponible, nouveaute, conservation_mois, produit_sec, seuil_livraison_eur, frais_livraison_eur, url')
+    .eq('boutique_id', boutique).eq('valide', true).eq('actif', true).gte('observe_le', depuis)
+    .order('competitor_code').order('type').order('sujet_cle').range(de, a), 'observations concurrence');
+  const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+  return lignes.map(l => ({
+    ...l, observe_le: String(l.observe_le).slice(0, 10), prix_eur: num(l.prix_eur), prix_barre_eur: num(l.prix_barre_eur),
+    seuil_livraison_eur: num(l.seuil_livraison_eur), frais_livraison_eur: num(l.frais_livraison_eur), conservation_mois: num(l.conservation_mois),
+  }));
 }
 
 /* ─── Saisons (M2) ───────────────────────────────────────────────── */
@@ -318,7 +345,7 @@ export function creerTacheWikipedia(dep: { fetch?: FetchWiki } = {}): Tache {
 
 const detection: Tache = async (ctx: ContexteTache): Promise<ResultatTache> => {
   const r = await lancerDetection(ctx.boutique, ctx.maintenant);
-  return { statut: 'ok', message: `Semaine close le ${r.ref}`, compteurs: { series: r.series, sujets: r.sujets, opportunites: r.opportunites, profils: r.profils, saisons: r.saisons } };
+  return { statut: 'ok', message: `Semaine close le ${r.ref}`, compteurs: { series: r.series, sujets: r.sujets, opportunites: r.opportunites, profils: r.profils, saisons: r.saisons, concurrence: r.concurrence } };
 };
 
 /* ─── Google Trends API (M4) : ignorée tant que l'accès n'est pas actif ── */

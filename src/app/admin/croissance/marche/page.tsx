@@ -42,6 +42,7 @@ export default function MarcheCroissancePage() {
   const [toast, setToast] = useState('');
   const [ouvert, setOuvert] = useState<string | null>(null);
   const [fichier, setFichier] = useState<File | null>(null);
+  const [releves, setReleves] = useState<File | null>(null);
 
   const loc = lang === 'sv' ? 'sv-SE' : lang === 'en' ? 'en-GB' : 'fr-FR';
   const eur = (n: any) => n === null || n === undefined ? '—' : (Number(n) || 0).toLocaleString(loc, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
@@ -85,6 +86,35 @@ export default function MarcheCroissancePage() {
       if (!r.ok) throw new Error(r.erreur || r.error || 'Import impossible');
       say(r.deja ? t('importDeja') : remplir(t('importOk'), { n: r.points, t: r.termes.join(', ') }));
       setFichier(null);
+      await charger();
+    } catch (e: any) { say(e?.message || 'Erreur'); }
+    finally { setBusy(false); }
+  }
+
+  async function importerReleves() {
+    if (!releves) return;
+    setBusy(true);
+    try {
+      const contenu = await releves.text();
+      const r = await adminFetch('/api/growth/marche/concurrents', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fichier: releves.name, contenu }),
+      }).then(x => x.json());
+      if (!r.ok) throw new Error(r.erreur || r.error || 'Import impossible');
+      say(r.deja ? t('importDeja') : remplir(t('relevesOk'), { n: r.lignes, c: r.concurrents.join(', ') }));
+      setReleves(null);
+      await charger();
+    } catch (e: any) { say(e?.message || 'Erreur'); }
+    finally { setBusy(false); }
+  }
+
+  async function validerConcurrent(code: string, valide: boolean) {
+    setBusy(true);
+    try {
+      const r = await adminFetch('/api/growth/marche/concurrents/valider', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, valide }),
+      }).then(x => x.json());
+      if (!r.ok) throw new Error(r.erreur || r.error || 'Erreur');
       await charger();
     } catch (e: any) { say(e?.message || 'Erreur'); }
     finally { setBusy(false); }
@@ -168,7 +198,7 @@ export default function MarcheCroissancePage() {
                         {ouvert === o.id && (
                           <tr className="mi-detail"><td colSpan={8}>
                             <div style={{ display: 'grid', gap: 6, padding: '6px 0' }}>
-                              <div><b>{t('concurrence')}</b> : {typeof s.concurrence === 'string' ? s.concurrence : t('aVenir')} · <b>{t('saisonnalite')}</b> : {s.saison ? `${jour(s.saison.date_pic)} · ${t('limiteStock')} ${jour(s.saison.date_limite_stock)} · ${t('derniereTournee')} ${jour(s.saison.derniere_tournee)}` : t('aVenir')}</div>
+                              <div><b>{t('concurrence')}</b> : {s.concurrence && typeof s.concurrence === 'object' ? `${s.concurrence.concurrents ?? 0} · ${s.concurrence.prix_median_eur != null ? eur(s.concurrence.prix_median_eur) : s.concurrence.enseigne || '—'}` : t('aVenir')} · <b>{t('saisonnalite')}</b> : {s.saison ? `${jour(s.saison.date_pic)} · ${t('limiteStock')} ${jour(s.saison.date_limite_stock)} · ${t('derniereTournee')} ${jour(s.saison.derniere_tournee)}` : t('aVenir')}</div>
                               {s.saison?.sujets?.length > 0 && <div className="mi-chips">{s.saison.sujets.map((x: any) => <span key={x.cle} className="mi-chip">{x.produit || x.cle} · {x.catalogue}{x.profil ? ` · ×${x.profil.coefficient_a_la_fete}` : ''}</span>)}</div>}
                               <div><b>{t('rentabilite')}</b> : {s.rentabilite?.hypotheses} ({s.rentabilite?.origine_marge})</div>
                               <pre>{JSON.stringify(s.demande?.par_source || {}, null, 2)}</pre>
@@ -211,6 +241,51 @@ export default function MarcheCroissancePage() {
                 ))}
               </div>
             </>
+          )}
+        </div>
+
+        <div className="sc-card" style={{ overflow: 'hidden' }}>
+          {entete(t('conc'))}
+          <div className="mi-note">{t('concAide')}</div>
+          <div className="mi-sources">
+            {(data?.concurrents || []).map((c: any) => (
+              <div key={c.code}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                  <b style={{ color: T.ink }}>{c.nom}</b>
+                  <span className="sc-badge" style={badge(c.valide ? 'green' : 'gray')}>{c.valide ? t('valide') : t('propose')}</span>
+                </div>
+                <div style={{ color: T.muted, marginTop: 4 }}>{c.pays} · {c.role}{c.url ? <> · <a href={c.url} target="_blank" rel="noopener noreferrer">{c.url.replace(/^https:\/\//, '')}</a></> : null}</div>
+                {c.positionnement && <div style={{ marginTop: 4 }}>{c.positionnement}</div>}
+                <div style={{ marginTop: 4, color: c.collecte_auto_statut === 'interdite' ? '#b42318' : T.muted }}>
+                  {c.collecte_auto_statut === 'interdite' ? t('collecteInterdite') : c.collecte_auto_statut === 'non_evaluee' ? t('collecteNonEvaluee') : c.collecte_auto_statut}
+                </div>
+                <div className="mi-actions" style={{ marginTop: 6 }}>
+                  <button className="sc-btn sc-btn-secondary" style={{ padding: '2px 8px', fontSize: 11.5 }} disabled={busy} onClick={() => validerConcurrent(c.code, !c.valide)}>
+                    {c.valide ? t('retirer') : t('valider')}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="mi-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', padding: '12px 15px', borderTop: `1px solid ${T.borderFaint}` }}>
+            <input type="file" accept=".csv,text/csv" onChange={e => setReleves(e.target.files?.[0] || null)} />
+            <button className="sc-btn sc-btn-primary" onClick={importerReleves} disabled={!releves || busy}><span className="ms">upload</span>{t('importerReleves')}</button>
+          </div>
+          {!!(data?.observations || []).length && (
+            <div className="sc-scroll-x">
+              <table className="sc-table sc-stack">
+                <thead><tr><th>{t('dernierReleve')}</th><th>{t('sujet')}</th><th>Prix</th><th>{t('livraison')}</th><th>{t('verifie')}</th></tr></thead>
+                <tbody>{data.observations.slice(0, 30).map((o: any, i: number) => (
+                  <tr key={o.competitor_code + o.type + o.libelle + i}>
+                    <td data-label={t('dernierReleve')}>{o.competitor_nom} <span className="mi-chip">{o.type}</span>{o.nouveaute ? <span className="mi-chip">{t('t_nouveaute_suede')}</span> : null}</td>
+                    <td data-label={t('sujet')}>{o.url ? <a href={o.url} target="_blank" rel="noopener noreferrer">{o.libelle}</a> : o.libelle}{o.disponible === false ? ' · ✕' : ''}</td>
+                    <td data-label="Prix" className="sc-num">{o.prix_eur !== null ? eur(o.prix_eur) : '—'}{o.prix_barre_eur !== null && o.prix_barre_eur !== undefined ? <> <s style={{ color: T.muted }}>{eur(o.prix_barre_eur)}</s></> : null}</td>
+                    <td data-label={t('livraison')}>{o.frais_livraison_eur !== null && o.frais_livraison_eur !== undefined ? eur(o.frais_livraison_eur) : '—'}{o.seuil_livraison_eur !== null && o.seuil_livraison_eur !== undefined ? ` · ≥ ${eur(o.seuil_livraison_eur)}` : ''}</td>
+                    <td data-label={t('verifie')}>{jour(o.observe_le)}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
           )}
         </div>
 
