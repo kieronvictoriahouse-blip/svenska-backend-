@@ -394,3 +394,10 @@ test('S08 : jeton signé, portée limitée, expiration, révocation ; saisies id
   const f = jet.fusionner(new Set(['abc12345']), [s1.saisie, { ...s1.saisie, cleClient: 'zzz99999' }, { ...s1.saisie, cleClient: 'zzz99999' }]);
   assert.deepEqual([f.nouvelles.length, f.doublons], [1, 2]);
 });
+
+test('S01 : sans aucune DLUO saisie, le risque de péremption est inconnu, jamais 0 €', () => {
+  const val = S('stock/valeur.ts');
+  assert.equal(val.peremptionConnue({ unitesStock: 386, unitesAvecDluo: 0 }), false, 'cas réel du 7/12 : 0 % de DLUO');
+  assert.equal(val.peremptionConnue({ unitesStock: 386, unitesAvecDluo: 40 }), true, 'couverture partielle : estimation, couverture affichée');
+  assert.equal(val.peremptionConnue({ unitesStock: 0, unitesAvecDluo: 0 }), true, 'stock vide : 0 € est exact');
+});

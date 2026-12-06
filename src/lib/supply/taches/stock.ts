@@ -4,8 +4,8 @@ import { jourDe, reglagesPie, type ReglagesPie } from '@/lib/growth/moteurs/pie/
 import { chargerDonneesPie } from '@/lib/growth/moteurs/pie/donnees';
 import type { ContexteTache, ResultatTache, Tache } from '@/lib/growth/types';
 import { categoriser } from '@/lib/mouvements';
-import { ajouterJours, estime, REGLE_VERSION } from '../commun';
-import { agePlusAncien, capitalParAge, lancementsEpuises, risquePeremption, stockDormant } from '../stock/valeur';
+import { ajouterJours, estime, manquant, REGLE_VERSION } from '../commun';
+import { agePlusAncien, capitalParAge, lancementsEpuises, peremptionConnue, risquePeremption, stockDormant } from '../stock/valeur';
 import { ecrireFaits, mesure, remplacerDerivee, supplyDb, toutLire, verifier } from '../db';
 import { erreurs } from '../prevision/scenarios';
 import { calculerDisponibilite, calculerScenarios, HORIZON_ERREUR, lundi, mouvementsParProduit, ventesSemaine } from '../stock/calcul';
@@ -134,7 +134,8 @@ const scenariosDemande: Tache = async (ctx) => {
       periodeFin: res.aujourdhui, detail: { unites_sans_cout: capital.total.unitesSansCout, tranches: capital.tranches, produits: capital.parProduit.slice(0, 20) } },
     { domaine: 'stock', cle: 'stock.valeur_dormante_60j', valeur: estime(dormant.total.minor, 'S01 × PIE', 'C'), quantite: dormant.total.unites,
       periodeFin: res.aujourdhui, detail: { unites_sans_cout: dormant.total.unitesSansCout, produits: dormant.liste.slice(0, 20) } },
-    { domaine: 'stock', cle: 'stock.valeur_risque_peremption', valeur: estime(peremption.total.minor, 'PIE péremption × coût', 'C'), quantite: peremption.total.unites,
+    { domaine: 'stock', cle: 'stock.valeur_risque_peremption', quantite: peremption.total.unites,
+      valeur: peremptionConnue(peremption) ? estime(peremption.total.minor, 'PIE péremption × coût', 'C') : manquant('aucune DLUO saisie (growth.stock_lots)'),
       periodeFin: res.aujourdhui, detail: { unites_sans_cout: peremption.total.unitesSansCout, couverture_dluo: peremption.couvertureDluo,
         unites_avec_dluo: peremption.unitesAvecDluo, unites_stock: peremption.unitesStock, produits: peremption.liste.slice(0, 20) } },
     mesure('stock', 'stock.lancements_epuises', lancements.length, 'S01 écoulement des lots', 'B',

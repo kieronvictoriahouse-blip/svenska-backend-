@@ -387,6 +387,7 @@ function Outils() {
   const [h, setH] = useState<Record<string, string>>({
     tauxAchat: '0.60', tauxFraisPaiement: '0.0257', tauxExpedition: '0.05', tauxEmballage: '0.02',
     chargesFixesMensuelles: '150', panierMoyen: '35', valeurTournee: '750', minutesPreparationCommande: '6',
+    tauxPortEntrant: '0.149', coutFixeTourneeEur: '76.39',
   });
   const [sim, setSim] = useState<any>(null);
   const [err, setErr] = useState('');
@@ -397,7 +398,7 @@ function Outils() {
   }
   async function simuler() {
     setErr('');
-    try { setSim(await appel('/api/supply/outils', { method: 'POST', body: JSON.stringify({ outil: 'simulation', hypotheses: Object.fromEntries(Object.entries(h).map(([k, v]) => [k, Number(String(v).replace(',', '.'))])) }) })); }
+    try { setSim(await appel('/api/supply/outils', { method: 'POST', body: JSON.stringify({ outil: 'simulation', hypotheses: Object.fromEntries(Object.entries(h).map(([k, v]) => [k, String(v).trim() === '' ? null : Number(String(v).replace(',', '.'))])) }) })); }
     catch (e: any) { setErr(e.message); }
   }
   return (
@@ -417,21 +418,23 @@ function Outils() {
         )}
       </Carte>
       <Carte titre="Simulation par niveau de chiffre d’affaires (S12)">
-        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Valeurs préremplies = hypothèses à remplacer par vos chiffres (seul le taux Stripe 2,57 % est mesuré).</p>
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Valeurs préremplies = hypothèses à remplacer par vos chiffres. Mesurés : Stripe 2,57 %, port entrant 14,9 % (tournée du 11/11). coutFixeTourneeEur = 500 kr + 130 km × 2,5 kr ÷ 10,8 (hors cotisations). Vider un champ facultatif = poste « non modélisé ».</p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 6 }}>
           {Object.keys(h).map(k => <label key={k} style={{ fontSize: 12 }}>{k}<br /><input style={{ ...champ, width: '100%' }} value={h[k]} onChange={e => setH({ ...h, [k]: e.target.value })} /></label>)}
         </div>
         <button style={{ ...boutonPlein, marginTop: 8 }} onClick={simuler}>Simuler</button>
         {sim && (
           <div style={{ overflowX: 'auto' }}><table style={{ ...table, marginTop: 8 }}>
-            <thead><tr><th style={th}>CA / mois</th><th style={th}>Commandes</th><th style={th}>Tournées</th><th style={th}>URSSAF</th><th style={th}>Marge contributive</th><th style={th}>Résultat</th><th style={th}>Alertes</th></tr></thead>
+            <thead><tr><th style={th}>CA / mois</th><th style={th}>Commandes</th><th style={th}>Tournées</th><th style={th}>Logistique entrante</th><th style={th}>URSSAF</th><th style={th}>Marge contributive</th><th style={th}>Résultat</th><th style={th}>Alertes</th></tr></thead>
             <tbody>{sim.resultats.map((r: any) => (
-              <tr key={r.caMensuel}><td style={td}>{eur(r.caMensuel)}</td><td style={td}>{r.commandesMois}</td><td style={td}>{r.tourneesMois}</td><td style={td}>{eur(r.urssafMois)}</td>
+              <tr key={r.caMensuel}><td style={td}>{eur(r.caMensuel)}</td><td style={td}>{r.commandesMois}</td><td style={td}>{r.tourneesMois}</td>
+                <td style={td}>{r.logistiqueEntranteMois == null ? 'non modélisée' : eur(r.logistiqueEntranteMois)}</td><td style={td}>{eur(r.urssafMois)}</td>
                 <td style={td}>{eur(r.margeContributiveMois)}</td><td style={td}><b>{eur(r.resultatMois)}</b></td>
-                <td style={td}>{r.alertes.map((a: any) => <div key={a.code} style={{ fontSize: 11.5 }}>{a.message}</div>)}</td></tr>
+                <td style={td}>{r.alertes.map((a: any) => <div key={a.code + a.regle} style={{ fontSize: 11.5 }}>{a.message}</div>)}</td></tr>
             ))}</tbody>
           </table></div>
         )}
+        {sim?.resultats?.[0]?.nonModelise?.length > 0 && <p style={{ fontSize: 12, color: T.text3, margin: '6px 0 0' }}>Non compté : {sim.resultats[0].nonModelise.join(' ; ')}.</p>}
       </Carte>
       <Acheteur />
     </>

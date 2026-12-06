@@ -13,6 +13,7 @@ export const dynamic = 'force-dynamic';
    Chaque simulation est gardée (supply.simulations) pour être retrouvée. */
 
 const nombre = (v: unknown, min: number, max: number) => {
+  if (v === null || v === undefined || v === '') return null;   // un champ vide n'est jamais 0
   const n = Number(v);
   return Number.isFinite(n) && n >= min && n <= max ? n : null;
 };
@@ -50,6 +51,13 @@ export async function POST(req: NextRequest) {
     for (const [k, min, max] of champs) {
       const n = nombre(h[k], min, max);
       if (n === null) return reponse({ error: 'hypothèse manquante ou invalide : ' + k }, 400);
+      (hyp as any)[k] = n;
+    }
+    // Facultatives : absentes, le poste est listé « non modélisé » (jamais compté 0 en silence).
+    for (const [k, min, max] of [['tauxPortEntrant', 0, 1], ['coutFixeTourneeEur', 0, 10_000]] as const) {
+      if (h[k] === undefined || h[k] === null || h[k] === '') continue;
+      const n = nombre(h[k], min, max);
+      if (n === null) return reponse({ error: 'hypothèse invalide : ' + k }, 400);
       hyp[k] = n;
     }
     const niveaux: number[] = Array.isArray(c.niveaux) && c.niveaux.length

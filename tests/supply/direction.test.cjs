@@ -120,3 +120,15 @@ test('S13 : bloc du matin, champs additifs S01/S05/S06/S10, estimations signalé
   for (const k of ['jour', 'caVeilleMinor', 'caMoisMinor', 'contributionMoisMinor', 'disponiblePrudentMinor', 'provisionUrssafMinor', 'budgetAchatMinor', 'rupturesImminentes', 'stocksDormants', 'anomaliesOuvertes', 'manquants']) assert.ok(k in b, k);
   assert.deepEqual(dir.faitCite({ id: 9, cle: 'x', montant_minor: '120', quantite: null, statut: 'reel', source: 's', maj_le: 'm' }).minor, 120);
 });
+
+test('S12 : port entrant et coût fixe des tournées comptés, ou déclarés « non modélisés »', () => {
+  const sans = sim.simuler(5000, h, sim.REGLES_2026, '2026-12-07');
+  assert.equal(sans.logistiqueEntranteMois, null);
+  assert.ok(sans.nonModelise.some(x => /port Suède/.test(x)) && sans.nonModelise.some(x => /tournées/.test(x)));
+  const avec = sim.simuler(5000, { ...h, tauxPortEntrant: 0.149, coutFixeTourneeEur: 76.39 }, sim.REGLES_2026, '2026-12-07');
+  // 5 000 € × 0,36 = 1 800 € d'achats → 3 tournées de 750 € ; port 268,20 € + 3 × 76,39 €.
+  assert.equal(avec.tourneesMois, 3);
+  assert.equal(avec.logistiqueEntranteMois, 497.37);
+  assert.equal(Math.round((sans.margeContributiveMois - avec.margeContributiveMois) * 100) / 100, 497.37);
+  assert.ok(!avec.nonModelise.some(x => /port Suède|tournées/.test(x)));
+});

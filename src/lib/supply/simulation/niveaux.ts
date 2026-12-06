@@ -46,6 +46,10 @@ export type Hypotheses = {
   panierMoyen: number;
   valeurTournee: number;      // montant d'achat par tournée
   minutesPreparationCommande: number;
+  /** Port Suède → France ÷ valeur des marchandises (mesuré 14,9 % le 11/11/2026). Absent = non modélisé. */
+  tauxPortEntrant?: number | null;
+  /** Coût fixe d'une tournée : rémunération + kilométrage (S12 acheteuse). Absent = non modélisé. */
+  coutFixeTourneeEur?: number | null;
 };
 
 export type Simulation = {
@@ -54,6 +58,8 @@ export type Simulation = {
   commandesMois: number;
   achatsMois: number;
   tourneesMois: number;
+  /** Port entrant + coût fixe des tournées ; null quand aucun des deux n'est fourni. */
+  logistiqueEntranteMois: number | null;
   heuresPreparationMois: number;
   urssafMois: number;
   margeContributiveMois: number;
@@ -76,7 +82,14 @@ export function simuler(caMensuel: number, h: Hypotheses, regles = REGLES_2026, 
   const achats = ca * h.tauxAchat;
   const urssaf = ca * (regles.urssaf_ventes.valeur + regles.cfp_commercant.valeur);
   const variables = ca * (h.tauxFraisPaiement + h.tauxExpedition + h.tauxEmballage);
-  const marge = ca - achats - variables - urssaf;
+  const tournees = h.valeurTournee > 0 ? Math.ceil(achats / h.valeurTournee) : 0;
+  const port = h.tauxPortEntrant == null ? null : achats * h.tauxPortEntrant;
+  const fixeTournees = h.coutFixeTourneeEur == null ? null : tournees * h.coutFixeTourneeEur;
+  const logistique = port === null && fixeTournees === null ? null : (port ?? 0) + (fixeTournees ?? 0);
+  const marge = ca - achats - variables - urssaf - (logistique ?? 0);
+  const nonModelise = [...NON_MODELISE,
+    ...(port === null ? ['port Suède → France (fournir tauxPortEntrant)'] : []),
+    ...(fixeTournees === null ? ['rémunération et kilométrage des tournées (fournir coutFixeTourneeEur)'] : [])];
   const alertes: Simulation['alertes'] = [];
   if (an > regles.franchise_tva_seuil.valeur) {
     alertes.push({ code: 'tva', regle: 'franchise_tva_seuil',
@@ -103,14 +116,15 @@ export function simuler(caMensuel: number, h: Hypotheses, regles = REGLES_2026, 
     caMensuel: ca, caAnnuel: an,
     commandesMois: Math.round(commandes),
     achatsMois: r2(achats),
-    tourneesMois: h.valeurTournee > 0 ? Math.ceil(achats / h.valeurTournee) : 0,
+    tourneesMois: tournees,
+    logistiqueEntranteMois: logistique === null ? null : r2(logistique),
     heuresPreparationMois: r2(commandes * h.minutesPreparationCommande / 60),
     urssafMois: r2(urssaf),
     margeContributiveMois: r2(marge),
     resultatMois: r2(marge - h.chargesFixesMensuelles),
     alertes,
     reglesUtilisees: ['urssaf_ventes', 'cfp_commercant', 'franchise_tva_seuil', 'franchise_tva_majore', 'micro_plafond_ventes', 'aic_seuil'],
-    nonModelise: [...NON_MODELISE],
+    nonModelise,
   };
 }
 
