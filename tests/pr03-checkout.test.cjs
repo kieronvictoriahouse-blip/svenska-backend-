@@ -17,25 +17,33 @@ const accepted = {
 };
 const requestBody = { items: defaultItems, delivery_mode: 'mondial_relay', relay_point_id: 'fixture', relay_point_pays: 'FR' };
 
-function fixture({ products = [classic, second], promo = null, mismatch = false } = {}) {
-  const traces = { sessions: [], orders: [], coupons: [], expired: [], updates: [] };
+function fixture({ products = [classic, second], promo = null, mismatch = false, tentatives = false } = {}) {
+  const traces = { sessions: [], orders: [], coupons: [], expired: [], updates: [], reprises: [] };
+  const registre = new Map();
+  let sessionCreee;
+
   class Stripe {
     coupons = { create: async (coupon) => {
       traces.coupons.push(coupon);
       return { id: 'coupon-fixture' };
     } };
     checkout = { sessions: {
-      create: async (payload) => {
-        traces.sessions.push(payload);
+      create: async (payload, options) => {
+        traces.sessions.push({ ...payload, options });
         const subtotal = payload.line_items.reduce((sum, line) => sum + line.quantity * line.price_data.unit_amount, 0);
         const shipping = payload.shipping_options[0].shipping_rate_data.fixed_amount.amount;
         const discount = traces.coupons[0]?.amount_off || 0;
-        return {
-          id: 'session-fixture', url: 'https://stripe.example.invalid/session',
+        sessionCreee = {
+          id: 'session-fixture', status: 'open', url: 'https://stripe.example.invalid/session',
           currency: payload.line_items[0].price_data.currency,
           amount_subtotal: subtotal, amount_total: subtotal - discount + shipping + Number(mismatch),
           total_details: { amount_discount: discount, amount_shipping: shipping, amount_tax: 0 },
         };
+        return sessionCreee;
+      },
+      retrieve: async (id) => {
+        traces.reprises.push(id);
+        return sessionCreee;
       },
       expire: async (id) => { traces.expired.push(id); },
     } };
@@ -44,6 +52,7 @@ function fixture({ products = [classic, second], promo = null, mismatch = false 
     'next/server': { NextResponse: Response },
     stripe: Stripe,
     crypto: require('node:crypto'),
+    'node:crypto': require('node:crypto'),
     '@/lib/secret-interne': {},
     '@/lib/boutique': { BOUTIQUE_DEFAUT: 'sc', boutiqueDeRequete: () => 'sc', configBoutique: async () => ({}) },
     '@/lib/seuil-ue': {},
@@ -53,9 +62,49 @@ function fixture({ products = [classic, second], promo = null, mismatch = false 
     '@/lib/panier-dispo': { verifierPanier: async () => [] },
     '@/lib/supabase': { supabaseAdmin: {
       from(table) {
+        if (table === 'conversion_checkout_attempts') {
+          return {
+            insert: (row) => ({
+              select: () => ({
+                single: async () => {
+                  const active = [...registre.values()].some((tentative) =>
+                    tentative.cart_id === row.cart_id && tentative.boutique_id === row.boutique_id &&
+                    tentative.is_test === row.is_test &&
+                    ['creating', 'open', 'pending', 'reconciliation'].includes(tentative.status));
+                  if (active || registre.has(row.id)) return { error: { code: '23505' } };
+                  const tentative = { ...row, status: 'creating', stripe_session_id: null };
+                  registre.set(row.id, tentative);
+                  return { data: tentative };
+                },
+              }),
+            }),
+            select: () => ({
+              eq: (_key, id) => ({ maybeSingle: async () => ({ data: registre.get(id) ?? null }) }),
+            }),
+            update: (values) => ({
+              eq: (_key, id) => ({
+                in: (_column, statuses) => ({
+                  select: async () => {
+                    const initial = registre.get(id);
+                    if (!initial || !statuses.includes(initial.status)) return { data: [] };
+                    registre.set(id, { ...initial, ...values });
+                    return { data: [{ id }] };
+                  },
+                }),
+              }),
+            }),
+          };
+        }
         if (table === 'orders') {
           return {
-            select: () => ({ count: 0 }),
+            select: (_fields, options) => options?.head ? { count: traces.orders.length } : {
+              eq: (_key, id) => ({
+                maybeSingle: async () => ({
+                  data: traces.orders.some((row) => row.conversion_attempt_id === id)
+                    ? { id: attemptId, order_number: 'SD-TEST' } : null,
+                }),
+              }),
+            },
             insert: (row) => {
               traces.orders.push(row);
               return { select: () => ({ single: async () => ({ data: { id: attemptId, order_number: 'SD-TEST' } }) }) };
@@ -90,7 +139,7 @@ function fixture({ products = [classic, second], promo = null, mismatch = false 
     }).outputText;
     vm.runInNewContext(code, {
       exports, URL,
-      process: { env: { STRIPE_SECRET_KEY: 'stripe-fixture' } },
+      process: { env: { STRIPE_SECRET_KEY: 'stripe-fixture', CONVERSION_CHECKOUT_ATTEMPTS: tentatives ? '1' : '0' } },
       console: { log() {}, warn() {}, error() {} },
       require(name) {
         if (Object.hasOwn(modules, name)) return modules[name];
@@ -148,6 +197,10 @@ test('PR03 : un changement de montant demande une nouvelle confirmation avant br
   assert.equal(result.code, 'QUOTE_CHANGED');
   assert.equal(result.devis.subtotalMinor, 2899);
   assert.equal(result.devis.totalMinor, 3389);
+  assert.deepEqual(result.lines, [
+    { product_id: classic.id, quantity: 1, variant: null, unitMinor: 459, totalMinor: 459 },
+    { product_id: second.id, quantity: 2, variant: null, unitMinor: 1220, totalMinor: 2440 },
+  ]);
   assert.equal(traces.sessions.length, 0);
   assert.equal(traces.orders.length, 0);
 });
@@ -169,4 +222,47 @@ test('PR03 : les anciens clients peuvent continuer à obtenir une session sans c
   assert.equal(response.status, 200);
   assert.equal(traces.orders[0].total, 29);
   assert.equal(traces.sessions.length, 1);
+});
+
+const identite = {
+  id: 'b6f587f2-ca90-415a-88bb-093b706c91c5',
+  cartId: '51a0c7fe-1732-4c93-b9e3-1d3cb2f8bdc2',
+  revision: 'version-fixture',
+};
+const tentativeBody = { ...requestBody, devis_accepte: accepted, checkout_attempt: identite };
+
+test('PR04 : relancer une même tentative rouvre sa session sans autre création Stripe', async () => {
+  const { commander, traces } = fixture({ tentatives: true });
+  const first = await commander(tentativeBody);
+  assert.equal(first.status, 200);
+  const retry = await commander(tentativeBody);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), await first.json());
+  assert.equal(traces.orders.length, 1);
+  assert.equal(traces.orders[0].conversion_attempt_id, identite.id);
+  assert.equal(traces.sessions.length, 1);
+  assert.equal(traces.sessions[0].options.idempotencyKey, 'conversion:' + identite.id + ':session');
+  assert.deepEqual(traces.reprises, ['session-fixture']);
+});
+
+test('PR04 : deux révisions du même panier ne produisent pas chacune une session payable', async () => {
+  const { commander, traces } = fixture({ tentatives: true });
+  assert.equal((await commander(tentativeBody)).status, 200);
+  const response = await commander({
+    ...tentativeBody,
+    checkout_attempt: { ...identite, id: '169a72a3-4f11-4aa3-93ea-f31d98d51c1e', revision: 'autre-revision' },
+  });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, 'CHECKOUT_ACTIVE');
+  assert.equal(traces.sessions.length, 1);
+  assert.equal(traces.orders.length, 1);
+});
+
+test('PR04 : désactivé par défaut, le nouveau flux ne crée ni commande ni session', async () => {
+  const { commander, traces } = fixture();
+  const response = await commander(tentativeBody);
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, 'CHECKOUT_ATTEMPTS_UNAVAILABLE');
+  assert.equal(traces.sessions.length, 0);
+  assert.equal(traces.orders.length, 0);
 });

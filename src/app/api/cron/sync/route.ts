@@ -30,14 +30,18 @@ export async function GET(req: NextRequest) {
   const call = async (path: string) => {
     try {
       const res = await fetch(`${base}${path}`, { method: 'POST', headers });
-      const corps = await res.json().catch(() => ({ error: `réponse illisible (HTTP ${res.status})` }));
-      if (!res.ok || corps?.error) {
-        await logSystemEvent({ source: 'cron-sync', message: `${path} en échec (HTTP ${res.status})`, context: { erreur: corps?.error } });
+      const body = await res.json().catch(() => null);
+      const ok = res.ok && body != null && !body.error && body.ok !== false;
+      if (!ok) {
+        await logSystemEvent({
+          source: 'cron-sync', message: `${path} en échec`,
+          context: { statutHttp: res.status },
+        });
       }
-      return corps;
-    } catch (e: any) {
-      await logSystemEvent({ source: 'cron-sync', message: `${path} injoignable`, error: e });
-      return { error: e?.message || String(e) };
+      return { ok, body: body ?? { error: 'Réponse de synchronisation illisible' } };
+    } catch {
+      await logSystemEvent({ source: 'cron-sync', message: `${path} injoignable` });
+      return { ok: false, body: { error: 'Service de synchronisation indisponible' } };
     }
   };
 
@@ -48,5 +52,9 @@ export async function GET(req: NextRequest) {
   // Puis le relevé Stripe de la veille : Odoo y lettre les paiements.
   const releveStripe = await call('/api/odoo/releve-stripe');
 
-  return NextResponse.json({ ok: true, ranAt: new Date().toISOString(), reconcile, accounting, odoo, releveStripe });
+  const ok = [reconcile, accounting, odoo, releveStripe].every((etape) => etape.ok);
+  return NextResponse.json({
+    ok, ranAt: new Date().toISOString(),
+    reconcile: reconcile.body, accounting: accounting.body, odoo: odoo.body, releveStripe: releveStripe.body,
+  }, { status: ok ? 200 : 502 });
 }

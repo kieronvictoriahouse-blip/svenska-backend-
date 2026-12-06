@@ -130,6 +130,7 @@ test('PR01 : checkout de test sans clé de test ne peut pas utiliser la clé liv
       '@/lib/promo': {},
       '@/lib/conversion/devis': {},
       '@/lib/conversion/preuve-devis': {},
+      '@/lib/conversion/tentative': {},
       '@/lib/precommande': {},
       crypto: {},
       '@/lib/secret-interne': {},
@@ -146,4 +147,27 @@ test('PR01 : checkout de test sans clé de test ne peut pas utiliser la clé liv
   assert.equal(result.status, 500);
   assert.equal((await result.json()).code, 'SERVER_ERROR');
   assert.equal(stripeInitialise, false);
+});
+
+test('PR04 : le cron remonte un échec partiel sans omettre les étapes suivantes', async () => {
+  const etapes = [];
+  const erreurs = [];
+  const { GET } = loadRoute('cron/sync', {
+    env: { CRON_SECRET: 'secret-fixture' },
+    modules: { '@/lib/system-events': { logSystemEvent: async (event) => erreurs.push(event) } },
+    fetch: async (url) => {
+      const path = new URL(url).pathname;
+      etapes.push(path);
+      return Response.json(path === '/api/accounting/sync' ? { ok: false } : { ok: true });
+    },
+  });
+  const result = await GET({
+    headers: new Headers({ authorization: 'Bearer secret-fixture' }),
+    nextUrl: { origin: 'http://127.0.0.1' },
+  });
+  assert.equal(result.status, 502);
+  assert.equal((await result.json()).ok, false);
+  assert.equal(etapes.length, 4);
+  assert.equal(erreurs.length, 1);
+  assert.match(erreurs[0].message, /accounting/);
 });

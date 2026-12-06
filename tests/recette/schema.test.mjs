@@ -66,6 +66,26 @@ test('rejoue le schéma historique et son delta sur un Postgres de recette vierg
     { price: '16.80', frais: true, stock: 3 },
   ]);
 
+  const panier = '51a0c7fe-1732-4c93-b9e3-1d3cb2f8bdc2';
+  const tentativeA = 'b6f587f2-ca90-415a-88bb-093b706c91c5';
+  const tentativeB = '169a72a3-4f11-4aa3-93ea-f31d98d51c1e';
+  const insererTentative = (id, revision) => db.query(
+    'INSERT INTO public.conversion_checkout_attempts ' +
+    '(id, boutique_id, is_test, cart_id, cart_revision, request_hash, expires_at) ' +
+    "VALUES ($1, 'sc', TRUE, $2, $3, repeat('a',64), now() + interval '3 hours')",
+    [id, panier, revision],
+  );
+  await insererTentative(tentativeA, 'fixture-a');
+  await assert.rejects(() => insererTentative(tentativeB, 'fixture-b'), { code: '23505' });
+  await db.query("UPDATE public.conversion_checkout_attempts SET status = 'paid' WHERE id = $1", [tentativeA]);
+  await assert.rejects(() => insererTentative(tentativeB, 'fixture-a'), { code: '23505' });
+  await insererTentative(tentativeB, 'fixture-b');
+  const droitsTentatives = await db.query(
+    "SELECT has_table_privilege('anon', 'public.conversion_checkout_attempts', 'SELECT') AS read_public, " +
+    "has_table_privilege('service_role', 'public.conversion_checkout_attempts', 'UPDATE') AS update_service",
+  );
+  assert.deepEqual(droitsTentatives.rows, [{ read_public: false, update_service: true }]);
+
   const permissions = await db.query(
     "SELECT has_column_privilege('anon', 'public.products', 'cost_price', 'SELECT') AS cost_visible",
   );

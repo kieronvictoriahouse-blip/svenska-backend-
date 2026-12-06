@@ -2,8 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { supabaseAdmin } from '@/lib/supabase';
 import { livraisonBoutique, PAYS_FRAIS } from '@/lib/shipping';
-import { calculerTotauxDevis, tariferLigneDevis, type RefusDevis } from '@/lib/conversion/devis';
+import { calculerTotauxDevis, tariferLigneDevis, type LigneDevis, type RefusDevis } from '@/lib/conversion/devis';
 import { correspondAuDevis, lireDevisAccepte, sessionRespecteDevis } from '@/lib/conversion/preuve-devis';
+import {
+  cleStripeTentative, empreinteTentative, enregistrerEvenementTentative, enregistrerSessionTentative,
+  lireIdentiteTentative, reserverTentative,
+} from '@/lib/conversion/tentative';
 import { evaluatePromo, PromoRefusal } from '@/lib/promo';
 import { precommandeActive, SUFFIXE_PRECOMMANDE } from '@/lib/precommande';
 import crypto from 'crypto';
@@ -164,12 +168,23 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const at = new Date();
     const { items, customer_token, delivery_mode, promo_code, customer_note, relay_point_id, relay_point_name, relay_point_address, relay_point_pays, relay_carrier_uuid } = body;
+    const identiteTentative = body.checkout_attempt == null ? null : lireIdentiteTentative(body.checkout_attempt);
     let { customer_email } = body;
     const langClient = ['fr', 'en', 'sv'].includes(body.lang) ? body.lang : null;
     langue = langClient || 'fr';
     const devisAccepte = body.devis_accepte == null ? null : lireDevisAccepte(body.devis_accepte);
     if (body.devis_accepte != null && !devisAccepte) {
       return NextResponse.json({ error: ERREURS.devis[langue], code: 'QUOTE_INVALID' }, { status: 400, headers: CORS });
+    }
+    if (body.checkout_attempt != null && (!identiteTentative || !devisAccepte)) {
+      return NextResponse.json({ error: ERREURS.devis[langue], code: 'CHECKOUT_ATTEMPT_INVALID' }, {
+        status: 400, headers: CORS,
+      });
+    }
+    if (identiteTentative && process.env.CONVERSION_CHECKOUT_ATTEMPTS !== '1') {
+      return NextResponse.json({ error: ERREURS.serveur[langue], code: 'CHECKOUT_ATTEMPTS_UNAVAILABLE' }, {
+        status: 503, headers: CORS,
+      });
     }
     /* Email demandé dans le panier (relance des paniers abandonnés) :
        une adresse mal formée est refusée ici plutôt que de partir chez
@@ -275,6 +290,7 @@ export async function POST(req: NextRequest) {
     // Cadeaux du colis, dans les trois langues, pour le rappel chez Stripe.
     const cadeaux: Array<Record<Langue, string>> = [];
     const orderLines: Array<{ product_id: string; name: string; name_en?: string; name_sv?: string; qty: number; price: number; image_url?: string }> = [];
+    const lignesDevis: LigneDevis[] = [];
     let subtotalMinor = 0;
     /* Part du panier hors articles déjà en promotion : c'est la seule
        sur laquelle portent le code fidélité et le code ami. */
@@ -354,6 +370,7 @@ export async function POST(req: NextRequest) {
       const name_en  = (product.name_en || product.name_fr || '') + suffix + pre('en');
       const name_sv  = (product.name_sv || product.name_fr || '') + suffix + pre('sv');
 
+      lignesDevis.push(ligne);
       subtotalMinor += ligne.totalMinor;
       baseRemisableMinor += ligne.remisableMinor;
 
@@ -606,14 +623,35 @@ export async function POST(req: NextRequest) {
     if (devisAccepte && !correspondAuDevis(devisAccepte, devis, devise)) {
       return NextResponse.json({
         error: ERREURS.devis[langue], code: 'QUOTE_CHANGED', devis: { ...devis, currency: devise },
+        lines: lignesDevis.map(({ product_id, quantity, variant, unitMinor, totalMinor }) =>
+          ({ product_id, quantity, variant, unitMinor, totalMinor })),
       }, { status: 409, headers: CORS });
     }
     const shippingCost = depuisMinor(devis.shippingMinor, devise);
     const grandTotal = depuisMinor(devis.totalMinor, devise);
 
+    const reservation = identiteTentative ? await reserverTentative({
+      identite: identiteTentative,
+      boutique: b,
+      isTest: isTestMode,
+      empreinte: empreinteTentative({
+        devise, devis, orderLines, lineItems, customer_email, customerAddress, customerName,
+        relay_point_id, relay_point_name, relay_point_address, relay_carrier_uuid, customer_note,
+        promoCodeId, langue, langClient, newsletterOptIn: body.newsletter_optin === true,
+      }),
+      at,
+    }) : null;
+    if (reservation && !reservation.ok) {
+      return NextResponse.json({ error: ERREURS.devis[langue], code: reservation.code }, {
+        status: 409, headers: CORS,
+      });
+    }
+    const tentative = reservation?.tentative ?? null;
+
     // Créer la commande en statut pending AVANT Stripe
     const brouillon = {
       status:           'pending',
+      ...(tentative ? { conversion_attempt_id: tentative.id } : {}),
       customer_email:   customer_email || null,
       // Jeton du lien « reprendre mon panier » envoyé par la relance.
       ...(customer_email ? { recovery_token: (await import('@/lib/relance-panier')).jetonRelance() } : {}),
@@ -652,6 +690,12 @@ export async function POST(req: NextRequest) {
        paiement atterrissait hors du circuit normal. On retente sur un
        doublon de numéro ; sinon, on s'arrête ici, AVANT tout paiement. */
     let draftOrder: { id: string; order_number: string } | null = null;
+    if (tentative) {
+      const { data, error } = await supabaseAdmin.from('orders')
+        .select('id, order_number').eq('conversion_attempt_id', tentative.id).maybeSingle();
+      if (error) throw new Error('Lecture du brouillon indisponible');
+      draftOrder = data;
+    }
     for (let essai = 0; essai < 3 && !draftOrder; essai++) {
       const { data, error } = await supabaseAdmin
         .from('orders')
@@ -659,6 +703,12 @@ export async function POST(req: NextRequest) {
         .select('id, order_number')
         .single();
       if (!error && data) { draftOrder = data; break; }
+      if (error?.code === '23505' && tentative) {
+        const requete = await supabaseAdmin.from('orders')
+          .select('id, order_number').eq('conversion_attempt_id', tentative.id).maybeSingle();
+        if (requete.error) throw new Error('Rapprochement du brouillon indisponible');
+        if (requete.data) { draftOrder = requete.data; break; }
+      }
       console.error('[checkout] brouillon non créé', JSON.stringify({ essai, code: error?.code, message: error?.message }));
       if (error?.code !== '23505') break; // autre chose qu'un numéro en double : inutile d'insister
     }
@@ -667,6 +717,21 @@ export async function POST(req: NextRequest) {
     }
 
     const orderId = draftOrder.id;
+    if (tentative?.stripe_session_id) {
+      const session = await stripe.checkout.sessions.retrieve(tentative.stripe_session_id);
+      if (session.status === 'expired') {
+        await enregistrerEvenementTentative(session.id, 'expired');
+        return NextResponse.json({ error: ERREURS.devis[langue], code: 'CHECKOUT_ATTEMPT_CLOSED' }, {
+          status: 409, headers: CORS,
+        });
+      }
+      if (session.status !== 'open' || !session.url || !sessionRespecteDevis(session, devis, devise)) {
+        return NextResponse.json({ error: ERREURS.devis[langue], code: 'CHECKOUT_RECONCILIATION_REQUIRED' }, {
+          status: 409, headers: CORS,
+        });
+      }
+      return NextResponse.json({ url: session.url, order_id: orderId }, { headers: CORS });
+    }
 
     /* Paniers en cours : le panier suivi en direct est rattaché à sa
        commande, l'écran /admin/paniers suit ensuite son statut. Jamais
@@ -696,7 +761,7 @@ export async function POST(req: NextRequest) {
 
     const stripeCouponId = devis.discountMinor > 0 ? (await stripe.coupons.create({
       amount_off: devis.discountMinor, currency: cur, duration: 'once',
-    })).id : null;
+    }, tentative ? { idempotencyKey: cleStripeTentative(tentative.id, 'coupon') } : undefined)).id : null;
 
     let nomLivraison: string;
     if (isPickup) {
@@ -755,6 +820,7 @@ export async function POST(req: NextRequest) {
          Stripe de « sc » identique à l'octet près. */
       metadata: {
         order_id: orderId,
+        ...(tentative ? { conversion_attempt_id: tentative.id } : {}),
         ...(promoCodeId ? { promo_code_id: promoCodeId } : {}),
         ...(b !== BOUTIQUE_DEFAUT ? { boutique: b } : {}),
         /* Case « nouveautés » cochée dans le panier : l'inscription à la
@@ -772,11 +838,16 @@ export async function POST(req: NextRequest) {
       /* 3 h au lieu de 24 : l'expiration déclenche la 1re relance
          (webhook checkout.session.expired). Un client qui revient après
          repasse par le panier, qui recrée une session. */
-      expires_at: Math.floor(Date.now() / 1000) + 3 * 3600,
+      expires_at: tentative ? Math.floor(Date.parse(tentative.expires_at) / 1000) : Math.floor(Date.now() / 1000) + 3 * 3600,
       success_url: successUrl,
       cancel_url:  cancelUrl,
-    });
+    }, tentative ? { idempotencyKey: cleStripeTentative(tentative.id, 'session') } : undefined);
 
+    if (tentative && !await enregistrerSessionTentative(tentative.id, session.id)) {
+      return NextResponse.json({ error: ERREURS.serveur[langue], code: 'CHECKOUT_RECONCILIATION_REQUIRED' }, {
+        status: 503, headers: CORS,
+      });
+    }
     if (!session.url || (devisAccepte && !sessionRespecteDevis(session, devis, devise))) {
       console.error('[checkout] montant de session non vérifié', { orderId });
       // Aucun lien de paiement n'est exposé. Ce brouillon ne déclenche pas de relance.
@@ -786,6 +857,7 @@ export async function POST(req: NextRequest) {
       if (error) console.error('[checkout] devis non vérifié : enregistrement incomplet', { orderId });
       try {
         await stripe.checkout.sessions.expire(session.id);
+        if (tentative) await enregistrerEvenementTentative(session.id, 'expired');
       } catch {
         console.error('[checkout] devis non vérifié : expiration à rapprocher', { orderId });
       }

@@ -1,6 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { supabaseAdmin } from '@/lib/supabase';
+import { enregistrerEvenementTentative } from '@/lib/conversion/tentative';
+
+async function majTentative(session: Stripe.Checkout.Session, statut: 'paid' | 'pending' | 'expired' | 'failed') {
+  if (!session.metadata?.conversion_attempt_id) return true;
+  try {
+    await enregistrerEvenementTentative(session.id, statut);
+    return true;
+  } catch {
+    console.error('[webhook Stripe] transition de tentative à réessayer');
+    return false;
+  }
+}
+function transitionIndisponible() {
+  return NextResponse.json({ error: 'order or attempt update failed' }, { status: 500 });
+}
 
 /* Hors EUR, la lecture de la balance transaction Stripe (bornée à 4 s,
    une relance) et le taux BCE allongent le traitement : marge explicite.
@@ -63,7 +78,7 @@ export async function POST(req: NextRequest) {
     const s = event.data.object as any;
     const pendingOrderId = s.metadata?.order_id;
     if (pendingOrderId) {
-      await supabaseAdmin.from('orders').update({
+      const { error } = await supabaseAdmin.from('orders').update({
         stripe_session_id: s.id,
         ...(s.customer_details?.email ? { customer_email: s.customer_details.email } : {}),
         ...(s.customer_details?.name ? { customer_name: s.customer_details.name } : {}),
@@ -71,7 +86,9 @@ export async function POST(req: NextRequest) {
         recovery_skip_reason: 'paiement en cours de validation',
         updated_at: new Date().toISOString(),
       }).eq('id', pendingOrderId).eq('status', 'pending');
+      if (error) return transitionIndisponible();
     }
+    if (!await majTentative(s, 'pending')) return transitionIndisponible();
     return NextResponse.json({ received: true });
   }
 
@@ -79,11 +96,13 @@ export async function POST(req: NextRequest) {
     const s = event.data.object as any;
     const failedOrderId = s.metadata?.order_id;
     if (failedOrderId) {
-      await supabaseAdmin.from('orders')
+      const { error } = await supabaseAdmin.from('orders')
         .update({ status: 'cancelled', updated_at: new Date().toISOString() })
         .eq('id', failedOrderId).eq('status', 'pending');
+      if (error) return transitionIndisponible();
       console.warn('[webhook] paiement différé refusé — commande annulée', failedOrderId);
     }
+    if (!await majTentative(s, 'failed')) return transitionIndisponible();
     return NextResponse.json({ received: true });
   }
 
@@ -91,7 +110,11 @@ export async function POST(req: NextRequest) {
     /* Le traitement vit dans @/lib/session-payee : le rattrapage des
        paiements (/api/admin/reconcile-orders) emprunte le même chemin. */
     const { traiterSessionPayee } = await import('@/lib/session-payee');
-    const r = await traiterSessionPayee(event.data.object as any, { stripe, isTestEvent, eventId: event.id });
+    const session = event.data.object;
+    const r = await traiterSessionPayee(session, { stripe, isTestEvent, eventId: event.id });
+    if (r.status === 200 && session.payment_status === 'paid' && !await majTentative(session, 'paid')) {
+      return transitionIndisponible();
+    }
     return NextResponse.json(r.body, { status: r.status });
   } else if (event.type === 'checkout.session.expired') {
     // Panier abandonné : la session Checkout a expiré sans paiement.
@@ -100,10 +123,12 @@ export async function POST(req: NextRequest) {
     const expiredSession = event.data.object as any;
     const abandonedOrderId = expiredSession?.metadata?.order_id;
     if (abandonedOrderId) {
-      await supabaseAdmin.from('orders')
+      const { error } = await supabaseAdmin.from('orders')
         .update({ status: 'abandoned', updated_at: new Date().toISOString() })
         .eq('id', abandonedOrderId)
         .eq('status', 'pending');
+      if (error) return transitionIndisponible();
+      if (!await majTentative(expiredSession, 'expired')) return transitionIndisponible();
       /* 1re relance du panier abandonné. La session expire 3 h après le
          clic sur « Payer » (expires_at au checkout) : c'est ce délai
          qui cadence la relance. Toutes les vérifications (désinscrit,
