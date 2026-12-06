@@ -1,0 +1,148 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const ts = require('typescript');
+
+const root = path.resolve(__dirname, '..');
+
+function loadRoute(relativePath, { modules = {}, env = {}, fetch } = {}) {
+  const filename = path.join(root, 'src', 'app', 'api', relativePath, 'route.ts');
+  const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, {
+    exports,
+    require(name) {
+      if (name === 'next/server') {
+        return { NextResponse: Object.assign(Response, { json: Response.json }) };
+      }
+      if (!Object.hasOwn(modules, name)) throw new Error(`Dépendance non simulée : ${name}`);
+      return modules[name];
+    },
+    fetch: fetch ?? (() => { throw new Error('Réseau interdit dans ce test'); }),
+    process: { env },
+    AbortSignal,
+    URL,
+    URLSearchParams,
+    console: { error() {} },
+  }, { filename });
+  return exports;
+}
+
+test('PR01 : lecture des paniers historiques sans suppression', async () => {
+  const from = (table) => {
+    if (table === 'orders') {
+      return {
+        select: () => ({ in: async () => ({ data: [{ id: 'command-test', order_number: 'SD-TEST', status: 'paid', total: '12.30' }] }) }),
+      };
+    }
+    assert.equal(table, 'live_carts');
+    return {
+      select: () => ({
+        gte: () => ({
+          gt: () => ({
+            order: () => ({
+              limit: async () => ({ data: [{ sid: 'cart-test', order_id: 'command-test', total: '12.30' }] }),
+            }),
+          }),
+        }),
+      }),
+    };
+  };
+  const { GET } = loadRoute('admin/paniers', {
+    modules: {
+      '@/lib/supabase': { supabaseAdmin: { from } },
+      '@/lib/auth': { requireAuth: async () => true },
+    },
+  });
+  const result = await GET(new Request('http://127.0.0.1/api/admin/paniers?h=48'));
+  assert.equal(result.status, 200);
+  const { paniers } = await result.json();
+  assert.equal(paniers[0].commande.status, 'paid');
+  assert.equal(paniers[0].total, 12.30);
+});
+
+test('PR01 : le point d’entrée historique des snapshots répond sans persistance', async () => {
+  const { OPTIONS, POST } = loadRoute('paniers/live');
+  assert.equal(OPTIONS().status, 204);
+  const result = POST();
+  assert.deepEqual(await result.json(), { ok: true });
+});
+
+test('PR01 : les avis non configurés restent facultatifs', async () => {
+  const { GET } = loadRoute('google-reviews');
+  const result = await GET();
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { rating: null, reviews: [], total: null });
+});
+
+test('PR01 : une indisponibilité des avis ne provoque pas de nouvelle requête à chaque visite', async () => {
+  let appels = 0;
+  const { GET } = loadRoute('google-reviews', {
+    env: { GOOGLE_PLACE_ID: 'fixture', GOOGLE_PLACES_API_KEY: 'test-fixture' },
+    fetch: async (_url, { signal }) => {
+      assert.equal(signal.aborted, false);
+      appels++;
+      return new Response(null, { status: 503 });
+    },
+  });
+  const results = await Promise.all([GET(), GET(), GET()]);
+  for (const result of results) {
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), { rating: null, total: null, reviews: [] });
+  }
+  assert.equal(appels, 1);
+});
+
+test('PR01 : les avis valides gardent le contrat de réponse et le cache', async () => {
+  let appels = 0;
+  const { GET } = loadRoute('google-reviews', {
+    env: { GOOGLE_PLACE_ID: 'fixture', GOOGLE_PLACES_API_KEY: 'test-fixture' },
+    fetch: async () => {
+      appels++;
+      return Response.json({
+        status: 'OK',
+        result: {
+          rating: 5,
+          user_ratings_total: 1,
+          reviews: [{ author_name: 'Avis fictif', rating: 5, text: 'Fixture', relative_time_description: 'hier' }],
+        },
+      });
+    },
+  });
+  const attendu = { rating: 5, total: 1, reviews: [{ author: 'Avis fictif', rating: 5, text: 'Fixture', date: 'hier', photo: null }] };
+  assert.deepEqual(await (await GET()).json(), attendu);
+  assert.deepEqual(await (await GET()).json(), attendu);
+  assert.equal(appels, 1);
+});
+
+test('PR01 : checkout de test sans clé de test ne peut pas utiliser la clé live', async () => {
+  let stripeInitialise = false;
+  const { POST } = loadRoute('checkout', {
+    env: { ADMIN_TEST_EMAILS: 'checkout@example.invalid', STRIPE_SECRET_KEY: 'fixture-live' },
+    modules: {
+      stripe: class Stripe { constructor() { stripeInitialise = true; } },
+      '@/lib/supabase': {},
+      '@/lib/shipping': {},
+      '@/lib/promo': {},
+      '@/lib/product-price': {},
+      '@/lib/precommande': {},
+      crypto: {},
+      '@/lib/secret-interne': {},
+      '@/lib/boutique': { BOUTIQUE_DEFAUT: 'sc', boutiqueDeRequete: () => 'sc' },
+      '@/lib/devise': { deviseStripe: () => 'eur' },
+      '@/lib/seuil-ue': {},
+      '@/lib/panier-dispo': {},
+    },
+  });
+  const result = await POST(new Request('http://127.0.0.1/api/checkout', {
+    method: 'POST',
+    body: JSON.stringify({ customer_email: 'checkout@example.invalid', items: [{ id: 'fixture', quantity: 1 }], delivery_mode: 'pickup' }),
+  }));
+  assert.equal(result.status, 500);
+  assert.equal((await result.json()).code, 'SERVER_ERROR');
+  assert.equal(stripeInitialise, false);
+});

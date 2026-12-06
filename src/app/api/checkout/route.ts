@@ -204,7 +204,7 @@ export async function POST(req: NextRequest) {
 
     const isTestMode = !!customer_email && ADMIN_TEST_EMAILS.includes(customer_email.toLowerCase());
     const stripeKey = isTestMode
-      ? (process.env.STRIPE_SECRET_KEY_TEST || process.env.STRIPE_SECRET_KEY)
+      ? process.env.STRIPE_SECRET_KEY_TEST
       : process.env.STRIPE_SECRET_KEY;
     if (!stripeKey) {
       console.error('[checkout] clé Stripe absente');
@@ -819,7 +819,7 @@ export async function POST(req: NextRequest) {
       cancel_url:  cancelUrl,
     });
 
-    return NextResponse.json({ url: session.url }, { headers: CORS });
+    return NextResponse.json({ url: session.url, order_id: orderId }, { headers: CORS });
   } catch (e: unknown) {
     /* Le détail (message Stripe ou base, paramètre fautif) ne part que
        dans les logs ; le client reçoit un message dans sa langue. */

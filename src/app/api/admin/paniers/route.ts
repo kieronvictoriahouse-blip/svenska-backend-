@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
 
    GET ?h=24 → paniers actifs depuis h heures (24 par défaut, 168 max),
    le plus récent en tête, avec l'état de la commande quand le client
-   est passé au paiement. Purge au passage ce qui a plus de 7 jours.
+   est passé au paiement. Cette lecture ne modifie aucun panier.
    ═══════════════════════════════════════════════════════════════ */
 
 export async function GET(req: NextRequest) {
@@ -17,8 +17,6 @@ export async function GET(req: NextRequest) {
 
   const h = Math.min(168, Math.max(1, Number(new URL(req.url).searchParams.get('h')) || 24));
   const depuis = new Date(Date.now() - h * 3600_000).toISOString();
-
-  await supabaseAdmin.from('live_carts').delete().lt('updated_at', new Date(Date.now() - 7 * 86400_000).toISOString());
 
   const { data, error } = await supabaseAdmin.from('live_carts')
     .select('sid, items, nb, total, page, lang, mobile, order_id, created_at, updated_at')
