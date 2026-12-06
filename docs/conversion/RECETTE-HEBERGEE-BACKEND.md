@@ -6,6 +6,10 @@ Utiliser un projet Preview Vercel dédié et une base Supabase vide créée pour
 
 Vérifier la référence du projet Supabase sur le tableau de bord avant chaque ouverture du SQL Editor ou de la CLI. Sur une base Supabase neuve, appliquer le snapshot d’installation, rétablir les paramètres de session et appliquer le delta après le snapshot dans l’ordre du lanceur natif. Préparer les données synthétiques dans ce périmètre. La fixture `supabase-fixture.sql` du lanceur natif remplace localement Auth et Storage. Elle ne s’applique pas à un projet Supabase géré. [Migrations Supabase](https://supabase.com/docs/guides/deployment/database-migrations).
 
+Le 6 décembre 2026, le projet Free de recette `emyaxtzfqdohupwdxntw` a été initialisé en `eu-west-1` avec PostgreSQL 17.12. La transaction de bootstrap a conservé la fonction et le déclencheur RLS déjà créés par Supabase. Seule leur redéfinition dans la copie du snapshot et les trois `GRANT` associés ont été retirés. Une première exécution avait été annulée entièrement par PostgreSQL sur le doublon de fonction. Le test de base vierge a précédé la relance.
+
+L’historique Supabase contient les 23 migrations effectivement appliquées après le snapshot, de `055` à `20261206142600`, dont `100_growth_socle.sql`. Pour poursuivre, utiliser un répertoire de migration limité au delta vérifié. Les préfixes historiques antérieurs au snapshot présentent des doublons et exigent une normalisation séparée avant une première synchronisation complète par `db push`. Les contrôles ont confirmé une commande de démonstration, zéro commande réelle et le refus de lecture anonyme sur les tentatives et la boîte de recette. [Projet Supabase de recette](https://supabase.com/dashboard/project/emyaxtzfqdohupwdxntw).
+
 ## Configuration et contrôles
 
 | Paramètre | Valeur ou preuve attendue |

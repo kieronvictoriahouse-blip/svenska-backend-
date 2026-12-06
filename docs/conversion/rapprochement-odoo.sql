@@ -41,4 +41,42 @@ LEFT JOIN (
 GROUP BY type_piece, devise
 ORDER BY type_piece, devise;
 
+WITH achats AS (
+  SELECT e.odoo_id, e.numero, e.odoo_etat, e.montant, p.lines
+  FROM public.odoo_envois e
+  JOIN public.purchase_tickets t ON t.id::text = e.piece_id
+  JOIN public.purchase_orders p ON p.id = t.purchase_order_id AND p.number = e.numero
+  WHERE e.type_piece = 'achat' AND t.status = 'validated'
+), lignes AS (
+  SELECT l
+  FROM achats a
+  CROSS JOIN LATERAL jsonb_array_elements(
+    CASE jsonb_typeof(to_jsonb(a.lines))
+      WHEN 'array' THEN to_jsonb(a.lines)
+      WHEN 'string' THEN (to_jsonb(a.lines) #>> '{}')::jsonb
+      ELSE '[]'::jsonb
+    END
+  ) l
+  WHERE a.odoo_etat = 'posted'
+)
+SELECT
+  (SELECT count(*) FROM achats) AS tickets_rapproches,
+  (SELECT count(DISTINCT numero) FROM achats) AS references_distinctes,
+  (SELECT count(DISTINCT odoo_id) FROM achats) AS ids_odoo_distincts,
+  (SELECT sum(abs(montant)) FROM achats) AS enveloppe_eur,
+  (SELECT count(*) FROM achats WHERE odoo_etat = 'posted') AS tickets_comptabilises,
+  count(*) AS lignes_de_ticket,
+  count(*) FILTER (
+    WHERE EXISTS (SELECT FROM public.products p WHERE p.id::text = l->>'product_id')
+  ) AS lignes_sku_catalogue,
+  count(*) FILTER (
+    WHERE CASE WHEN l->>'unit_cost_eur' ~ '^[0-9]+([.][0-9]+)?$'
+      THEN (l->>'unit_cost_eur')::numeric > 0 ELSE false END
+  ) AS lignes_cout_unitaire_eur,
+  count(*) FILTER (
+    WHERE CASE WHEN l->>'stock_unit_cost' ~ '^[0-9]+([.][0-9]+)?$'
+      THEN (l->>'stock_unit_cost')::numeric > 0 ELSE false END
+  ) AS lignes_cout_stock
+FROM lignes;
+
 ROLLBACK;

@@ -13,7 +13,9 @@ La vue fournisseur Odoo, avec les filtres « Factures fournisseurs » et « Tick
 | Payé | 2 | −167,10 € | −167,10 € |
 | Total de la vue | 11 | −1 010,98 € | −1 010,98 € |
 
-Les 11 références d’achat sont différentes et correspondent au format des tickets d’achat. Une référence exacte a été retrouvée dans la liste des envois visible du back-office. Le bloc des factures fournisseurs relevées était vide. Le rapprochement des dix autres pièces et la ventilation par SKU n’ont pas été établis. La vérification de la liste d’achats a été interrompue lorsque le contrôle Chrome a perdu l’identification de l’URL. Les totaux d’Odoo ne sont pas imputés à des commandes clientes. [Factures fournisseurs Odoo](https://swedish-cravings.odoo.com/odoo/vendor-bills), [Miroir Odoo du back-office](https://admin.swedishcravings.fr/admin/odoo).
+Les 11 références d’achat visibles dans Odoo sont distinctes. La requête en lecture seule du journal local retrouve 11 identifiants Odoo, 11 correspondances exactes entre envoi, ticket validé et commande d’achat, et la même enveloppe de 1 010,98 € en valeur absolue. Dix pièces sont comptabilisées dans le miroir et une est encore indiquée en brouillon. La table de retour des factures fournisseurs est vide.
+
+Les dix tickets comptabilisés dans le miroir contiennent 96 lignes. Toutes sont liées à un SKU du catalogue et portent un coût unitaire EUR positif. Le coût de stock rendu n’est pas renseigné sur ces lignes. Ces coûts permettent de rapprocher les marchandises achetées. Leur consommation par commande et les postes transport aval, préparation et emballage restent à justifier avant l’imputation à la contribution par panier. [Factures fournisseurs Odoo](https://swedish-cravings.odoo.com/odoo/vendor-bills), [Miroir Odoo du back-office](https://admin.swedishcravings.fr/admin/odoo).
 
 | Poste | Preuve à utiliser | Règle |
 |---|---|---|
@@ -25,4 +27,4 @@ Les 11 références d’achat sont différentes et correspondent au format des t
 
 `odoo_factures_fournisseurs` ne contient ni lignes HT, ni TVA ventilée, ni SKU, ni référence de suivi. L’affectation des coûts à une commande exige une exportation Odoo limitée aux lignes utiles ou un accès lecture équivalent. Aucune proximité de date, de montant ou de nom de fournisseur ne suffit à justifier un coût réalisé.
 
-Références attendues dans les instantanés `conversion_order_cost_snapshots` : source précise, statut `estimated` ou `realized`, montant en unités mineures de la devise de la cohorte. Les postes manquants demeurent inconnus. Les pièces réelles et leurs identifiants restent dans le périmètre opérationnel.
+Chaque poste des instantanés `conversion_order_cost_snapshots` conserve sa source précise, son statut `estimated` ou `realized` et son montant en unités mineures de la devise de la cohorte. Les postes manquants demeurent inconnus. Les pièces réelles et leurs identifiants restent dans le périmètre opérationnel.
