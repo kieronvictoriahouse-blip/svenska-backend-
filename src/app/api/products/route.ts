@@ -3,7 +3,7 @@ import { requireAuth } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
 import { rehostImage } from '@/lib/rehost-image';
 import { resolveDiscount } from '@/lib/product-price';
-import { pourVitrine, palierMarge } from '@/lib/produit-public';
+import { pourVitrine } from '@/lib/produit-public';
 import { champsFiche, controlerFiche, messageDoublon } from '@/lib/fiche-produit';
 import { boutiqueDeRequete, codeBoutique } from '@/lib/boutique';
 
@@ -97,8 +97,8 @@ export async function GET(req: NextRequest) {
     const { quantitesReservees } = await import('@/lib/reserve');
     const reserve = reserveLots || await quantitesReservees();
     for (const p of produits as any[]) {
-      /* Le flux Shopping a besoin du palier de marge, pas du coût. */
-      p.margin_label = palierMarge(p);
+      /* Plus de palier de marge public (D05) : le flux Shopping n'en
+         publie plus depuis la vitrine d0192df. */
       pourVitrine(p);
       /* Remise effective exposée à la vitrine : remise produit prioritaire,
          sinon remise de la catégorie (migration 052). Le front ne lit que
