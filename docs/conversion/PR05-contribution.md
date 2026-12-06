@@ -1,0 +1,28 @@
+# PR05 — Socle de contribution et de rapprochement
+
+Cette tranche introduit `src/lib/conversion/contribution.ts`. Elle calcule des instantanés en mémoire et ne lit ni ne modifie les commandes, la base, Stripe ou les vues d’administration. Les adaptateurs et les éventuelles migrations relèvent des étapes suivantes de PR05.
+
+## Entrées et sources à rapprocher
+
+| Donnée | Contrat du module et vigilance pour l’adaptateur |
+| --- | --- |
+| Produit de la vente | `encaissementInitialMinor` est le TTC d’origine à rapprocher, issu d’un devis accepté ou d’une pièce d’origine vérifiée. Le champ `orders.total` peut déjà avoir été diminué par la route de remboursement partiel. Ne pas le réutiliser seul comme capture initiale. La ventilation initiale sépare marchandises HT, port HT et taxe, et somme au TTC. |
+| Mouvements réalisés | `mouvements` comporte les captures et remboursements réellement réglés dans une même devise, et éventuellement leurs états en attente ou échec. La référence identifie le mouvement financier, indépendamment de l’événement qui le signale. Dédupliquer les relectures du même remboursement Stripe au lieu de créer un second remboursement pour son avoir. Exclure les virements de solde et les commissions autonomes de la liste de captures/remboursements. |
+| Remboursements | `remboursementsAttendusMinor` est la valeur TTC à rapprocher des remboursements effectivement réglés. L’avoir peut fournir leur ventilation sans constituer un mouvement supplémentaire. Les montants HT et taxe remboursés ne dépassent jamais leur ventilation initiale. Une franchise de TVA effectivement attestée permet de calculer la recette nette totale malgré un avoir non ventilé. Sinon, une ventilation absente peut laisser la recette HT indisponible. |
+| Marchandises et offre | Renseigner séparément le coût d’origine des unités vendues et le coût des cadeaux vraiment remis. Les prix de vente, coupons et cadeaux à prix client nul sont déjà dans la recette encaissée. Un crédit de retour stock correspond seulement au coût d’origine des unités réellement réintégrées. Un remboursement seul ne suffit pas à créditer le stock. |
+| Coûts variables | Les postes transport, emballage, préparation, frais de paiement, cotisations, autres coûts variables et acquisition restent indépendants. Distinguer coût porteur réel des frais de port facturés. Utiliser des frais de paiement nets vérifiés, avec leur provenance, sans déduire deux fois les frais déjà retenus sur un virement Stripe. Le forfait de préparation ou de cotisations peut être estimé et doit être étiqueté comme tel. |
+| Devise | Fournir montants et coûts en unités mineures de la devise déclarée. Pour un bilan en EUR d’une vente hors euro, rapprocher une capture et un remboursement à leur contre-valeur effective à partir des soldes Stripe et écrire leurs preuves de change. Ne pas mélanger EUR et SEK ni réutiliser automatiquement le taux de vente pour le remboursement. |
+
+## Règles de calcul
+
+Le rapprochement part des captures TTC confirmées, déduit une seule fois les remboursements confirmés puis la taxe résiduelle pour déterminer la recette. Un mouvement en attente empêche de publier une contribution réalisée. Un conflit de montant, référence dupliquée contradictoire, écart d’ordre ou devise incohérente donne un motif de rapprochement. Le texte bancaire ou le statut commercial d’une commande ne suffisent pas à eux seuls.
+
+La contribution soustrait les coûts variables, cadeaux compris, et réintègre les retours effectivement valorisés à leur coût d’origine. Un coût `realized` ou `estimated` porte une valeur en unités mineures et une provenance. Un zéro utile passe par une information explicite, par exemple un retrait sans transport. Une valeur inconnue est `missing`, pas zéro. Avec une dépense essentielle absente, la contribution finale reste `null`. Si l’acquisition seule manque, le montant avant acquisition peut être calculé et affiché comme tel. Un résultat étayé par un coût estimé porte l’état `estimated`.
+
+La classification privilégie la source enregistrée, une métadonnée Stripe caisse vérifiée ou une tentative de checkout web liée. En cas de conflit, `unknown`. Le marqueur de caisse historique `[CAISSE] QR code` ou `[CAISSE] Carte sans contact (Tap to Pay)` est une indication rétroactive qui garde sa propre provenance et ne doit pas servir de preuve de paiement. Ne pas classer une commande web seulement parce qu’elle comporte une session Stripe, également utilisée pour d’autres parcours. Les adaptateurs excluront explicitement tests, périodes de contrôle et doublons de reporting.
+
+`couverture` expose le nombre de postes renseignés et la liste des postes estimés/manquants. Comparer les résultats dans une même devise, même fenêtre et à couverture égale. Ajouter séparément l’acquisition au niveau de la cohorte uniquement si elle n’a pas déjà été imputée aux commandes. La contribution par panier créé se calcule sur les paniers autorisés dans le bras d’expérimentation, y compris les paniers qui n’aboutissent pas à une vente, avec une fenêtre de rapprochement annoncée.
+
+## Vérification
+
+`node --test tests/contribution.test.cjs` couvre le montant payé et les coûts en centimes, le cadeau, un retour effectivement réintégré, les remboursements détaillés ou non ventilés, les déductions partielles et intégrales, les événements rejoués, les devises et coûts incohérents, les estimations et les frais manquants. Les chiffres sont des fixtures, jamais des données client. La connexion à une source de financement ou de coûts réelle reste à vérifier dans une recette autorisée avant toute publication.
