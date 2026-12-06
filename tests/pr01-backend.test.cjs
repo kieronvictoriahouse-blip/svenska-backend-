@@ -32,25 +32,14 @@ function loadRoute(relativePath, { modules = {}, env = {}, fetch } = {}) {
   return exports;
 }
 
-test('PR01 : lecture des paniers historiques sans suppression', async () => {
+test('PR01 : lecture des paniers sans suppression ni lien vers la commande', async () => {
+  const appels = [];
   const from = (table) => {
-    if (table === 'orders') {
-      return {
-        select: () => ({ in: async () => ({ data: [{ id: 'command-test', order_number: 'SD-TEST', status: 'paid', total: '12.30' }] }) }),
-      };
-    }
-    assert.equal(table, 'live_carts');
-    return {
-      select: () => ({
-        gte: () => ({
-          gt: () => ({
-            order: () => ({
-              limit: async () => ({ data: [{ sid: 'cart-test', order_id: 'command-test', total: '12.30' }] }),
-            }),
-          }),
-        }),
-      }),
-    };
+    appels.push(table);
+    assert.ok(['live_carts', 'paniers_agregats'].includes(table), 'table inattendue ' + table);
+    const fin = { data: table === 'live_carts' ? [{ sid: 'cart-test', statut: 'paiement', total: '12.30' }] : [], error: null };
+    const chaine = { select: () => chaine, gte: () => chaine, gt: () => chaine, order: () => chaine, limit: async () => fin, delete: () => assert.fail('suppression') };
+    return chaine;
   };
   const { GET } = loadRoute('admin/paniers', {
     modules: {
@@ -61,14 +50,22 @@ test('PR01 : lecture des paniers historiques sans suppression', async () => {
   const result = await GET(new Request('http://127.0.0.1/api/admin/paniers?h=48'));
   assert.equal(result.status, 200);
   const { paniers } = await result.json();
-  assert.equal(paniers[0].commande.status, 'paid');
+  assert.equal(paniers[0].statut, 'paiement');
+  assert.equal(paniers[0].commande, undefined);
   assert.equal(paniers[0].total, 12.30);
+  assert.ok(!appels.includes('orders'));
 });
 
 test('PR01 : le point d’entrée historique des snapshots répond sans persistance', async () => {
-  const { OPTIONS, POST } = loadRoute('paniers/live');
-  assert.equal(OPTIONS().status, 204);
-  const result = POST();
+  const { OPTIONS, POST } = loadRoute('paniers/live', {
+    modules: { '@/lib/supabase': { supabaseAdmin: { rpc: async () => assert.fail('instantané historique enregistré') } } },
+  });
+  const origin = { origin: 'https://www.swedishcravings.fr' };
+  assert.equal(OPTIONS(new Request('http://127.0.0.1/api/paniers/live', { headers: origin })).status, 204);
+  const result = await POST(new Request('http://127.0.0.1/api/paniers/live', {
+    method: 'POST', headers: origin,
+    body: JSON.stringify({ sid: 'abcdefgh-1', items: [{ id: 'p1', qty: 1 }], page: '/produit/x' }),
+  }));
   assert.deepEqual(await result.json(), { ok: true });
 });
 
