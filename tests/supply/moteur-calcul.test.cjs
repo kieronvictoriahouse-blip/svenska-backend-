@@ -255,6 +255,62 @@ test('S04 prix fournisseurs : tickets validés en kr, relevés de l’assistant,
   for (const c of S('depenses/depenses.ts').CATEGORIES_DEPENSE) assert.match(c, /^[a-z_]{3,40}$/);
 });
 
+test('S07 trésorerie (contre-audit 6/12) : URSSAF comptée une seule fois, creux en fin de journée, ventes prévues avec leurs coûts', () => {
+  const tr = S('tresorerie/tresorerie.ts');
+  // Cas reproduit par Conversion : banque 1 000 €, commande de 1 000 € le 1/11, taux 12,4 %, aujourd'hui 6/12.
+  const prov = tr.provisionUrssaf([{ mois: '2026-11', caMinor: 100000 }, { mois: '2026-12', caMinor: 0 }], 0.124, []).filter(p => p.echeance >= '2026-12-06');
+  const provTotal = prov.reduce((s, p) => s + p.resteMinor, 0);
+  assert.equal(provTotal, 12400);
+  const dispo = 100000 - provTotal;
+  const { flux } = tr.fluxProjection({ auj: '2026-12-06', horizonJours: 90, provisions: prov, caJourMinor: 0, commandesWebJour: 0,
+    tauxFrais: 0, delaiVersementJours: 3, tauxCotisations: 0.124, ratioCout: null, coutEnvoiCommandeMinor: null });
+  const p = Object.fromEntries(tr.projeter(dispo + provTotal, '2026-12-06', flux).map(x => [x.horizon, x]));
+  assert.equal(p[7].soldeProbableMinor, 100000, 'avant l’échéance, l’argent est encore là');
+  assert.equal(p[30].soldeProbableMinor, 87600, 'J+30 = 876 € (et non 752 €)');
+  assert.equal(p[90].soldeCertainMinor, 87600);
+  assert.equal(p[90].creuxCertainMinor, 87600);
+  assert.equal(p[90].creuxCertainLe, '2026-12-31');
+  // Paiement déjà fait : plus rien de dû.
+  assert.equal(tr.provisionUrssaf([{ mois: '2026-11', caMinor: 100000 }], 0.124, [{ mois: '2026-11', minor: 12400 }])[0].resteMinor, 0);
+
+  // Creux en fin de journée : une entrée et une sortie du même jour se compensent.
+  const memeJour = tr.projeter(1000, '2026-12-06', [
+    { date: '2026-12-07', minor: -800, certitude: 'probable', libelle: 'a', source: 't' },
+    { date: '2026-12-07', minor: 900, certitude: 'probable', libelle: 'b', source: 't' },
+  ], [7])[0];
+  assert.equal(memeJour.creuxMinor, 1000);
+
+  // Ventes prévues : cotisations du mois de vente au dernier jour du mois suivant, envoi et réachat hebdomadaires.
+  const v = tr.fluxProjection({ auj: '2026-12-06', horizonJours: 90, provisions: [], caJourMinor: 10000, commandesWebJour: 2,
+    tauxFrais: 0.025, delaiVersementJours: 3, tauxCotisations: 0.124, ratioCout: 0.5, coutEnvoiCommandeMinor: 492 });
+  const urssafDec = v.flux.find(f => f.libelle === 'URSSAF sur ventes prévues 2026-12');
+  assert.equal(urssafDec.date, '2027-01-31');
+  assert.equal(urssafDec.minor, -Math.round(25 * 10000 * 0.124));
+  assert.equal(v.flux.filter(f => f.libelle.startsWith('étiquettes')).length, 12);
+  assert.equal(v.flux.find(f => f.libelle.startsWith('étiquettes')).minor, -6888);
+  assert.deepEqual(v.limites, []);
+  const sans = tr.fluxProjection({ auj: '2026-12-06', horizonJours: 30, provisions: [], caJourMinor: 10000, commandesWebJour: 2,
+    tauxFrais: 0, delaiVersementJours: 3, tauxCotisations: 0.124, ratioCout: null, coutEnvoiCommandeMinor: null });
+  assert.equal(sans.limites.length, 2, 'réachat et envoi signalés comme non déduits, jamais 0 en silence');
+
+  // Base prudente : un mois de fête n'est pas prolongé.
+  assert.deepEqual(tr.caJourPrudent(280000, 450000, 90), { caJourMinor: 5000, base: '90j' });
+  assert.deepEqual(tr.caJourPrudent(28000, 450000, 90), { caJourMinor: 1000, base: '28j' });
+
+  // Commande payée puis annulée : à vérifier, jamais « test ».
+  const st = S('finance/stripe.ts');
+  const c = st.classerStripe([{ id: 'ch_1', date: '2026-12-05', type: 'encaissement', devise: 'EUR', montant: 25, frais: 0.5, commande: 'SD-0357' }], [], [], new Set(['SD-0357']));
+  assert.equal(c[0].categorie, 'a_verifier');
+  assert.equal(st.classerStripe([{ id: 'ch_2', date: '2026-12-05', type: 'encaissement', devise: 'EUR', montant: 25, frais: 0.5, commande: 'SD-0001' }], [], [])[0].categorie, 'test');
+
+  // Réglages ajoutés : envoi par commande, paiements URSSAF saisis.
+  const par = S('parametres.ts');
+  assert.deepEqual(par.validerParametre('tresorerie.cout_envoi_commande_eur', 4.92, '2026-12-06'), { ok: true, valeur: 4.92 });
+  assert.equal(par.validerParametre('tresorerie.cout_envoi_commande_eur', 4.925, '2026-12-06').ok, false);
+  assert.deepEqual(par.validerParametre('cotisations.urssaf_payees', { '2026-11': 123.45 }, '2026-12-06'), { ok: true, valeur: { '2026-11': 123.45 } });
+  assert.equal(par.validerParametre('cotisations.urssaf_payees', { '2027-01': 10 }, '2026-12-06').ok, false);
+});
+
 test('S11 dépenses : saisie validée au centime, référence stable, refus explicites', () => {
   const dep = S('depenses/depenses.ts');
   const ok = dep.validerDepense({ fournisseur: 'Vercel Inc.', categorie: 'hebergement_domaine', le: '2026-12-01', eur: '20,00', paye_par: 'personnel' }, '2026-12-06');

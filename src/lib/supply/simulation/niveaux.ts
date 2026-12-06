@@ -15,8 +15,9 @@ export type RegleFiscale = { cle: string; valeur: number; source: string; verifi
 
 /** Règles relevées le 6/12/2026 (MASTER_SUPPLY_CHAIN_FINANCE_PLAN.md § 10.5). */
 export const REGLES_2026: Record<string, RegleFiscale> = {
-  franchise_tva_seuil: { cle: 'franchise_tva_seuil', valeur: 85000, source: 'service-public.fr (franchise en base de TVA, ventes de marchandises)', verifieeLe: '2026-12-06' },
-  franchise_tva_majore: { cle: 'franchise_tva_majore', valeur: 93500, source: 'service-public.fr (seuil majoré)', verifieeLe: '2026-12-06' },
+  // À confirmer tant que la loi de finances 2026 n'a pas été relue (contre-audit du 6/12).
+  franchise_tva_seuil: { cle: 'franchise_tva_seuil', valeur: 85000, source: 'service-public.fr (franchise en base de TVA, ventes de marchandises)', verifieeLe: '2026-12-06', aConfirmer: true },
+  franchise_tva_majore: { cle: 'franchise_tva_majore', valeur: 93500, source: 'service-public.fr (seuil majoré)', verifieeLe: '2026-12-06', aConfirmer: true },
   micro_plafond_ventes: { cle: 'micro_plafond_ventes', valeur: 188700, source: 'service-public.fr (plafond micro-entreprise, ventes)', verifieeLe: '2026-12-06', aConfirmer: true },
   urssaf_ventes: { cle: 'urssaf_ventes', valeur: 0.123, source: 'service-public.fr F36232', verifieeLe: '2026-12-06' },
   cfp_commercant: { cle: 'cfp_commercant', valeur: 0.001, source: 'service-public.fr F36232', verifieeLe: '2026-12-06' },
@@ -48,7 +49,14 @@ export type Simulation = {
   resultatMois: number;
   alertes: Array<{ code: string; message: string; regle: string }>;
   reglesUtilisees: string[];
+  /** Ce que le résultat ne compte pas (à lire avant toute décision). */
+  nonModelise: string[];
 };
+
+export const NON_MODELISE = [
+  'impôt sur le revenu (versement libératoire ou barème) : résultat avant impôt',
+  'TVA sur les ventes après sortie de franchise : signalée, non chiffrée',
+];
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -62,14 +70,15 @@ export function simuler(caMensuel: number, h: Hypotheses, regles = REGLES_2026, 
   if (an > regles.franchise_tva_seuil.valeur) {
     alertes.push({ code: 'tva', regle: 'franchise_tva_seuil',
       message: an > regles.franchise_tva_majore.valeur
-        ? 'Franchise de TVA perdue : TVA due sur les ventes (5,5 % alimentaire, 20 % confiserie et chocolat), prix à revoir'
+        ? 'Franchise de TVA perdue : TVA due sur les ventes, au taux réduit ou à 20 % selon le produit (chocolat, confiserie et produits composés : taux à vérifier produit par produit), prix à revoir'
         : 'Au-dessus du seuil de franchise de TVA, sous le seuil majoré : sortie de franchise l’année suivante' });
   }
   if (an > regles.micro_plafond_ventes.valeur) {
     alertes.push({ code: 'micro', regle: 'micro_plafond_ventes', message: 'Plafond de la micro-entreprise dépassé : changement de structure (EURL, SASU) à étudier' });
   }
+  // Scénario seulement : le seuil réel se mesure sur les achats UE cumulés de l'année civile (fait achats.ue_annee, S04).
   if (achats * 12 > regles.aic_seuil.valeur) {
-    alertes.push({ code: 'aic', regle: 'aic_seuil', message: 'Achats dans l’UE au-delà de 10 000 € par an : régime de TVA des acquisitions à confirmer auprès du SIE' });
+    alertes.push({ code: 'aic', regle: 'aic_seuil', message: 'À ce niveau, achats dans l’UE au-delà de 10 000 € par an : régime de TVA des acquisitions à confirmer auprès du SIE (le suivi réel est le cumul de l’année civile)' });
   }
   for (const r of Object.values(regles)) {
     const age = (Date.parse(aujourdhui) - Date.parse(r.verifieeLe)) / 86_400_000;
@@ -90,6 +99,7 @@ export function simuler(caMensuel: number, h: Hypotheses, regles = REGLES_2026, 
     resultatMois: r2(marge - h.chargesFixesMensuelles),
     alertes,
     reglesUtilisees: ['urssaf_ventes', 'cfp_commercant', 'franchise_tva_seuil', 'franchise_tva_majore', 'micro_plafond_ventes', 'aic_seuil'],
+    nonModelise: [...NON_MODELISE],
   };
 }
 

@@ -119,12 +119,19 @@ function Synthese({ d }: { d: any }) {
             </tbody></table>
             {(tr.projection || []).length > 0 && (
               <table style={{ ...table, marginTop: 10 }}>
-                <thead><tr><th style={th}>Horizon</th><th style={th}>Certain</th><th style={th}>Certain + probable</th><th style={th}>Point bas</th><th style={th}>Pipeline (hors calcul)</th></tr></thead>
+                <thead><tr><th style={th}>Horizon</th><th style={th}>Certain</th><th style={th}>Certain + probable</th><th style={th}>Point bas (certain)</th><th style={th}>Point bas (avec probable)</th><th style={th}>Pipeline (hors calcul)</th></tr></thead>
                 <tbody>{tr.projection.map((p: any) => (
                   <tr key={p.horizon}><td style={td}>{p.horizon} j</td><td style={td}>{eurMinor(p.soldeCertainMinor)}</td><td style={td}>{eurMinor(p.soldeProbableMinor)}</td>
+                    <td style={td}>{p.creuxCertainMinor === undefined ? '—' : `${eurMinor(p.creuxCertainMinor)} le ${jour(p.creuxCertainLe)}`}</td>
                     <td style={td}>{eurMinor(p.creuxMinor)} le {jour(p.creuxLe)}</td><td style={td}>{eurMinor(p.pipelineMinor)}</td></tr>
                 ))}</tbody>
               </table>
+            )}
+            {tr.projection?.[0]?.base_ventes && (
+              <p style={{ fontSize: 12, color: T.text3, margin: '6px 0 0' }}>
+                Ventes prévues : moyenne {tr.projection[0].base_ventes === '90j' ? 'sur 90 jours' : 'sur 28 jours'} (la plus basse des deux).
+                {(tr.projection[0].limites || []).length ? ` Non compté : ${tr.projection[0].limites.join(' ; ')}.` : ''}
+              </p>
             )}
           </>
         )}
@@ -354,6 +361,8 @@ function Depenses({ dire }: { dire: (m: string) => void }) {
 }
 
 /* ─── Opportunités de la Market Intelligence (contrat v1) ────── */
+// Types sans historique de ventes ici : un volume à 0 veut dire « inconnu », jamais « aucune demande ».
+const SANS_VOLUME = new Set(['saison', 'ecart_concurrence', 'nouveaute_suede']);
 function Opportunites({ dire }: { dire: (m: string) => void }) {
   const [d, setD] = useState<any>(null);
   async function charger() { try { setD(await appel('/api/supply/opportunites')); } catch (e: any) { dire(e.message); } }
@@ -377,7 +386,7 @@ function Opportunites({ dire }: { dire: (m: string) => void }) {
             <tr key={o.opportunite_id}>
               <td style={td}>{o.sujet}{o.action_recommandee ? <div style={{ fontSize: 11.5, color: T.text3 }}>{o.action_recommandee}</div> : null}</td>
               <td style={td}>{o.type}</td><td style={td}>{val(o.demande_niveau)}</td>
-              <td style={td}>{o.type === 'saison' && !Number(o.volume_unites_90j) ? 'manquant' : val(o.volume_unites_90j)}</td>
+              <td style={td}>{SANS_VOLUME.has(o.type) && !Number(o.volume_unites_90j) ? 'manquant' : val(o.volume_unites_90j)}</td>
               <td style={td}>{o.marge_unitaire_estimee_eur === null ? 'manquant' : eur(o.marge_unitaire_estimee_eur)}</td>
               <td style={td}>{o.date_limite_stock ? jour(o.date_limite_stock) : '—'}</td>
               <td style={{ ...td, whiteSpace: 'nowrap' }}>

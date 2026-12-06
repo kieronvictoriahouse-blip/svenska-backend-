@@ -49,6 +49,20 @@ export function ventiler(contributionMinor: number, recettes: number[]): number[
   return parts;
 }
 
+/**
+ * Contrat C06 v1 (Conversion, figé le 6/12) : les axes produit, lot,
+ * catégorie, fournisseur, canal et mois utilisent la contribution AVANT
+ * acquisition ; seul l'axe campagne porte l'acquisition. Sinon tout
+ * l'axe produit serait « sans contribution » tant que l'acquisition
+ * n'est pas justifiée commande par commande.
+ */
+export function montantPourAxe(c: Contribution | undefined, axe: Axe): { minor: number | null; estimee: boolean } {
+  if (!c) return { minor: null, estimee: false };
+  if (axe === 'campagne') return { minor: c.contributionMinor, estimee: c.etat === 'estimated' };
+  // Avant acquisition : l'état publié porte sur la contribution complète ; seul « realized » garantit l'absence d'estimation.
+  return { minor: c.contributionAvantAcquisitionMinor, estimee: c.etat !== 'realized' };
+}
+
 export function agreger(lignes: LigneVente[], contributions: Map<string, Contribution>, axe: Axe): Agregat[] {
   const parCommande = new Map<string, LigneVente[]>();
   for (const l of lignes) parCommande.set(l.commande, [...(parCommande.get(l.commande) || []), l]);
@@ -62,9 +76,9 @@ export function agreger(lignes: LigneVente[], contributions: Map<string, Contrib
     return g;
   };
   for (const [commande, ls] of Array.from(parCommande.entries())) {
-    const c = contributions.get(commande);
-    const connue = c && c.contributionMinor !== null;
-    const parts = connue ? ventiler(c!.contributionMinor as number, ls.map(l => l.recetteMinor)) : [];
+    const m = montantPourAxe(contributions.get(commande), axe);
+    const connue = m.minor !== null;
+    const parts = connue ? ventiler(m.minor as number, ls.map(l => l.recetteMinor)) : [];
     ls.forEach((l, i) => {
       const g = groupe(l.axes[axe] || 'non_renseigne');
       g._cmd.add(commande);
@@ -72,7 +86,7 @@ export function agreger(lignes: LigneVente[], contributions: Map<string, Contrib
       if (connue) {
         g.contributionMinor += parts[i];
         g.recetteCouverteMinor += l.recetteMinor;
-        if (c!.etat === 'estimated') g.estimee = true;
+        if (m.estimee) g.estimee = true;
       } else {
         g.lignesSansContribution++;
       }

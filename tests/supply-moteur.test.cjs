@@ -193,26 +193,33 @@ test('S02 : scénarios ordonnés sur la loi PIE, confiance, rétrécissement, er
 test('S06 : contribution ventilée sans perte, manquant jamais compté 0, transport entrant jamais deux fois', () => {
   assert.deepEqual(ren.ventiler(1001, [1, 1, 1]), [333, 333, 335]);
   assert.equal(ren.ventiler(-500, [300, 700]).reduce((s, x) => s + x, 0), -500);
+  // Contrat C06 v1 : contributionAvantAcquisitionMinor pour les axes produit, contributionMinor pour la campagne.
   const contributions = new Map([
-    ['C1', { contributionMinor: 600, etat: 'realized' }],
-    ['C2', { contributionMinor: null, etat: 'missing' }],
-    ['C3', { contributionMinor: 300, etat: 'estimated' }],
+    ['C1', { contributionAvantAcquisitionMinor: 800, contributionMinor: 600, etat: 'realized' }],
+    ['C2', { contributionAvantAcquisitionMinor: 200, contributionMinor: null, etat: 'missing' }], // acquisition non justifiée
+    ['C3', { contributionAvantAcquisitionMinor: 300, contributionMinor: 300, etat: 'estimated' }],
+    ['C4', { contributionAvantAcquisitionMinor: null, contributionMinor: null, etat: 'missing' }], // coût manquant
   ]);
   const lignes = [
-    { commande: 'C1', productId: 'p1', recetteMinor: 1000, axes: { produit: 'p1', canal: 'web' } },
-    { commande: 'C1', productId: 'p2', recetteMinor: 1000, axes: { produit: 'p2', canal: 'web' } },
-    { commande: 'C2', productId: 'p1', recetteMinor: 500, axes: { produit: 'p1', canal: 'web' } },
-    { commande: 'C3', productId: 'p1', recetteMinor: 1500, axes: { produit: 'p1', canal: 'caisse' } },
+    { commande: 'C1', productId: 'p1', recetteMinor: 1000, axes: { produit: 'p1', canal: 'web', campagne: 'x' } },
+    { commande: 'C1', productId: 'p2', recetteMinor: 1000, axes: { produit: 'p2', canal: 'web', campagne: 'x' } },
+    { commande: 'C2', productId: 'p1', recetteMinor: 500, axes: { produit: 'p1', canal: 'web', campagne: 'x' } },
+    { commande: 'C3', productId: 'p1', recetteMinor: 1500, axes: { produit: 'p1', canal: 'caisse', campagne: 'x' } },
+    { commande: 'C4', productId: 'p1', recetteMinor: 400, axes: { produit: 'p1', canal: 'web', campagne: 'x' } },
   ];
   const parProduit = Object.fromEntries(ren.agreger(lignes, contributions, 'produit').map(a => [a.cle, a]));
-  assert.equal(parProduit.p1.recetteMinor, 3000);
-  assert.equal(parProduit.p1.contributionMinor, 300 + 300);
-  assert.equal(parProduit.p1.recetteCouverteMinor, 2500);
-  assert.equal(parProduit.p1.lignesSansContribution, 1);
+  assert.equal(parProduit.p1.recetteMinor, 3400);
+  assert.equal(parProduit.p1.contributionMinor, 400 + 200 + 300);
+  assert.equal(parProduit.p1.recetteCouverteMinor, 3000);
+  assert.equal(parProduit.p1.lignesSansContribution, 1, 'coût manquant : jamais compté 0');
   assert.equal(parProduit.p1.estimee, true);
-  assert.equal(parProduit.p1.commandes, 3);
+  assert.equal(parProduit.p1.commandes, 4);
+  assert.equal(parProduit.p2.estimee, false);
   const parCanal = Object.fromEntries(ren.agreger(lignes, contributions, 'canal').map(a => [a.cle, a.contributionMinor]));
-  assert.deepEqual(parCanal, { web: 600, caisse: 300 });
+  assert.deepEqual(parCanal, { web: 1000, caisse: 300 });
+  const campagne = ren.agreger(lignes, contributions, 'campagne')[0];
+  assert.equal(campagne.contributionMinor, 900, 'la campagne porte l’acquisition');
+  assert.equal(campagne.lignesSansContribution, 2);
   assert.deepEqual(ren.doublesTransportEntrant([
     { commande: 'C1', coutAchatInclutTransport: true, transportEntrantMinor: 120 },
     { commande: 'C2', coutAchatInclutTransport: true, transportEntrantMinor: null },

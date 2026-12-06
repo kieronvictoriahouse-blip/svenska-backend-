@@ -4,13 +4,13 @@ import type { ContexteTache, Tache } from '@/lib/growth/types';
 import { categoriser } from '@/lib/mouvements';
 import { lireMouvementsStripe, soldeStripeAu } from '@/lib/odoo/stripe-mouvements';
 import { supabaseAdmin } from '@/lib/supabase';
-import { type Anomalie, ajouterJours, cleAnomalie, estime, manquant, reel, type Valeur, versMinor } from '../commun';
+import { type Anomalie, ajouterJours, cleAnomalie, ecartJours, estime, manquant, reel, type Valeur, versMinor } from '../commun';
 import { blocMatin, type FaitCite } from '../direction/questions';
 import { budgetAchat } from '../achats/budget';
 import { ecrireAnomalies, ecrireFaits, type FaitNouveau, lireParametres, mesure, supplyDb, toutLire, verifier } from '../db';
 import { anomaliesStripe, classerStripe, type FactureCaisse, type MouvementClasse, rapprocherVentesWeb, type VenteRetenue } from '../finance/stripe';
 import { mouvementsSansPiece, produitsIncomplets, type MouvementStock } from '../socle/anomalies';
-import { disponiblePrudent, type Flux, fluxVentesPrevues, projeter, provisionUrssaf, valeurSaisie } from '../tresorerie/tresorerie';
+import { caJourPrudent, disponiblePrudent, fluxProjection, projeter, provisionUrssaf, valeurSaisie } from '../tresorerie/tresorerie';
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHES S00 / S07 / S10 / S13 (au type Tache de l'orchestrateur Growth)
@@ -34,6 +34,27 @@ async function commandesPayees(boutique: string, depuis: string, jusqua: string)
   return lignes.map((o: any) => ({ order_number: o.order_number, jour: String(o.jour).slice(0, 10), total: Number(o.total) || 0, canal: o.canal === 'caisse' ? 'caisse' : 'web' }));
 }
 
+/** Commandes réelles annulées après paiement (leur encaissement n'est pas un essai). */
+async function commandesAnnulees(boutique: string, depuis: string): Promise<Set<string>> {
+  const lignes = await toutLire((de, a) => supabaseAdmin.from('orders').select('id, order_number')
+    .eq('boutique_id', boutique).eq('status', 'cancelled').eq('is_test', false).gte('created_at', depuis)
+    .order('id').range(de, a), 'commandes annulées');
+  return new Set(lignes.map((o: any) => o.order_number).filter(Boolean));
+}
+
+/**
+ * Commandes encaissées mais exclues des statistiques (exclude_from_stats) :
+ * absentes de growth.v_paid_orders, elles restent du chiffre d'affaires
+ * pour l'URSSAF (contre-audit du 6/12).
+ */
+async function commandesHorsStats(boutique: string, depuis: string): Promise<Commande[]> {
+  const lignes = await toutLire((de, a) => supabaseAdmin.from('orders').select('id, order_number, created_at, total, status')
+    .eq('boutique_id', boutique).eq('exclude_from_stats', true).eq('is_test', false).gte('created_at', depuis)
+    .order('id').range(de, a), 'commandes hors statistiques');
+  return lignes.filter((o: any) => !['cancelled', 'pending', 'abandoned'].includes(o.status))
+    .map((o: any) => ({ order_number: o.order_number, jour: jourDe(o.created_at), total: Number(o.total) || 0, canal: 'web' as const }));
+}
+
 const ventesRetenues = (c: Commande[]): VenteRetenue[] => c.filter(o => o.order_number).map(o => ({ numero: o.order_number, canal: o.canal, totalMinor: versMinor(o.total) }));
 
 async function facturesCaisse(depuis: string, jusqua: string): Promise<FactureCaisse[]> {
@@ -47,16 +68,22 @@ async function facturesCaisse(depuis: string, jusqua: string): Promise<FactureCa
 
 const stripeLecture: Tache = async (ctx) => {
   const auj = jourDe(ctx.maintenant);
-  const depuis = ajouterJours(auj, -35); // fenêtre glissante : les mouvements tardifs sont repris, l'upsert est idempotent
-  const [mv, commandes, caisse] = await Promise.all([
+  // Fenêtre glissante de 35 jours (mouvements tardifs repris, upsert idempotent). Premier passage : 62 jours,
+  // pour couvrir tout le rapprochement J−60 → J−2 dès le départ (contre-audit du 6/12).
+  const deja = await supplyDb().from('mouvements_stripe').select('mouvement_id', { count: 'exact', head: true }).eq('boutique_id', ctx.boutique);
+  if (deja.error) throw new Error('mouvements Stripe : ' + deja.error.message);
+  const premier = !deja.count;
+  const depuis = ajouterJours(auj, premier ? -62 : -35);
+  const [mv, commandes, caisse, annulees] = await Promise.all([
     lireMouvementsStripe(depuis, ajouterJours(auj, 1)),
     commandesPayees(ctx.boutique, ajouterJours(depuis, -3), auj),
     facturesCaisse(depuis, auj),
+    commandesAnnulees(ctx.boutique, ajouterJours(depuis, -3)),
   ]);
   const classes = classerStripe(mv.map(m => ({ id: m.id, date: m.date, type: m.type, devise: m.devise, montant: m.montant, frais: m.frais, commande: m.commande })),
-    ventesRetenues(commandes), caisse);
+    ventesRetenues(commandes), caisse, annulees);
   const parId = new Map(mv.map(m => [m.id, m]));
-  const compteurs: Record<string, number> = { mouvements: classes.length };
+  const compteurs: Record<string, number> = { mouvements: classes.length, jours_lus: premier ? 62 : 35 };
   for (const c of classes) compteurs[c.categorie] = (compteurs[c.categorie] || 0) + 1;
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };
   // Ni nom ni e-mail du client : numéros de commande et de facture seulement.
@@ -113,8 +140,14 @@ const faitsEtAnomalies: Tache = async (ctx) => {
   anomalies.push(...mouvementsSansPiece(mvts, cout));
   anomalies.push(...anomaliesStripe(classes));
 
-  // Rapprochement des ventes web sur les 60 derniers jours (hors les deux derniers, encore en cours d'encaissement).
-  const web = ventesRetenues((await commandesPayees(ctx.boutique, ajouterJours(auj, -60), ajouterJours(auj, -2))).filter(c => c.canal === 'web'));
+  // Rapprochement des ventes web sur les 60 derniers jours (hors les deux derniers, encore en cours d'encaissement),
+  // jamais avant le lendemain du premier jour lu chez Stripe : sinon, de fausses « ventes sans encaissement ».
+  const premierLu = await supplyDb().from('mouvements_stripe').select('jour').eq('boutique_id', ctx.boutique).order('jour', { ascending: true }).limit(1);
+  if (premierLu.error) throw new Error('mouvements Stripe : ' + premierLu.error.message);
+  const debutLu = premierLu.data?.[0]?.jour ? ajouterJours(String(premierLu.data[0].jour).slice(0, 10), 1) : null;
+  const depuisRap = debutLu === null ? null : (debutLu > ajouterJours(auj, -60) ? debutLu : ajouterJours(auj, -60));
+  const web = depuisRap === null || depuisRap > ajouterJours(auj, -2) ? []
+    : ventesRetenues((await commandesPayees(ctx.boutique, depuisRap, ajouterJours(auj, -2))).filter(c => c.canal === 'web'));
   const expliques = params['stripe.ecarts_expliques'] && typeof params['stripe.ecarts_expliques'] === 'object' ? params['stripe.ecarts_expliques'] : {};
   const rap = rapprocherVentesWeb(classes, web, expliques);
   anomalies.push(...rap.ecarts);
@@ -149,7 +182,7 @@ const faitsEtAnomalies: Tache = async (ctx) => {
     { domaine: 'charges', cle: 'charges.frais_stripe.mois', valeur: reel(fraisMois, 'stripe'), periodeDebut: debutMois(auj), periodeFin: auj },
     // Coût moyen pondéré du catalogue : une estimation (C), avec les unités sans coût à part, jamais valorisées à 0.
     { domaine: 'stock', cle: 'stock.valeur_cout', valeur: estime(valeurStock, 'products.cost_price (PMP)', 'C'), periodeFin: auj, detail: { unites_sans_cout: unitesSansCout } },
-    mesure('encaissements', 'stripe.ventes_web_rapprochees_60j', rap.rapprochees, 'stripe × commandes', 'A', { ecarts: rap.ecarts.length, sans_encaissement: rap.sansEncaissement.length }, auj),
+    mesure('encaissements', 'stripe.ventes_web_rapprochees_60j', rap.rapprochees, 'stripe × commandes', 'A', { ecarts: rap.ecarts.length, sans_encaissement: rap.sansEncaissement.length, depuis: depuisRap }, auj),
   ];
   const compteurs = { anomalies: anomalies.length, faits: faits.length };
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };
@@ -162,19 +195,26 @@ const faitsEtAnomalies: Tache = async (ctx) => {
 
 const tresorerie: Tache = async (ctx) => {
   const auj = jourDe(ctx.maintenant);
-  const [params, commandes, soldeStripe, classes, produits] = await Promise.all([
+  const debut90 = ajouterJours(auj, -90);
+  const [params, commandes, horsStats, soldeStripe, classes, produits] = await Promise.all([
     lireParametres(ctx.boutique),
-    commandesPayees(ctx.boutique, moisPrecedent(auj), auj),
+    commandesPayees(ctx.boutique, debut90 < moisPrecedent(auj) ? debut90 : moisPrecedent(auj), auj),
+    commandesHorsStats(ctx.boutique, moisPrecedent(auj)),
     soldeStripeAu(ajouterJours(auj, 1)),
     classesStockees(ctx.boutique, ajouterJours(auj, -90)),
     toutLire((de, a) => supabaseAdmin.from('products').select('id, price, cost_price, stock, track_stock').eq('boutique_id', ctx.boutique).order('id').range(de, a), 'produits'),
   ]);
   const taux = params['cotisations.taux'] || {};
   const tauxCotisations = (Number(taux.urssaf) || 0) + (Number(taux.cfp) || 0);
-  const caMois = (m: string) => versMinor(commandes.filter(o => mois(o.jour) === m).reduce((s, o) => s + o.total, 0));
+  /* Assiette URSSAF (estimée, C) : commandes payées, y compris celles exclues des statistiques,
+     moins les remboursements Stripe du mois. Non comptés : virements B2B hors commande. */
+  const remboursements = (m: string) => classes.filter(c => c.categorie === 'remboursement' && mois(c.date) === m).reduce((s, c) => s + Math.abs(c.montantMinor), 0);
+  const caMois = (m: string) => Math.max(0, versMinor([...commandes, ...horsStats].filter(o => mois(o.jour) === m).reduce((s, o) => s + o.total, 0)) - remboursements(m));
   const precedent = mois(moisPrecedent(auj));
-  // Paiements URSSAF inconnus tant que la banque n'est pas lue : le mois précédent reste dû jusqu'à son échéance.
-  const prov = provisionUrssaf([{ mois: precedent, caMinor: caMois(precedent) }, { mois: mois(auj), caMinor: caMois(mois(auj)) }], tauxCotisations, [])
+  // Paiements déjà faits : saisis par le titulaire (cotisations.urssaf_payees) tant que la banque n'est pas lue.
+  const payees = params['cotisations.urssaf_payees'] && typeof params['cotisations.urssaf_payees'] === 'object' ? params['cotisations.urssaf_payees'] : {};
+  const paye = Object.entries(payees).map(([m, eur]) => ({ mois: m, minor: versMinor(Number(eur) || 0) }));
+  const prov = provisionUrssaf([{ mois: precedent, caMinor: caMois(precedent) }, { mois: mois(auj), caMinor: caMois(mois(auj)) }], tauxCotisations, paye)
     .filter(p => p.echeance >= auj);
   const provTotal = prov.reduce((s, p) => s + p.resteMinor, 0);
   const reserveEur = Number(params['tresorerie.reserve_eur']) || 0;
@@ -188,8 +228,16 @@ const tresorerie: Tache = async (ctx) => {
   ];
   const dispo = disponiblePrudent(composantes);
 
-  // Projection : ventes prévues (moyenne des 28 derniers jours) moins leur réachat au ratio coût/prix du stock actuel.
-  const ca28 = versMinor(commandes.filter(o => o.jour > ajouterJours(auj, -28)).reduce((s, o) => s + o.total, 0));
+  // Projection : ventes prévues (base prudente 28 j / 90 j) avec leurs cotisations, leur envoi et leur réachat.
+  const dans = (j: number) => commandes.filter(o => o.jour > ajouterJours(auj, -j));
+  const ca28 = versMinor(dans(28).reduce((s, o) => s + o.total, 0));
+  const ca90 = versMinor(dans(90).reduce((s, o) => s + o.total, 0));
+  const premiere = dans(90).reduce<string | null>((m, o) => (m === null || o.jour < m ? o.jour : m), null);
+  const jours90 = premiere === null ? 0 : Math.max(28, Math.min(90, ecartJours(premiere, auj) + 1));
+  const base = caJourPrudent(ca28, ca90, jours90);
+  const commandesWebJour = base.base === '28j'
+    ? dans(28).filter(o => o.canal === 'web').length / 28
+    : (jours90 > 0 ? dans(90).filter(o => o.canal === 'web').length / jours90 : 0);
   const web = classes.filter(c => c.categorie === 'vente_web');
   const encWeb = web.reduce((s, c) => s + c.montantMinor, 0);
   const tauxFrais = encWeb > 0 ? web.reduce((s, c) => s + c.fraisMinor, 0) / encWeb : 0;
@@ -199,16 +247,16 @@ const tresorerie: Tache = async (ctx) => {
     if (q > 0 && p.track_stock && Number(p.cost_price) > 0 && Number(p.price) > 0) { auCout += q * Number(p.cost_price); auPrix += q * Number(p.price); }
   }
   const ratioCout = auPrix > 0 ? auCout / auPrix : null;
-  const flux: Flux[] = [
-    ...prov.map(p => ({ date: p.echeance, minor: -p.resteMinor, certitude: 'certain' as const, libelle: `URSSAF ${p.mois}`, source: 'S07 provision' })),
-    ...fluxVentesPrevues(auj, 90, Math.round(ca28 / 28), tauxFrais, 3),
-  ];
-  if (ratioCout !== null) {
-    for (let s = 7; s <= 90; s += 7) {
-      flux.push({ date: ajouterJours(auj, s), minor: -Math.round(ca28 / 28 * 7 * ratioCout), certitude: 'probable', libelle: 'réachat des ventes prévues (ratio coût/prix du stock)', source: 'S07' });
-    }
-  }
-  const projection = dispo.minor === null ? [] : projeter(dispo.minor, auj, flux);
+  const envoi = params['tresorerie.cout_envoi_commande_eur'];
+  const { flux, limites } = fluxProjection({
+    auj, horizonJours: 90, provisions: prov, caJourMinor: base.caJourMinor, commandesWebJour, tauxFrais,
+    delaiVersementJours: 3, tauxCotisations, ratioCout,
+    coutEnvoiCommandeMinor: envoi === undefined || envoi === null || !Number.isFinite(Number(envoi)) ? null : versMinor(Number(envoi)),
+  });
+  limites.push('virements B2B hors commande absents de l’assiette URSSAF');
+  // La provision est déjà retirée du disponible : la projection part d'avant elle et la retire à son échéance (une seule fois).
+  const projection = dispo.minor === null ? []
+    : projeter(dispo.minor + provTotal, auj, flux).map(p => ({ ...p, base_ventes: base.base, limites }));
   const budget = budgetAchat(dispo.minor === null ? null : dispo.minor / 100, 0);
   const compteurs = { composantes: composantes.length, manquants: dispo.manquants.length, flux: flux.length };
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };

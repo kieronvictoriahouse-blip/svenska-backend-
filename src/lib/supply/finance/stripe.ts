@@ -41,10 +41,16 @@ export type MouvementClasse = MouvementStripe & {
   facture: string | null;
 };
 
+/**
+ * `annulees` : commandes réelles (hors test) annulées après paiement.
+ * Leur encaissement est de l'argent réel, pas un essai : « à vérifier »
+ * (le remboursement doit exister), jamais « test » (contre-audit du 6/12).
+ */
 export function classerStripe(
   mouvements: MouvementStripe[],
   ventes: VenteRetenue[],
   facturesCaisse: FactureCaisse[],
+  annulees: Set<string> = new Set(),
 ): MouvementClasse[] {
   const vendues = new Map(ventes.map(v => [v.numero, v]));
   const caisse = facturesCaisse.map(f => ({ ...f, prise: false }));
@@ -61,7 +67,8 @@ export function classerStripe(
       case 'remboursement': return { ...base, categorie: 'remboursement' as const };
     }
     if (m.commande) {
-      return { ...base, categorie: vendues.has(m.commande) ? 'vente_web' as const : 'test' as const };
+      if (vendues.has(m.commande)) return { ...base, categorie: 'vente_web' as const };
+      return { ...base, categorie: annulees.has(m.commande) ? 'a_verifier' as const : 'test' as const };
     }
     const f = caisse.find(c => !c.prise && c.date === m.date && c.totalMinor === montantMinor);
     if (f) { f.prise = true; return { ...base, categorie: 'vente_caisse' as const, facture: f.numero }; }
@@ -149,9 +156,12 @@ export function anomaliesStripe(classes: MouvementClasse[]): Anomalie[] {
       cle: cleAnomalie('encaissement_inexplique', aVerifier.map(m => m.id).sort().join(',').slice(0, 120)),
       type: 'encaissement_inexplique',
       gravite: 'moyenne',
-      objet: `${aVerifier.length} encaissement(s) Tap to Pay sans vente enregistrée`,
+      objet: `${aVerifier.length} encaissement(s) sans vente retenue (Tap to Pay sans facture, ou commande annulée après paiement : vérifier le remboursement)`,
       montantMinor: aVerifier.reduce((s, m) => s + m.montantMinor, 0),
-      preuve: { mouvements: aVerifier.map(m => m.id).slice(0, 30), dates: aVerifier.map(m => m.date).slice(0, 30) },
+      preuve: {
+        mouvements: aVerifier.map(m => m.id).slice(0, 30), dates: aVerifier.map(m => m.date).slice(0, 30),
+        commandes: aVerifier.map(m => m.commande).filter((c): c is string => !!c).slice(0, 30),
+      },
     });
   }
   const tests = classes.filter(m => m.categorie === 'test');

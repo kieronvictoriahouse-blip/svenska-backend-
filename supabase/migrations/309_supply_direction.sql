@@ -26,8 +26,8 @@ CREATE TABLE IF NOT EXISTS supply.hypotheses_fiscales (
 );
 
 INSERT INTO supply.hypotheses_fiscales (cle, valeur, source, verifiee_le, valable_du, a_confirmer) VALUES
-  ('franchise_tva_seuil', 85000, 'service-public.fr, franchise en base de TVA (ventes)', DATE '2026-12-06', DATE '2026-01-01', false),
-  ('franchise_tva_majore', 93500, 'service-public.fr, seuil majoré', DATE '2026-12-06', DATE '2026-01-01', false),
+  ('franchise_tva_seuil', 85000, 'service-public.fr, franchise en base de TVA (ventes) ; LF 2026 à relire', DATE '2026-12-06', DATE '2026-01-01', true),
+  ('franchise_tva_majore', 93500, 'service-public.fr, seuil majoré ; LF 2026 à relire', DATE '2026-12-06', DATE '2026-01-01', true),
   ('micro_plafond_ventes', 188700, 'service-public.fr, plafond micro-entreprise (ventes)', DATE '2026-12-06', DATE '2026-01-01', true),
   ('urssaf_ventes', 0.123, 'service-public.fr F36232', DATE '2026-12-06', DATE '2026-01-01', false),
   ('cfp_commercant', 0.001, 'service-public.fr F36232', DATE '2026-12-06', DATE '2026-01-01', false),

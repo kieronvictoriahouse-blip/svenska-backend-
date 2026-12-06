@@ -35,6 +35,24 @@ export function validerParametre(cle: string, valeur: any, aujourdhui: string): 
       const n = Number(valeur);
       return Number.isFinite(n) && n >= 0 && n <= 20_000 ? { ok: true, valeur: n } : { ok: false, erreur: 'minimum invalide' };
     }
+    case 'tresorerie.cout_envoi_commande_eur': {
+      // Étiquette + emballage d'une commande web (ex. relais ≈ 4,92 €) : sert aux flux prévus, jamais inventé.
+      const n = Number(valeur);
+      return Number.isFinite(n) && n >= 0 && n <= 100 && Math.abs(n * 100 - Math.round(n * 100)) < 1e-6
+        ? { ok: true, valeur: n } : { ok: false, erreur: 'coût d’envoi invalide (euros au centime, 0 à 100)' };
+    }
+    case 'cotisations.urssaf_payees': {
+      // Paiements URSSAF déjà faits, par mois de chiffre d'affaires : { "2026-11": 123.45 }.
+      if (!valeur || typeof valeur !== 'object' || Array.isArray(valeur)) return { ok: false, erreur: 'objet { "AAAA-MM": euros } attendu' };
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(valeur)) {
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(k) || k > aujourdhui.slice(0, 7)) return { ok: false, erreur: 'mois invalide ou futur : ' + k };
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0 || n > 1_000_000 || Math.abs(n * 100 - Math.round(n * 100)) > 1e-6) return { ok: false, erreur: 'montant invalide pour ' + k };
+        out[k] = n;
+      }
+      return { ok: true, valeur: out };
+    }
     case 'stripe.ecarts_expliques': {
       if (!valeur || typeof valeur !== 'object' || Array.isArray(valeur)) return { ok: false, erreur: 'objet { commande: explication } attendu' };
       const out: Record<string, string> = {};
