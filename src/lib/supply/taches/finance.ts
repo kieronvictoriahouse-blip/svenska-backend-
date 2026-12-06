@@ -5,7 +5,7 @@ import { categoriser } from '@/lib/mouvements';
 import { lireMouvementsStripe, soldeStripeAu } from '@/lib/odoo/stripe-mouvements';
 import { supabaseAdmin } from '@/lib/supabase';
 import { type Anomalie, ajouterJours, cleAnomalie, ecartJours, estime, manquant, reel, type Valeur, versMinor } from '../commun';
-import { blocMatin, type FaitCite } from '../direction/questions';
+import { blocMatin, faitCite, type FaitCite } from '../direction/questions';
 import { budgetAchat } from '../achats/budget';
 import { ecrireAnomalies, ecrireFaits, type FaitNouveau, lireParametres, mesure, supplyDb, toutLire, verifier } from '../db';
 import { anomaliesStripe, classerStripe, type FactureCaisse, type MouvementClasse, rapprocherVentesWeb, type VenteRetenue } from '../finance/stripe';
@@ -307,7 +307,7 @@ const blocRapportMatin: Tache = async (ctx) => {
     toutLire((de, a) => supplyDb().from('faits').select('id, cle, montant_minor, quantite, statut, source, maj_le').eq('boutique_id', ctx.boutique).order('id').range(de, a), 'faits'),
     toutLire((de, a) => supplyDb().from('anomalies').select('gravite').eq('boutique_id', ctx.boutique).eq('etat', 'ouverte').order('id').range(de, a), 'anomalies'),
   ]);
-  const parCle = new Map<string, FaitCite>(faits.map((f: any) => [f.cle, { id: f.id, cle: f.cle, minor: f.montant_minor === null ? null : Number(f.montant_minor), statut: f.statut, source: f.source, maj_le: f.maj_le }]));
+  const parCle = new Map<string, FaitCite>(faits.map((f: any) => [f.cle, faitCite(f)]));
   const quantite = (c: string) => Number(faits.find((f: any) => f.cle === c)?.quantite) || 0;
   const bloc = blocMatin(auj, parCle, {
     ruptures: quantite('stock.ruptures_imminentes'), dormants: quantite('stock.dormants_60j'),
