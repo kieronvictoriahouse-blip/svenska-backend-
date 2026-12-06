@@ -12,7 +12,7 @@ import { montantsSessionPayee } from '@/lib/conversion/preuve-devis';
 import { publierPaiement, type SuiviPaiement } from '@/lib/conversion/paiement-durable';
 import { cleVueCommande, lienRecuCommande } from '@/lib/conversion/vue-commande';
 import { urlVitrine } from '@/lib/urls-instance';
-import { collecterCourrielRecette, destinationRecette } from '@/lib/conversion/prestataires-recette';
+import { collecteurCourrielRecetteConfigure, deposerCourrielRecette } from '@/lib/conversion/prestataires-recette';
 import type { SendOpts } from '@/lib/email-send';
 
 /* ═══════════════════════════════════════════════════════════════
@@ -447,11 +447,10 @@ export async function traiterSessionPayee(
     try {
       const cfg = await getWlConfig(codeBoutique(existing.boutique_id));
       const fromEmail = cfg.smtp_from || process.env.SMTP_FROM || process.env.RESEND_FROM || '';
-      const collecteur = recette ? destinationRecette(process.env.CONVERSION_RECIPE_EMAIL_URL) : null;
-      if (recette && !collecteur) throw new Error('Collecteur de courriels de recette absent');
-      const envoyer = (nom: string, message: SendOpts) => etape(nom, () => collecteur
-        ? collecterCourrielRecette(collecteur, 'conversion:' + orderId + ':' + nom, message)
-        : sendEmail(message, cfg), { externe: !collecteur });
+      if (recette && !collecteurCourrielRecetteConfigure()) throw new Error('Collecteur de courriels de recette absent');
+      const envoyer = (nom: string, message: SendOpts) => etape(nom, () => recette
+        ? deposerCourrielRecette('conversion:' + orderId + ':' + nom, message)
+        : sendEmail(message, cfg), { externe: !recette });
 
       const orderForEmail = {
         ...(existing || {}),
@@ -634,6 +633,11 @@ export async function traiterSessionPayee(
             if (error || !facture) throw new Error('Facture en attente');
           }
           await etape('envoi_facture', async () => {
+          if (recette) {
+            const { envoyerCourrielFacture } = await import('@/lib/conversion/courriel-facture');
+            if (await envoyerCourrielFacture(orderId) !== 'envoye') throw new Error('Envoi de facture indisponible');
+            return;
+          }
           const response = await fetch(`${baseUrl}/api/send-invoice-email`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

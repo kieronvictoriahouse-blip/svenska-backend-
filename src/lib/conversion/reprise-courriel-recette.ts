@@ -1,4 +1,5 @@
-import { collecterCourrielRecette, destinationRecette } from './prestataires-recette';
+import { collecteurCourrielRecetteConfigure, deposerCourrielRecette } from './prestataires-recette';
+import { recetteHebergeeAutorisee } from './environnement-recette';
 import { empreinteJetonReprise } from './reprise-panier';
 import { supabaseAdmin } from '@/lib/supabase';
 
@@ -13,10 +14,9 @@ export async function collecterCourrielRepriseRecette(entree: {
   const empreinte = empreinteJetonReprise(token);
   if (!isTest || process.env.CONVERSION_RECIPE_MODE !== '1' || !empreinte) return 'indisponible';
   const lien = new URL('/panier.html', origine);
-  if (lien.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(lien.hostname) ||
-      lien.origin !== origine) return 'indisponible';
-  const collecteur = destinationRecette(process.env.CONVERSION_RECIPE_EMAIL_URL);
-  if (!collecteur) return 'indisponible';
+  const locale = lien.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(lien.hostname);
+  const hebergee = origine === process.env.NEXT_PUBLIC_FRONT_URL && recetteHebergeeAutorisee(process.env);
+  if (lien.origin !== origine || (!locale && !hebergee) || !collecteurCourrielRecetteConfigure()) return 'indisponible';
 
   const params = { p_boutique: boutique, p_hash: empreinte };
   const reservation = await supabaseAdmin.rpc('conversion_reserver_courriel_reprise', params).maybeSingle();
@@ -27,7 +27,7 @@ export async function collecterCourrielRepriseRecette(entree: {
   if (preuve.etat !== 'reserve' || !preuve.reserve_at) throw new Error('Réservation de courriel de reprise invalide');
 
   lien.hash = 'reprise=' + token;
-  await collecterCourrielRecette(collecteur, 'conversion:reprise-courriel:' + empreinte, {
+  await deposerCourrielRecette('conversion:reprise-courriel:' + empreinte, {
     to: DESTINATAIRE_FICTIF,
     from: DESTINATAIRE_FICTIF,
     subject: 'Votre lien de reprise du panier',

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { recetteHebergeeAutorisee, routeRecetteHebergeeAutorisee } from '@/lib/conversion/environnement-recette';
 
 /* ═══════════════════════════════════════════════════════════════
    SUSPENSION RÉVERSIBLE — le disjoncteur contractuel de Shopflow
@@ -22,6 +23,15 @@ const suspendu = () => process.env.SHOPFLOW_SUSPENDED === '1';
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+
+  if (process.env.CONVERSION_RECIPE_MODE === '1' && (process.env.VERCEL || process.env.VERCEL_ENV)) {
+    if (!recetteHebergeeAutorisee(process.env)) {
+      return NextResponse.json({ error: 'Configuration de recette invalide' }, { status: 503 });
+    }
+    if (!routeRecetteHebergeeAutorisee(pathname)) {
+      return NextResponse.json({ error: 'Service désactivé en recette' }, { status: 404 });
+    }
+  }
 
   if (suspendu() && pathname.startsWith('/api')) {
     const lecture = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';

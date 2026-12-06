@@ -9,6 +9,7 @@ build/
 
 .vercel
 .env*.local
+/.env.vercel.tmp
 
 # Moteur de lecture recopie au build par scripts/copier-wasm.js.
 # Versionner ce binaire le ferait deriver de la version du paquet au

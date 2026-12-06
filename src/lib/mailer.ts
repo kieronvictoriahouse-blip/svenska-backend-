@@ -12,6 +12,7 @@ export async function getWlConfig(code: string = BOUTIQUE_DEFAUT): Promise<Recor
 }
 
 export async function sendEmail({ to, subject, html, from }: { to: string; subject: string; html: string; from: string }) {
+  if (process.env.CONVERSION_RECIPE_MODE === '1') throw new Error('Sortie Resend désactivée en recette');
   if (!RESEND_API_KEY) throw new Error('RESEND_API_KEY non configurée');
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',

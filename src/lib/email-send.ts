@@ -24,6 +24,7 @@ export async function getWhiteLabelConfig(code: string = BOUTIQUE_DEFAUT): Promi
 }
 
 export async function sendEmailSmtp(opts: SendOpts, cfg: Record<string, string>) {
+  if (process.env.CONVERSION_RECIPE_MODE === '1') throw new Error('Sortie SMTP désactivée en recette');
   const nodemailer = await import('nodemailer');
   const port = parseInt(cfg.smtp_port) || 587;
   const transporter = nodemailer.default.createTransport({
@@ -42,6 +43,7 @@ export async function sendEmailSmtp(opts: SendOpts, cfg: Record<string, string>)
 }
 
 export async function sendEmailResend(opts: SendOpts) {
+  if (process.env.CONVERSION_RECIPE_MODE === '1') throw new Error('Sortie Resend désactivée en recette');
   const attachments = opts.attachments?.map(a => ({
     filename: a.filename,
     content: Buffer.isBuffer(a.content) ? a.content.toString('base64') : Buffer.from(a.content).toString('base64'),
@@ -76,6 +78,7 @@ export async function sendEmail(opts: SendOpts, cfg: Record<string, string>) {
  * Penser à appeler fermer() à la fin.
  */
 export async function envoyeurGroupe(cfg: Record<string, string>) {
+  if (process.env.CONVERSION_RECIPE_MODE === '1') throw new Error('Envoi groupé désactivé en recette');
   const hasSmtp = cfg.smtp_host && cfg.smtp_user && cfg.smtp_pass;
   if (!hasSmtp) {
     if (!RESEND_API_KEY) throw new Error('Aucune config email. Allez dans Configuration → 📧 Email pour configurer SMTP.');
