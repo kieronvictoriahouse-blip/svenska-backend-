@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase';
-import { round2, tauxBce, contreValeurEur } from '@/lib/devise';
+import { round2, tauxBce, contreValeurEur, versMinor } from '@/lib/devise';
+import { origineTransportOffresRecette } from '@/lib/conversion/catalogue-offres';
 
 const API_URL = process.env.LOGSPHER_API_URL || 'https://upelgo.com';
 
@@ -9,8 +10,8 @@ function getApiKey() {
   return key;
 }
 
-async function apiFetch(path: string, options: RequestInit = {}) {
-  const res = await fetch(`${API_URL}${path}`, {
+async function apiFetch(path: string, options: RequestInit = {}, baseUrl = API_URL) {
+  const res = await fetch(`${baseUrl}${path}`, {
     ...options,
     headers: {
       Authorization: `Bearer ${getApiKey()}`,
@@ -94,6 +95,58 @@ function parseAddress(full: string) {
     country,
   };
 }
+
+type DestinationTarif = { pays: string; codePostal: string; ville: string };
+
+function demandeTarifLogSpher(
+  reference: string, origine: DestinationTarif, destination: DestinationTarif,
+  poidsGrammes: number, relais: boolean, date: string,
+) {
+  const poids = poidsGrammes / 1000;
+  return {
+    order_id: reference,
+    shipment: { id: 1, type: 2, shipment_date: date, ...(relais ? { delivery_type: 'DELIVERY_TO_COLLECTION_POINT' } : {}) },
+    ship_from: { pro: true, country_code: origine.pays, postcode: origine.codePostal, city: origine.ville },
+    ship_to: { pro: false, country_code: destination.pays, postcode: destination.codePostal, city: destination.ville },
+    parcels: [{ number: 1, weight: poids, volumetric_weight: poids, x: 30, y: 20, z: relais ? 15 : 20 }],
+  };
+}
+
+/** Lecture de tarif de l'enveloppe validée en recette. Aucun appel de réservation ni d'étiquette. */
+export async function lireTarifTransportOffres(
+  destination: DestinationTarif & { transporteur?: string },
+  adresseExpediteur: string,
+  poidsGrammes: number,
+  date: Date,
+): Promise<number | null> {
+  const baseUrl = origineTransportOffresRecette(process.env);
+  if (!baseUrl) return null;
+  const relais = destination.transporteur !== undefined;
+  const origine = parseAddress(adresseExpediteur);
+  if (!origine.postcode || !origine.city || !Number.isSafeInteger(poidsGrammes) || poidsGrammes <= 0 ||
+      (relais && !/^[\da-f-]{36}$/i.test(destination.transporteur || ''))) return null;
+  const corps = demandeTarifLogSpher(
+    'devis-conversion',
+    { pays: origine.country, codePostal: origine.postcode, ville: origine.city },
+    destination, poidsGrammes, relais, date.toISOString().slice(0, 10),
+  );
+  const reponse = await apiFetch(relais ? `/api/carrier/${destination.transporteur}/rate` : '/api/carrier/multi-rate', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(6000), body: JSON.stringify(corps),
+  }, baseUrl);
+  if (reponse?.success === false) return null;
+  const offres = Array.isArray(reponse?.offers) ? reponse.offers : [];
+  const offre = relais ? offres[0] : offreChrono18Depot(offres);
+  if (!offre || (relais
+    ? offre.delivery_to_collection_point === false || (offre.carrier_id && String(offre.carrier_id).toLowerCase() !== destination.transporteur)
+    : offre.delivery_to_collection_point === true)) return null;
+  const devise = offre.currency ?? reponse.currency;
+  if (devise != null && devise !== 'EUR') return null;
+  const prix = Number(offre.price_ti);
+  if (!Number.isFinite(prix) || prix <= 0) return null;
+  const centimes = versMinor(prix, 'EUR');
+  return Number.isSafeInteger(centimes) ? centimes : null;
+}
+
 
 export interface LogspherLabelResult {
   shipment_id: number;
@@ -408,31 +461,13 @@ export async function createLogspherRelayLabel(
      zero etiquette generee depuis la mise en place.
      Verifie le 14/09/2026 : la charge ci-dessous renvoie bien 200.
      Toute nouvelle donnee va dans la charge /ship, jamais ici. */
-  const rateShipment = {
-    id: 1,
-    type: 2,
-    shipment_date: baseShipment.shipment_date,
-    delivery_type: 'DELIVERY_TO_COLLECTION_POINT',
-  };
-  const rateShipFrom = {
-    pro: true,
-    country_code: baseShipFrom.country_code,
-    postcode: baseShipFrom.postcode,
-    city: baseShipFrom.city,
-  };
-  const rateShipTo = {
-    pro: false,
-    country_code: baseShipTo.country_code,
-    postcode: baseShipTo.postcode,
-    city: baseShipTo.city,
-  };
-  const chargeTarif = {
-    order_id: order.ugo_reference || order.order_number,
-    shipment: rateShipment,
-    ship_from: rateShipFrom,
-    ship_to: rateShipTo,
-    parcels: baseParcels,
-  };
+  const chargeTarif = demandeTarifLogSpher(
+    order.ugo_reference || order.order_number,
+    { pays: baseShipFrom.country_code, codePostal: baseShipFrom.postcode, ville: baseShipFrom.city },
+    { pays: baseShipTo.country_code, codePostal: baseShipTo.postcode, ville: baseShipTo.city },
+    weightGrams, true, baseShipment.shipment_date,
+  );
+
 
   // Step 1: obtenir le tarif — via le carrier UUID du point relais choisi si disponible, sinon multi-rate
   let best: any;
@@ -611,13 +646,11 @@ export async function createLogspherChronoFraisLabel(
   // 1. Tarif : sans delivery_type → offres à domicile.
   const rateRes = await apiFetch('/api/carrier/multi-rate', {
     method: 'POST',
-    body: JSON.stringify({
-      order_id: order.ugo_reference || order.order_number,
-      shipment: { id: 1, type: 2, shipment_date: shipmentDate },
-      ship_from: { pro: true, country_code: shipFrom.country.slice(0, 2), postcode: shipFrom.postcode, city: shipFrom.city },
-      ship_to: { pro: false, country_code: 'FR', postcode: dest.postcode, city: dest.city },
-      parcels,
-    }),
+    body: JSON.stringify(demandeTarifLogSpher(
+      order.ugo_reference || order.order_number,
+      { pays: shipFrom.country.slice(0, 2), codePostal: shipFrom.postcode, ville: shipFrom.city },
+      { pays: 'FR', codePostal: dest.postcode, ville: dest.city }, weightGrams, false, shipmentDate,
+    )),
   });
   const offre = offreChrono18Depot(rateRes?.offers);
   if (!offre) {

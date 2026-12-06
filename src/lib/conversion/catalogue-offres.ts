@@ -1,4 +1,5 @@
 import { MODES_DEVIS, type ArticleDevis, type ModeDevis } from './devis';
+import { recetteHebergeeAutorisee } from './environnement-recette';
 
 const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 const NOM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
@@ -9,6 +10,13 @@ const BORNES = [
 ] as const;
 
 export type BornesCoutsOffre = Record<typeof BORNES[number], number>;
+
+export type ColisOffres = {
+  poidsMaxGrammes: number;
+  tareGrammes: number;
+  encombrementMax: number;
+  produits: Record<string, { poidsGrammes: number; encombrement: number }>;
+};
 
 type ArticleOffre = ArticleDevis & { variant: string | null };
 type RegleContextuelle = {
@@ -27,6 +35,7 @@ export type CatalogueOffres = {
   plancherMinor: number;
   coutUnitaireParProduit: Record<string, number>;
   coutsParMode: Partial<Record<ModeDevis, BornesCoutsOffre>>;
+  colisParMode: Partial<Record<'mondial_relay' | 'domicile_frais', ColisOffres>>;
   regles: RegleContextuelle[];
 };
 
@@ -61,6 +70,20 @@ function bornesMode(raw: unknown): BornesCoutsOffre | null {
   return valide ? Object.fromEntries(BORNES.map(cle => [cle, raw[cle]])) as BornesCoutsOffre : null;
 }
 
+function profilColis(raw: unknown): ColisOffres | null {
+  if (!objet(raw) || !entier(raw.poidsMaxGrammes, 300, 30_000) ||
+      !entier(raw.tareGrammes, 1, raw.poidsMaxGrammes - 1) || !entier(raw.encombrementMax, 1, 10_000) ||
+      !objet(raw.produits)) return null;
+  const produits: ColisOffres['produits'] = Object.create(null);
+  for (const [id, valeur] of Object.entries(raw.produits)) {
+    if (!UUID.test(id) || !objet(valeur) || !entier(valeur.poidsGrammes, 1, raw.poidsMaxGrammes) ||
+        !entier(valeur.encombrement, 1, raw.encombrementMax)) return null;
+    produits[id] = { poidsGrammes: valeur.poidsGrammes, encombrement: valeur.encombrement };
+  }
+  return { poidsMaxGrammes: raw.poidsMaxGrammes, tareGrammes: raw.tareGrammes, encombrementMax: raw.encombrementMax, produits };
+}
+
+
 export function lireCatalogueOffres(raw: unknown, at: Date): CatalogueOffres | null {
   if (!objet(raw) || typeof raw.boutique !== 'string' || !/^[a-z]{2,8}$/.test(raw.boutique) ||
       typeof raw.devise !== 'string' || !/^[A-Z]{3}$/.test(raw.devise) ||
@@ -83,6 +106,16 @@ export function lireCatalogueOffres(raw: unknown, at: Date): CatalogueOffres | n
     coutsParMode[mode] = regle;
   }
   if (!Object.keys(coutsParMode).length) return null;
+  const colisParMode: CatalogueOffres['colisParMode'] = {};
+  if (raw.colisParMode != null) {
+    if (!objet(raw.colisParMode)) return null;
+    for (const mode of ['mondial_relay', 'domicile_frais'] as const) {
+      if (!Object.hasOwn(raw.colisParMode, mode)) continue;
+      const profil = profilColis(raw.colisParMode[mode]);
+      if (!profil) return null;
+      colisParMode[mode] = profil;
+    }
+  }
   const regles: RegleContextuelle[] = [];
   for (const rawRegle of raw.regles) {
     const regle = regleContextuelle(rawRegle);
@@ -91,16 +124,36 @@ export function lireCatalogueOffres(raw: unknown, at: Date): CatalogueOffres | n
   }
   return {
     boutique: raw.boutique, devise: raw.devise, version: raw.version, source: raw.source,
-    expireLe: raw.expireLe, plancherMinor: raw.plancherMinor, coutUnitaireParProduit, coutsParMode, regles,
+    expireLe: raw.expireLe, plancherMinor: raw.plancherMinor, coutUnitaireParProduit, coutsParMode, colisParMode, regles,
   };
 }
 
-export function recetteOffresAutorisee(env: NodeJS.ProcessEnv): boolean {
-  if (env.CONVERSION_OFFRES_RECETTE !== '1' || env.VERCEL_ENV === 'production') return false;
+function supabaseSurBoucle(env: NodeJS.ProcessEnv): boolean {
   try {
     const cible = new URL(env.NEXT_PUBLIC_SUPABASE_URL || '');
     return cible.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(cible.hostname);
   } catch {
     return false;
   }
+}
+
+export function recetteOffresAutorisee(env: NodeJS.ProcessEnv): boolean {
+  return env.CONVERSION_OFFRES_RECETTE === '1' && env.VERCEL_ENV !== 'production' &&
+    (supabaseSurBoucle(env) || recetteHebergeeAutorisee(env));
+}
+
+export function origineTransportOffresRecette(env: NodeJS.ProcessEnv): string | null {
+  if (!recetteOffresAutorisee(env) || !supabaseSurBoucle(env) || env.CONVERSION_TRANSPORT_RECETTE !== '1') return null;
+  try {
+    const cible = new URL(env.LOGSPHER_API_URL || '');
+    return cible.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(cible.hostname) &&
+      cible.port && !cible.username && !cible.password && cible.pathname === '/' && !cible.search && !cible.hash
+      ? cible.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+export function recetteTransportOffresAutorisee(env: NodeJS.ProcessEnv): boolean {
+  return origineTransportOffresRecette(env) !== null;
 }

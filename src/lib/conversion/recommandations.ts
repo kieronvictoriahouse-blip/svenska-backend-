@@ -8,6 +8,8 @@ export type DevisComparable = Pick<TotauxDevis, 'mode' | 'pays' | 'totalMinor'
   | 'portBaseMinor' | 'supplementFraisMinor' | 'shippingMinor'> & {
   devise: string;
   status: 'firm' | 'estimate';
+  /** Colis et destination vérifiés pour un montant indicatif. */
+  transportVerifie?: true;
   contientFrais: boolean;
   /** Date englobant les précommandes et le délai supplémentaire éventuel. */
   expeditionLe: string | null;
@@ -82,7 +84,9 @@ function contributionChiffree(contribution: MontantJustifie): number | null {
 }
 
 function devisCertain(devis: DevisComparable | null): devis is DevisComparable {
-  return devis !== null && devis.status === 'firm' && montantPositifOuNul(devis.totalMinor) &&
+  return devis !== null && (devis.status === 'firm' ||
+    (devis.transportVerifie === true && (devis.mode === 'mondial_relay' || devis.mode === 'domicile_frais'))) &&
+    montantPositifOuNul(devis.totalMinor) &&
     montantPositifOuNul(devis.portBaseMinor) && montantPositifOuNul(devis.supplementFraisMinor) &&
     montantPositifOuNul(devis.shippingMinor) &&
     devis.portBaseMinor + devis.supplementFraisMinor === devis.shippingMinor &&

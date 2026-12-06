@@ -1,13 +1,43 @@
 import { calculerContribution, type MontantJustifie } from './contribution';
 import type { chargerDevis } from './charger-devis';
 import { lireDemandeDevis } from './devis-public';
-import type { CatalogueOffres } from './catalogue-offres';
+import type { CatalogueOffres, ColisOffres } from './catalogue-offres';
 import { recommanderPanier, type CandidatRecommandation, type DevisComparable } from './recommandations';
 
 type ResultatDevis = Awaited<ReturnType<typeof chargerDevis>>;
 type DevisCharge = Extract<ResultatDevis, { ok: true }>;
 type DemandeDevis = NonNullable<ReturnType<typeof lireDemandeDevis>>;
 const COUT_MANQUANT = { etat: 'missing', minor: null } as const;
+
+type ModeExpedie = 'mondial_relay' | 'domicile_frais';
+
+export type ContexteTransportOffres = {
+  mode: ModeExpedie;
+  colis: ColisOffres;
+  verifierTarif: (poidsGrammes: number) => Promise<number | null>;
+};
+
+function compatibleColis(base: DevisCharge, colis: ColisOffres): boolean {
+  let poids = colis.tareGrammes;
+  let encombrement = 0;
+  for (const ligne of base.quote.lines) {
+    const produit = colis.produits[ligne.product_id.toLowerCase()];
+    if (!produit) return false;
+    poids += produit.poidsGrammes * ligne.quantity;
+    encombrement += produit.encombrement * ligne.quantity;
+  }
+  return poids <= colis.poidsMaxGrammes && encombrement <= colis.encombrementMax;
+}
+
+function devisIndicatif(base: DevisCharge, transport: ContexteTransportOffres): DevisComparable | null {
+  const { quote, contientFrais, precommande } = base;
+  const option = quote.selected;
+  if (precommande || option?.mode !== transport.mode || option.requires.length !== 1 ||
+      option.requires[0] !== (transport.mode === 'mondial_relay' ? 'RELAY_POINT_REQUIRED' : 'DELIVERY_ADDRESS_REQUIRED') ||
+      !compatibleColis(base, transport.colis)) return null;
+  return { ...option, devise: quote.currency, contientFrais, expeditionLe: null, transportVerifie: true };
+}
+
 
 export function devisComparable(base: DevisCharge): DevisComparable | null {
   const { quote, contientFrais, precommande } = base;
@@ -64,29 +94,41 @@ export async function chercherOffresContextuelles(
   at: Date,
   catalogue: CatalogueOffres,
   charger: typeof chargerDevis,
+  transport?: ContexteTransportOffres,
 ) {
   const vide = { quote_id: null, offers: [] };
   if (catalogue.boutique !== boutique) return vide;
 
   const base = await charger(demande, boutique, at);
   if (!base.ok) return vide;
-  const devis = devisComparable(base);
+  const devis = transport ? devisIndicatif(base, transport) : devisComparable(base);
   if (!devis || base.quote.currency !== catalogue.devise || !catalogue.coutsParMode[devis.mode]) {
     return { quote_id: base.quote.quote_id, offers: [] };
   }
 
   const source = new Set(base.quote.lines.map(ligne => ligne.product_id.toLowerCase()));
+  const regles = catalogue.regles.filter(regle =>
+    source.has(regle.declencheur) && !regle.ajouter.some(ligne => source.has(ligne.id)));
+  if (!regles.length) return { quote_id: base.quote.quote_id, offers: [] };
+  if (transport) {
+    const borne = catalogue.coutsParMode[transport.mode];
+    const tarif = await transport.verifierTarif(transport.colis.poidsMaxGrammes);
+    if (!borne || tarif === null || tarif > borne.transportMinor) {
+      return { quote_id: base.quote.quote_id, offers: [] };
+    }
+  }
+
   const candidats: CandidatRecommandation[] = [];
-  for (const regle of catalogue.regles) {
-    if (!source.has(regle.declencheur) || regle.ajouter.some(ligne => source.has(ligne.id))) continue;
+  for (const regle of regles) {
     const cible = lireDemandeDevis({ ...demande, items: [...demande.items, ...regle.ajouter] });
     if (!cible) continue;
     const candidat = await charger(cible, boutique, at);
     if (!candidat.ok) continue;
+    const devisCandidat = transport ? devisIndicatif(candidat, transport) : devisComparable(candidat);
     candidats.push({
       id: regle.id, pertinence: regle.pertinence, motif: regle.motif, ajouter: regle.ajouter,
-      devis: devisComparable(candidat), contributionBasse: contributionBasse(candidat, catalogue),
-      controles: { ajustements: [], offreEligible: true, colisCompatible: candidat.quote.selected?.mode === 'pickup' },
+      devis: devisCandidat, contributionBasse: contributionBasse(candidat, catalogue),
+      controles: { ajustements: [], offreEligible: true, colisCompatible: devisCandidat !== null },
       engagementMinor: 0,
     });
   }
@@ -96,6 +138,6 @@ export async function chercherOffresContextuelles(
     offers: recommanderPanier({
       actif: true, panier: { devis, contributionBasse: contributionBasse(base, catalogue) },
       plancherContributionMinor: catalogue.plancherMinor,
-    }, candidats).map(resultat => resultat.choix),
+    }, candidats).map(resultat => transport ? { ...resultat.choix, indicatif: true as const } : resultat.choix),
   };
 }

@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { boutiqueDeRequete } from '@/lib/boutique';
+import { recetteTransportOffresAutorisee } from '@/lib/conversion/catalogue-offres';
+import { attesterPointRelais } from '@/lib/conversion/transport-offres';
 import {
   lireAvecDelai, langueRelais, MESSAGES_RELAIS, DELAI_MS,
   normaliserHoraires, rechercherPointsMondialRelay,
@@ -9,7 +12,7 @@ export const dynamic = 'force-dynamic';
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Boutique',
 };
 
 export async function OPTIONS() {
@@ -110,6 +113,19 @@ export async function GET(req: NextRequest) {
   const vide    = (cle: keyof typeof MESSAGES_RELAIS) =>
     NextResponse.json({ points: [], erreur: MESSAGES_RELAIS[cle][lang] }, { headers: CORS });
 
+  const reponsePoints = (points: Record<string, unknown>[], autres: Record<string, unknown>) => {
+    if (!recetteTransportOffresAutorisee(process.env)) return NextResponse.json({ points, ...autres }, { headers: CORS });
+    const boutique = boutiqueDeRequete(req);
+    const at = new Date();
+    const cle = process.env.CONVERSION_TRANSPORT_PREUVE_CLE;
+    const attestes = points.map(point => {
+      const preuve = attesterPointRelais(cle, boutique, country, point, at);
+      return preuve ? { ...point, preuve_conversion: preuve } : point;
+    });
+    return NextResponse.json({ points: attestes, ...autres }, { headers: { ...CORS, 'Cache-Control': 'no-store' } });
+  };
+
+
   if (!cp && !city) {
     return NextResponse.json({ error: 'cp ou ville requis', points: [], erreur: MESSAGES_RELAIS.requis[lang] }, { status: 400, headers: CORS });
   }
@@ -168,10 +184,10 @@ export async function GET(req: NextRequest) {
     if (country === 'FR') {
       const points = await essayerMondialRelay(uuidMondialRelay);
       if (points) {
-        return NextResponse.json({
-          points, carrier_name: 'Mondial Relay', carrier_uuid: uuidMondialRelay,
+        return reponsePoints(points, {
+          carrier_name: 'Mondial Relay', carrier_uuid: uuidMondialRelay,
           price_te: null, transit_time: null,
-        }, { headers: CORS });
+        });
       }
       return vide(pannes ? 'indisponible' : 'aucunPoint');
     }
@@ -202,13 +218,12 @@ export async function GET(req: NextRequest) {
         // Déjà au format du panier : on complète seulement le transporteur.
         const points = await essayerMondialRelay(uuid);
         if (!points) continue;
-        return NextResponse.json({
-          points,
+        return reponsePoints(points, {
           carrier_name: 'Mondial Relay',
           carrier_uuid: uuid,
           price_te: offre.price_te ?? null,
           transit_time: offre.transit_time ?? null,
-        }, { headers: CORS });
+        });
       }
 
       const data = await lsFetch(`/api/carrier/${uuid}/dropoff-locations`, {
@@ -249,13 +264,12 @@ export async function GET(req: NextRequest) {
         };
       });
 
-      return NextResponse.json({
-        points,
+      return reponsePoints(points, {
         carrier_name: nom,
         carrier_uuid: uuid,
         price_te: offre.price_te ?? null,
         transit_time: offre.transit_time ?? null,
-      }, { headers: CORS });
+      });
     } catch (e: any) {
       pannes++;
       console.warn('[relay-points] points indisponibles pour', uuid, ':', e?.message);
@@ -266,10 +280,10 @@ export async function GET(req: NextRequest) {
   if (country === 'FR' && !mrEssaye) {
     const points = await essayerMondialRelay(uuidMondialRelay);
     if (points) {
-      return NextResponse.json({
-        points, carrier_name: 'Mondial Relay', carrier_uuid: uuidMondialRelay,
+      return reponsePoints(points, {
+        carrier_name: 'Mondial Relay', carrier_uuid: uuidMondialRelay,
         price_te: null, transit_time: null,
-      }, { headers: CORS });
+      });
     }
   }
 
