@@ -70,12 +70,14 @@ async function facturesCaisse(depuis: string, jusqua: string): Promise<FactureCa
 
 const stripeLecture: Tache = async (ctx) => {
   const auj = jourDe(ctx.maintenant);
-  // Fenêtre glissante de 35 jours (mouvements tardifs repris, upsert idempotent). Premier passage : 62 jours,
-  // pour couvrir tout le rapprochement J−60 → J−2 dès le départ (contre-audit du 6/12).
+  // Fenêtre glissante de 35 jours (mouvements tardifs repris, upsert idempotent). Premier passage : 400 jours,
+  // pour le rapprochement J−60 → J−2 dès le départ (contre-audit du 6/12) et les frais réels de l'historique
+  // que S06 rattache à chaque commande (aucune commande ne porte stripe_fee_eur en EUR).
   const deja = await supplyDb().from('mouvements_stripe').select('mouvement_id', { count: 'exact', head: true }).eq('boutique_id', ctx.boutique);
   if (deja.error) throw new Error('mouvements Stripe : ' + deja.error.message);
   const premier = !deja.count;
-  const depuis = ajouterJours(auj, premier ? -62 : -35);
+  const JOURS_PREMIER = 400;
+  const depuis = ajouterJours(auj, premier ? -JOURS_PREMIER : -35);
   const [mv, commandes, caisse, annulees] = await Promise.all([
     lireMouvementsStripe(depuis, ajouterJours(auj, 1)),
     commandesPayees(ctx.boutique, ajouterJours(depuis, -3), auj),
@@ -85,7 +87,7 @@ const stripeLecture: Tache = async (ctx) => {
   const classes = classerStripe(mv.map(m => ({ id: m.id, date: m.date, type: m.type, devise: m.devise, montant: m.montant, frais: m.frais, commande: m.commande })),
     ventesRetenues(commandes), caisse, annulees);
   const parId = new Map(mv.map(m => [m.id, m]));
-  const compteurs: Record<string, number> = { mouvements: classes.length, jours_lus: premier ? 62 : 35 };
+  const compteurs: Record<string, number> = { mouvements: classes.length, jours_lus: premier ? JOURS_PREMIER : 35 };
   for (const c of classes) compteurs[c.categorie] = (compteurs[c.categorie] || 0) + 1;
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };
   // Ni nom ni e-mail du client : numéros de commande et de facture seulement.

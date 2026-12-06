@@ -331,6 +331,33 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     await db.query(`UPDATE supply.banque_lignes SET justificatif_ref = 'NDF-2026-12-01' WHERE ref = 'rev:aaa-4'`);
   });
 
+  await t.test('S06 : lignes d’économie produites par le code conformes (manquante sans valeur, idempotentes)', async () => {
+    const ecoTs = chargerTs('src/lib/supply/rentabilite/economie.ts', doublures);
+    const convTs = chargerTs('src/lib/conversion/contribution.ts', doublures);
+    const P1 = '11111111-1111-4111-8111-111111111111';
+    const prods = new Map([[P1, { cout: 2.5, lot: false, categorieId: null, fournisseurId: null }]]);
+    const reglages = { tauxCotisations: 0.124, preparationMinor: 0, autresVariablesMinor: 0, emballageCaisseMinor: null, emballageWebMinor: null };
+    const base = { numero: 'SC-0001', jour: '2026-12-01', canal: 'web', devise: 'EUR', totalMinor: 1690, portMinor: 490, rembourseMinor: 0, livraison: 'relay',
+      transportMinor: 492, emballageMinor: 60, frais: { minor: 40, source: 'mouvements_stripe' }, taxeMinor: 0,
+      lignes: [{ productId: P1, quantite: 2, prixUnitaireMinor: 600 }, { productId: P1, quantite: 1, prixUnitaireMinor: 0 }] };
+    const ins = `INSERT INTO supply.economie_lignes (boutique_id, order_id, ligne, product_id, jour, canal, recette_minor, contribution_minor, etat, postes_manquants, categorie_id, fournisseur_id)
+                 VALUES ('sc', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                 ON CONFLICT (boutique_id, order_id, ligne) DO UPDATE SET contribution_minor = EXCLUDED.contribution_minor, etat = EXCLUDED.etat`;
+    for (const [id, o] of [['00000000-0000-4000-8000-0000000000e1', {}], ['00000000-0000-4000-8000-0000000000e2', { frais: null }]]) {
+      const c = { ...base, id, ...o };
+      const ls = ecoTs.lignesEconomie(c, convTs.calculerContribution(ecoTs.entreeCommande(c, null, prods, reglages)), prods);
+      for (let i = 0; i < 2; i++) for (const l of ls) {
+        await db.query(ins, [l.order_id, l.ligne, l.product_id, l.jour, l.canal, l.recette_minor, l.contribution_minor, l.etat, l.postes_manquants, l.categorie_id, l.fournisseur_id]);
+      }
+    }
+    const lu = (await db.query(`SELECT order_id, ligne, contribution_minor, etat, postes_manquants FROM supply.economie_lignes WHERE order_id::text LIKE '%e_' ORDER BY order_id, ligne`)).rows;
+    assert.equal(lu.length, 4);
+    assert.ok(lu.slice(0, 2).every(l => l.etat === 'estimated' && l.contribution_minor !== null));
+    assert.ok(lu.slice(2).every(l => l.etat === 'missing' && l.contribution_minor === null && l.postes_manquants.includes('fraisPaiement')));
+    const vue = await valeur(db, `SELECT count(*)::int AS n FROM supply.v_product_economics_v1 WHERE version_contrat = 1 AND order_id::text LIKE '%e_'`);
+    assert.equal(vue.n, 4, 'contrat v_product_economics_v1 lisible');
+  });
+
   await t.test('rejouables, puis retour arrière propre qui laisse products intact', async () => {
     for (const f of MIGRATIONS) await fichier(db, migration(f));
     const init = await valeur(db, `SELECT count(*)::int AS n FROM supply.journal_publication WHERE evenement = 'etat_initial'`);

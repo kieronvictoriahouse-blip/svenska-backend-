@@ -80,4 +80,4 @@ REVOKE ALL ON supply.imports_fichiers, supply.banque_lignes, supply.compta_ligne
 GRANT SELECT, INSERT ON supply.imports_fichiers TO service_role;
 GRANT SELECT, INSERT, UPDATE ON supply.banque_lignes TO service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON supply.compta_lignes TO service_role;
-GRANT USAGE ON ALL SEQUENCES IN SCHEMA supply TO service_role;
+GRANT USAGE ON SEQUENCE supply.imports_fichiers_id_seq TO service_role;

@@ -70,6 +70,18 @@ export function validerParametre(cle: string, valeur: any, aujourdhui: string): 
       }
       return { ok: true, valeur: out };
     }
+    case 'economie.couts_par_commande': {
+      // Forfaits par commande (S06) : préparation, autres coûts variables, emballage (caisse, ou web sans coût enregistré). Absent = poste manquant.
+      if (!valeur || typeof valeur !== 'object' || Array.isArray(valeur)) return { ok: false, erreur: 'objet { preparation_eur, autres_variables_eur, emballage_caisse_eur, emballage_web_eur } attendu' };
+      const out: Record<string, number> = {};
+      for (const k of ['preparation_eur', 'autres_variables_eur', 'emballage_caisse_eur', 'emballage_web_eur']) {
+        if (valeur[k] === undefined || valeur[k] === null) continue;
+        const n = Number(valeur[k]);
+        if (!Number.isFinite(n) || n < 0 || n > 100 || Math.abs(n * 100 - Math.round(n * 100)) > 1e-6) return { ok: false, erreur: 'montant invalide pour ' + k + ' (euros au centime, 0 à 100)' };
+        out[k] = n;
+      }
+      return { ok: true, valeur: out };
+    }
     case 'fiscal.franchise_tva':
       return typeof valeur === 'boolean' ? { ok: true, valeur } : { ok: false, erreur: 'vrai ou faux attendu' };
     case 'stripe.ecarts_expliques': {
