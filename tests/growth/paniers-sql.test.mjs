@@ -111,12 +111,68 @@ test('P1 : chaque point de la série et chaque produit sont masqués sous 3 (sc�
                   values ('sc', date_trunc('hour', now()) - interval '4 hours', $1, 1)`, [P3]);
   const q = await periode(24);
   assert.deepEqual(q.produits_ajoutes.map(x => x.produit_id).sort(), [P1, P2].sort());
-  // Un point d'au moins 3 paniers garde son détail.
+  // H-5 passe à 3 paniers, mais H-4 (0) et H-3 (1) masqués ne totalisent qu'un panier :
+  // H-5 est masqué à son tour (sinon totaux − H-5 = le panier de H-3).
   await db.query(`update public.mesure_paniers_heure set demarres = 3 where produit_id = '' and heure = date_trunc('hour', now()) - interval '5 hours'`);
   const r = await periode(24);
-  const plein = r.serie.find(s => s.demarres === 3);
-  assert.equal(plein.au_paiement, 0);
-  assert.equal(plein.ajouts, 3);
+  assert.equal(r.masque, false);
+  for (const s of r.serie) assert.deepEqual([s.ajouts, s.au_paiement, s.payes], [null, null, null], s.t);
+});
+
+/* Second contre-audit Conversion : un point masqué se déduisait des totaux
+   moins les points visibles. Suppression secondaire. */
+const h = n => `date_trunc('hour', now()) - interval '${n} hours'`;
+async function serie(points) {
+  await vider();
+  for (const [heures, demarres, ajouts, au_paiement, payes] of points) {
+    await db.query(`insert into public.mesure_paniers_heure (boutique_id, heure, produit_id, demarres, ajouts, au_paiement, payes)
+                    values ('sc', ${h(heures)}, '', $1, $2, $3, $4)`, [demarres, ajouts, au_paiement, payes]);
+  }
+  const p = await periode(24);
+  const totaux = { ajouts: 0, au_paiement: 0, payes: 0 };
+  for (const [, , a, ap, py] of points) { totaux.ajouts += a; totaux.au_paiement += ap; totaux.payes += py; }
+  return { p, totaux, visibles: p.serie.filter(s => s.ajouts !== null).map(s => s.demarres) };
+}
+/* Ce qu'un lecteur déduit : totaux − points visibles, et le nombre de paniers derrière. */
+function groupeMasque({ p, totaux }) {
+  const caches = p.serie.filter(s => s.ajouts === null);
+  const visibles = p.serie.filter(s => s.ajouts !== null);
+  return {
+    paniers: caches.reduce((n, s) => n + s.demarres, 0),
+    payes: totaux.payes - visibles.reduce((n, s) => n + s.payes, 0),
+    points: caches.length,
+  };
+}
+
+test('P1 : suppression secondaire — scénario du second contre-audit (3 paniers à H-5, 1 seul à H-3 qui paie)', async () => {
+  const r = await serie([[5, 3, 0, 0, 0], [3, 1, 4, 1, 1]]);
+  assert.equal(r.p.masque, false);
+  assert.deepEqual(r.visibles, [], 'H-5 masqué aussi : plus rien à soustraire');
+  const g = groupeMasque(r);
+  assert.ok(g.paniers >= 3, 'le groupe masqué compte au moins 3 paniers : ' + g.paniers);
+});
+
+test('P1 : suppression secondaire — aucun panier démarré dans l’heure masquée, mais un paiement (panier plus ancien)', async () => {
+  const r = await serie([[5, 3, 3, 0, 0], [3, 0, 0, 1, 1]]);
+  assert.deepEqual(r.visibles, [], 'H-5 masqué : sinon le paiement de H-3 se lirait seul');
+  assert.ok(groupeMasque(r).paniers >= 3);
+});
+
+test('P1 : suppression secondaire — seul le plus petit point visible part, les autres restent', async () => {
+  const r = await serie([[6, 5, 6, 2, 1], [5, 3, 2, 1, 0], [3, 1, 4, 1, 1]]);
+  assert.deepEqual(r.visibles, [5], 'le point de 3 paniers part, celui de 5 reste');
+  const g = groupeMasque(r);
+  assert.equal(g.paniers, 4);
+  assert.equal(g.payes, 1, 'ce qu’on déduit porte sur 4 paniers, pas sur 1');
+});
+
+test('P1 : suppression secondaire — points masqués déjà ≥ 3 paniers, ou période toute visible : rien de plus', async () => {
+  let r = await serie([[6, 2, 1, 0, 0], [4, 1, 2, 1, 1], [2, 3, 3, 1, 0]]);
+  assert.deepEqual(r.visibles, [3], 'H-6 + H-4 = 3 paniers masqués : H-2 reste visible');
+  r = await serie([[5, 3, 3, 0, 0], [3, 4, 4, 1, 1]]);
+  assert.deepEqual(r.visibles.sort(), [3, 4], 'tout visible : inchangé');
+  const plein = r.p.serie.find(s => s.demarres === 3);
+  assert.deepEqual([plein.ajouts, plein.au_paiement, plein.payes], [3, 0, 0]);
 });
 
 test('P1 : plafonds de nouveaux paniers, de paniers suivis et d’articles par envoi', async () => {

@@ -71,6 +71,16 @@ test('entretien : migration absente → ignoré ; autre erreur → échec visibl
   const panne = doublure({ erreur: { code: '57014', message: 'canceling statement due to statement timeout' } });
   await assert.rejects(chargerTs('src/lib/growth/jobs/paniers.ts', panne.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte),
     /Entretien des paniers : canceling statement/);
+
+  // Fonction présente mais table absente à l'intérieur : une panne, pas « non installée ».
+  const tableAbsente = doublure({ erreur: { code: '42P01', message: 'relation "public.mesure_paniers_etat" does not exist' } });
+  await assert.rejects(chargerTs('src/lib/growth/jobs/paniers.ts', tableAbsente.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte),
+    /Entretien des paniers : relation/);
+  const autreFonction = doublure({ erreur: { code: '42883', message: 'function public.paniers_mesure_expirer_v1(text, integer) does not exist' } });
+  await assert.rejects(chargerTs('src/lib/growth/jobs/paniers.ts', autreFonction.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte),
+    /Entretien des paniers : function public\.paniers_mesure_expirer_v1/);
+  const sansMigration = doublure({ erreur: { code: '42883', message: 'function public.paniers_mesure_entretien_v1() does not exist' } });
+  assert.equal((await chargerTs('src/lib/growth/jobs/paniers.ts', sansMigration.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte)).statut, 'ignoré');
 });
 
 test('registre : la tâche est connue de l’orchestrateur', () => {

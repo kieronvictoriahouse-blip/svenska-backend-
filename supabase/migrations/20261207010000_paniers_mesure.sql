@@ -500,7 +500,9 @@ GRANT EXECUTE ON FUNCTION public.paniers_mesure_resume_v1(text) TO service_role;
 -- Statistiques anonymes : période d'au moins 24 heures (une plus courte est
 -- élargie) ; détail par produit et montants masqués sous 3 paniers démarrés ;
 -- un produit n'est cité qu'à partir de 3 ajouts (ou retraits) ; chaque point
--- de la série sous 3 paniers démarrés ne garde que ce nombre.
+-- de la série sous 3 paniers démarrés ne garde que ce nombre, et si ces points
+-- masqués totalisent moins de 3 paniers, le plus petit point visible l'est aussi
+-- (sinon leur somme se déduirait des totaux).
 CREATE OR REPLACE FUNCTION public.paniers_mesure_periode_v1(p_boutique text, p_depuis timestamptz, p_par_heure boolean)
 RETURNS jsonb
 LANGUAGE sql
@@ -525,15 +527,29 @@ AS $$
            sum(demarres) AS demarres, sum(ajouts) AS ajouts, sum(au_paiement) AS au_paiement,
            sum(payes) AS payes, sum(abandonnes) AS abandonnes
     FROM h GROUP BY 1
-  ), s AS (
+  ), s1 AS (
     -- Chaque point de la série est masqué lui aussi sous 3 paniers démarrés : un point
     -- d'un seul panier se rapprocherait de l'heure d'une commande (contre-audit Conversion).
-    SELECT t, demarres,
-           CASE WHEN demarres >= 3 THEN ajouts END AS ajouts,
-           CASE WHEN demarres >= 3 THEN au_paiement END AS au_paiement,
-           CASE WHEN demarres >= 3 THEN payes END AS payes,
-           CASE WHEN demarres >= 3 THEN abandonnes END AS abandonnes
-    FROM s0
+    SELECT s0.*, s0.demarres < 3 AS cache FROM s0
+  ), sec AS (
+    -- Suppression secondaire (second contre-audit Conversion) : les totaux de la période
+    -- moins les points visibles donnent la somme des points masqués. Si ces points
+    -- totalisent moins de 3 paniers démarrés (0 compris : un panier démarré plus tôt peut
+    -- payer dans une heure masquée), on masque aussi le plus petit point visible ; le
+    -- groupe masqué compte alors au moins 3 paniers démarrés.
+    SELECT v.t FROM s1 v
+    WHERE NOT v.cache
+      AND EXISTS (SELECT 1 FROM s1 c WHERE c.cache)
+      AND (SELECT coalesce(sum(c.demarres), 0) FROM s1 c WHERE c.cache) < 3
+    ORDER BY v.demarres, v.t
+    LIMIT 1
+  ), s AS (
+    SELECT s1.t, s1.demarres,
+           CASE WHEN NOT s1.cache AND sec.t IS NULL THEN s1.ajouts END AS ajouts,
+           CASE WHEN NOT s1.cache AND sec.t IS NULL THEN s1.au_paiement END AS au_paiement,
+           CASE WHEN NOT s1.cache AND sec.t IS NULL THEN s1.payes END AS payes,
+           CASE WHEN NOT s1.cache AND sec.t IS NULL THEN s1.abandonnes END AS abandonnes
+    FROM s1 LEFT JOIN sec ON sec.t = s1.t
   )
   SELECT jsonb_build_object(
     'depuis', (SELECT depuis FROM b), 'seuil', 3, 'masque', NOT (SELECT assez FROM ok),

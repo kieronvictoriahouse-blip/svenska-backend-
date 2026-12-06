@@ -24,8 +24,10 @@ const nombre = (v: unknown) => Number(v) || 0;
 const entretien: Tache = async ({ boutique }) => {
   const { data, error } = await supabaseAdmin.rpc('paniers_mesure_entretien_v1');
   if (error) {
-    // Migration P1 pas encore appliquée : rien à entretenir.
-    if (/paniers_mesure_entretien_v1|PGRST202|does not exist/i.test(`${error.code} ${error.message}`)) {
+    // Migration P1 pas encore appliquée : rien à entretenir. Seule la fonction
+    // elle-même absente compte ; une table absente À L'INTÉRIEUR de la fonction
+    // (42P01) est une vraie panne et doit se voir (contre-audit Conversion).
+    if (error.code === 'PGRST202' || (error.code === '42883' && /paniers_mesure_entretien_v1/.test(error.message || ''))) {
       return { statut: 'ignoré', message: 'Mesure des paniers non installée' };
     }
     throw new Error(`Entretien des paniers : ${error.message}`);
