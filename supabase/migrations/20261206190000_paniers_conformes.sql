@@ -17,8 +17,10 @@
 -- Rétention : 7 jours pour le détail, 13 mois pour les agrégats, purgés
 -- à chaque écriture par paniers_enregistrer_v1.
 -- Accès : rôle de service uniquement (RLS active, aucune policy).
--- Additive : le back-office précédent continue d'écrire page et
--- order_id, colonnes conservées.
+-- Colonnes de 069 conservées : le back-office précédent peut encore
+-- écrire page. Le rattachement à une commande (order_id) est refusé par
+-- la base ; l'écriture correspondante de /api/checkout n'est pas
+-- bloquante, le paiement n'en dépend pas.
 -- ═══════════════════════════════════════════════════════════════
 
 ALTER TABLE public.live_carts ADD COLUMN IF NOT EXISTS statut text NOT NULL DEFAULT 'en_cours';
@@ -39,9 +41,20 @@ REVOKE ALL ON public.live_carts FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.live_carts TO service_role;
 
 -- Lignes collectées sans accord sous l'ancienne version (au plus 7 jours
--- de paniers anonymes) : supprimées. Décision du titulaire, à retirer de
--- ce fichier s'il préfère les laisser expirer.
+-- de paniers anonymes) : supprimées, décision du titulaire du 6 décembre
+-- 2026. live_carts n'est qu'une copie d'affichage : aucune commande (la
+-- clé vers orders va de live_carts vers orders), aucun panier client (il
+-- vit dans le navigateur) ni aucune donnée de paiement n'y est stocké.
 DELETE FROM public.live_carts;
+
+-- Détail sans lien avec la commande, comme l'annonce la politique de
+-- confidentialité : la base refuse tout rattachement.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'live_carts_sans_commande') THEN
+    ALTER TABLE public.live_carts ADD CONSTRAINT live_carts_sans_commande CHECK (order_id IS NULL);
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS public.paniers_agregats (
   heure      timestamptz NOT NULL,
