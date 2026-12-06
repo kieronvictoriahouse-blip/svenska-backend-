@@ -263,3 +263,41 @@ test('semaine de référence : dernier dimanche couvert par Search Console (J−
   assert.equal(int.dimancheDeReference('2026-12-02'), '2026-11-29');
   assert.equal(int.dimancheDeReference('2026-12-01'), '2026-11-22');
 });
+
+/* ─── M4 : connecteur Google Trends API, sur réponses SIMULÉES ─── */
+const appels = [];
+const fauxSupabase = { '@/lib/supabase': { supabaseAdmin: { schema: () => ({ from: (table) => ({ upsert: async (ligne) => { appels.push({ table, ligne }); return { data: null, error: null }; } }) }) } } };
+const api = chargerTs('src/lib/growth/marche/sources/trends-api.ts', fauxSupabase);
+const taches = chargerTs('src/lib/growth/marche/taches.ts', fauxSupabase);
+
+test('Trends API : non configurée sans accès, aucun appel réseau, aucune alerte', async () => {
+  assert.deepEqual(api.manquantsTrendsApi({}), ['TRENDS_API_ACTIVE', 'TRENDS_API_ENDPOINT', 'TRENDS_API_SCOPE', 'GCP_SERVICE_ACCOUNT_EMAIL (fédération) ou GOOGLE_SA_JSON']);
+  assert.ok(api.manquantsTrendsApi({ TRENDS_API_ACTIVE: 'oui', TRENDS_API_ENDPOINT: 'https://exemple.com/x' }).includes('TRENDS_API_ENDPOINT'), 'domaine googleapis.com exigé');
+  appels.length = 0;
+  const tache = taches.creerTacheTrendsApi({ env: {}, fetch: async () => { throw new Error('aucun appel attendu'); } });
+  const r = await tache({ boutique: 'sc', maintenant: new Date('2026-12-07T05:30:00Z'), echeance: Date.now() + 60_000, cursor: null, simulation: true });
+  assert.equal(r.statut, 'ignoré');
+  assert.equal(appels.length, 1);
+  assert.equal(appels[0].table, 'source_status');
+  assert.equal(appels[0].ligne.source, 'trends_api');
+  assert.equal(appels[0].ligne.configured, false, 'non configurée : pas d’alerte de fraîcheur');
+});
+
+test('Trends API : le format officiel inconnu est refusé, même activé trop tôt', () => {
+  assert.throws(() => api.lireReponseOfficielle({ quoi: 'que ce soit' }), e => e.nonConfiguree === true);
+});
+
+test('Trends API : contrat interne → points (réponse simulée)', () => {
+  const pts = api.pointsDepuisSeries([{ terme: 'Kanelbulle', geo: 'FR', granularite: 'semaine', points: [{ debut: '2026-11-22', valeur: 40 }, { debut: '2026-11-29', valeur: 55 }] }]);
+  assert.equal(pts.length, 2);
+  assert.equal(pts[0].source, 'trends_api');
+  assert.equal(pts[0].sujet_cle, 'kanelbulle');
+  assert.equal(pts[0].periode_fin, '2026-11-28');
+  assert.equal(pts[1].mesure, 'interet_relatif');
+  assert.throws(() => api.pointsDepuisSeries([{ terme: 'x', geo: 'FR', granularite: 'semaine', points: [{ debut: '2026-11-22', valeur: 140 }] }]), /échelle/);
+  assert.throws(() => api.pointsDepuisSeries([{ terme: 'x', geo: 'FR', granularite: 'semaine', points: [{ debut: '2026-11-22', valeur: 1 }, { debut: '2026-11-22', valeur: 2 }] }]), /double/);
+  const t = api.termesSuivis(['Kanelbulle', 'kanelbulle', 42, '', ...Array.from({ length: 40 }, (_, i) => 'terme' + i)]);
+  assert.equal(t.length, 25, '25 termes au plus');
+  assert.equal(t[0].cle, 'kanelbulle');
+  assert.equal(t.filter(x => x.cle === 'kanelbulle').length, 1, 'dédoublonné');
+});

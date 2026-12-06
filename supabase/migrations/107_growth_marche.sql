@@ -280,6 +280,7 @@ ON CONFLICT DO NOTHING;
 -- ─── Tâches : collecte quotidienne (données internes, 0 €), détection le lundi
 INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority) VALUES
   ('sc', 'mie.collecte', 'MIE', 'daily', 400),
+  ('sc', 'mie.trends_api', 'MIE', 'weekly:1', 405),
   ('sc', 'mie.detection', 'MIE', 'weekly:1', 410)
 ON CONFLICT DO NOTHING;
 
@@ -293,7 +294,8 @@ INSERT INTO growth.settings (boutique_id, key, value, comment) VALUES
   ('sc', 'mie.termes_marque', '["swedish cravings", "swedishcravings"]', 'Requêtes de marque, exclues des opportunités'),
   ('sc', 'mie.ctr_cible', '0.05', 'Hypothèse de valeur : part des impressions qui deviendraient des visites avec une fiche bien placée'),
   ('sc', 'mie.taux_conversion', '0.02', 'Hypothèse de valeur : part des visites qui achètent'),
-  ('sc', 'mie.max_opportunites', '30', 'Nombre maximal d''opportunités proposées par passage de détection')
+  ('sc', 'mie.max_opportunites', '30', 'Nombre maximal d''opportunités proposées par passage de détection'),
+  ('sc', 'mie.trends_termes', '["kanelbulle", "semla", "daim", "marabou", "kalles kaviar", "polkagris", "lakrits", "knäckebröd", "bonbons suédois", "fika"]', 'Termes suivis par l''API Google Trends (25 au plus), dès que l''accès sera accordé')
 ON CONFLICT DO NOTHING;
 
 COMMIT;

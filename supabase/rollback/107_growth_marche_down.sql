@@ -5,7 +5,7 @@
 -- growth.opportunities (historique de la file) ; les données sources
 -- (Search Console, suggestions, alertes, paniers) ne sont pas touchées.
 BEGIN;
-DELETE FROM growth.jobs WHERE code IN ('mie.collecte', 'mie.detection');
+DELETE FROM growth.jobs WHERE code IN ('mie.collecte', 'mie.trends_api', 'mie.detection');
 DELETE FROM growth.source_status WHERE source IN ('mie_gsc', 'suggestions_clients', 'alertes_stock', 'paniers_agregats', 'trends_manuel', 'trends_api');
 DELETE FROM growth.settings WHERE key LIKE 'mie.%';
 DROP FUNCTION IF EXISTS growth.mie_paniers_semaines(text, date, date);

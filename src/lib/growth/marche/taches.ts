@@ -12,6 +12,9 @@ import {
   ajouterJours, dimancheDeReference, pointsGsc, pointsProduits, pointsSuggestions,
   type LigneGsc, type LigneProduit, type LigneSuggestion,
 } from './sources/internes';
+import { SourceTrendsNonConfiguree, collecterTrendsApi, manquantsTrendsApi, termesSuivis } from './sources/trends-api';
+import { jetonAcces } from '../connecteurs/google-auth';
+import type { FetchLike } from '../connecteurs/google-api';
 import type { Fenetre, PointSignal, ProduitCatalogue, Resolution } from './types';
 
 /* ═══════════════════════════════════════════════════════════════
@@ -183,7 +186,37 @@ const detection: Tache = async (ctx: ContexteTache): Promise<ResultatTache> => {
   return { statut: 'ok', message: `Semaine close le ${r.ref}`, compteurs: { series: r.series, sujets: r.sujets, opportunites: r.opportunites } };
 };
 
+/* ─── Google Trends API (M4) : ignorée tant que l'accès n'est pas actif ── */
+
+export function creerTacheTrendsApi(dep: { env?: Record<string, string | undefined>; fetch?: FetchLike; jeton?: (portees: string[]) => Promise<string> } = {}): Tache {
+  return async (ctx: ContexteTache): Promise<ResultatTache> => {
+    const env = dep.env ?? process.env;
+    try {
+      const manquants = manquantsTrendsApi(env);
+      if (manquants.length) throw new SourceTrendsNonConfiguree('Non configurée : ' + manquants.join(', '));
+      const reglages = await lireReglages(ctx.boutique);
+      const termes = termesSuivis(reglages['mie.trends_termes']);
+      const f: FetchLike = dep.fetch ?? ((url, init) => fetch(url, init));
+      const portee = (env.TRENDS_API_SCOPE || '').trim();
+      const token = await (dep.jeton ?? (p => jetonAcces(p, { fetch: f, env })))([portee]);
+      const points = await collecterTrendsApi(env, { fetch: f, token }, termes);
+      const n = await remplacerPoints(ctx.boutique, 'trends_api', '1900-01-01', '2999-12-31', points, termes.map(t => t.cle));
+      await sourceReussie(ctx.boutique, 'trends_api', { mesure: 'Intérêt relatif 0–100, API officielle, France, hebdomadaire', termes: termes.length, points: n }, 14);
+      return { statut: 'ok', compteurs: { termes: termes.length, points: n } };
+    } catch (e: any) {
+      const message = String(e?.message || e);
+      if (e instanceof SourceTrendsNonConfiguree || e?.nonConfiguree === true) {
+        await sourceEnEchec(ctx.boutique, 'trends_api', message, false);
+        return { statut: 'ignoré', message };
+      }
+      await sourceEnEchec(ctx.boutique, 'trends_api', message, true).catch(() => {});
+      throw e;
+    }
+  };
+}
+
 export const TACHES_MIE: Record<string, Tache> = {
   'mie.collecte': collecte,
+  'mie.trends_api': creerTacheTrendsApi(),
   'mie.detection': detection,
 };
