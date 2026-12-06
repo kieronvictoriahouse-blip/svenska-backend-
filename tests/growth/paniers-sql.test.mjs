@@ -10,9 +10,15 @@ import { base, fichier, migrations, valeur } from './base-pglite.mjs';
    phrase de confirmation et la revérification au moment d'écrire. */
 
 const db = await base();
-// system_events vient d'une migration antérieure au snapshot (présente en production).
-await fichier(db, resolve(migrations, '048_journal_erreurs.sql'));
 after(() => db.close());
+
+test('system_events : absente du snapshot (comme en production), créée par 20261207005900 avant P1', async () => {
+  assert.notEqual((await valeur(db, `select to_regclass('public.system_events') t`)).t, null);
+  assert.equal((await valeur(db, `select has_table_privilege('anon', 'public.system_events', 'select') ok`)).ok, false);
+  // Rejouable par-dessus 048 ou par-dessus elle-même.
+  await fichier(db, resolve(migrations, '048_journal_erreurs.sql'));
+  await fichier(db, resolve(migrations, '20261207005900_system_events.sql'));
+});
 
 const mid = i => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
 const P1 = 'a1000000-0000-4000-8000-000000000001';

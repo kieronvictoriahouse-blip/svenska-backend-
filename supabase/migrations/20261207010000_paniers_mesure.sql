@@ -28,7 +28,15 @@
 -- Accès : rôle de service uniquement. Aucune colonne de commande,
 -- d'e-mail ou de client dans ces tables (vérifié par les tests).
 -- Les autres boutiques du backend partagé sont séparées par boutique_id.
+-- Prérequis : public.system_events (20261207005900, rattrapage de 048).
 -- ═══════════════════════════════════════════════════════════════
+
+DO $$
+BEGIN
+  IF to_regclass('public.system_events') IS NULL THEN
+    RAISE EXCEPTION '20261207010000_paniers_mesure : appliquer 20261207005900_system_events d''abord';
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS public.mesure_paniers_etat (
   boutique_id text NOT NULL CHECK (boutique_id ~ '^[a-z]{2,8}$'),
