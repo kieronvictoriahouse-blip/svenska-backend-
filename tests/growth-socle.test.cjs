@@ -118,6 +118,39 @@ test('registre : une action incomplète est refusée', () => {
   assert.deepEqual(erreursAction({ ...complete, rationale: ' ', risk: 'R9', confidence: 2 }), ['rationale', 'risk', 'confidence']);
 });
 
+test('réglages du back-office : rien de sensible sans motif écrit', () => {
+  const { erreursReglage } = chargerTs('src/lib/growth/reglages.ts');
+  const ok = d => assert.deepEqual(erreursReglage(d, MAINTENANT), [], JSON.stringify(d));
+  const ko = (d, champs) => assert.deepEqual(erreursReglage(d, MAINTENANT), champs, JSON.stringify(d));
+
+  ok({ type: 'moteur', code: 'SEO', level: 2 });
+  ko({ type: 'moteur', code: 'SEO', level: 3 }, ['motif']);
+  ko({ type: 'moteur', code: 'SEO', simulation: false }, ['motif']);
+  ok({ type: 'moteur', code: 'SEO', simulation: false, motif: 'pilote validé' });
+  ko({ type: 'moteur', code: 'seo', level: 5 }, ['code', 'level']);
+  ko({ type: 'moteur', code: 'SEO' }, ['rien_a_changer']);
+
+  ok({ type: 'arret', scope: 'global', active: false });
+  ko({ type: 'arret', scope: 'global', active: true }, ['motif']);
+  ko({ type: 'arret', scope: 'moteur:SEO', active: true, motif: 'test' }, ['scope']);
+
+  ko({ type: 'politique', id: 'P01', active: true, motif: 'ok ok' }, ['valid_until']);
+  ko({ type: 'politique', id: 'P01', active: true, valid_until: '2028-06-01T00:00:00Z', motif: 'trop loin' }, ['valid_until']);
+  ok({ type: 'politique', id: 'P01', active: true, valid_until: '2027-04-20T00:00:00Z', motif: 'pilote validé' });
+  ok({ type: 'politique', id: 'P01', active: false });
+  ko({ type: 'politique', id: 'P1', active: false, max_per_day: -1 }, ['id', 'max_per_day']);
+
+  ok({ type: 'budget', id: 'ia.mensuel', cap_eur: 0 });
+  ko({ type: 'budget', id: 'ia.mensuel', cap_eur: 15 }, ['motif']);
+  ok({ type: 'budget', id: 'ia.mensuel', cap_eur: 15, motif: 'accord du propriétaire' });
+  ko({ type: 'budget', id: 'ia.mensuel', cap_eur: 1.234, motif: 'centimes' }, ['cap_eur']);
+
+  ok({ type: 'reglage', key: 'file.max_validations_semaine', value: 8 });
+  ko({ type: 'reglage', key: 'Clé invalide' }, ['key', 'value']);
+  ko({ type: 'disjoncteur', code: 'clics' }, ['motif']);
+  ko({ type: 'inconnu' }, ['type']);
+});
+
 test('cadence : rattrapage des passages manqués, au calendrier de Paris', () => {
   assert.equal(jourParis(new Date('2027-01-19T23:30:00Z')), '2027-01-20'); // minuit passé à Paris
   assert.equal(derniereOccurrence('weekly:1', MAINTENANT), '2027-01-18');
