@@ -6,6 +6,8 @@ import { langueDeCommande, LangueClient } from '@/lib/langue-client';
 import { formatEuro } from '@/lib/emails-i18n';
 import { urlVitrine, urlAdmin } from '@/lib/urls-instance';
 import { resolveShipping, INTERNATIONAL_COUNTRIES } from '@/lib/shipping';
+import { BOUTIQUE_DEFAUT } from '@/lib/boutique';
+import { executerRelanceC12, relancesCommercialesC12Actives } from '@/lib/conversion/contact-growth-c12';
 
 /* ═══════════════════════════════════════════════════════════════
    RELANCE DES PANIERS ABANDONNÉS
@@ -232,14 +234,16 @@ type Resultat = { ok: boolean; raison: string };
 
 /**
  * Envoie la relance `rang` d'une commande brouillon, si elle est due.
- * La prise (écriture de recovery_N_sent_at) se fait AVANT l'envoi et
- * seulement si la colonne était vide : deux déclenchements simultanés
- * (webhook + cron) ne peuvent pas envoyer deux fois le même email.
+ * La réservation partagée C12 précède la prise du brouillon et l'envoi.
+ * Un envoi ambigu laisse le brouillon en rapprochement.
  */
 export async function envoyerRelance(orderId: string, rang: Rang): Promise<Resultat> {
+  if (!relancesCommercialesC12Actives()) return { ok: false, raison: 'relances commerciales inactives' };
   const col = rang === 1 ? 'recovery_1_sent_at' : 'recovery_2_sent_at';
   const { data: o } = await supabaseAdmin.from('orders').select('*').eq('id', orderId).maybeSingle();
   if (!o) return { ok: false, raison: 'introuvable' };
+  const boutique = o.boutique_id || BOUTIQUE_DEFAUT;
+  if (boutique !== BOUTIQUE_DEFAUT) return { ok: false, raison: 'boutique hors périmètre C12' };
 
   const email = String(o.customer_email || '').trim().toLowerCase();
   const passer = async (raison: string): Promise<Resultat> => {
@@ -306,18 +310,12 @@ export async function envoyerRelance(orderId: string, rang: Rang): Promise<Resul
   let lignesBrutes: any[];
   try {
     const { lignesEnVente } = await import('@/lib/panier-dispo');
-    lignesBrutes = await lignesEnVente(lignesPanier, o.boutique_id || 'sc');
+    lignesBrutes = await lignesEnVente(lignesPanier, boutique);
   } catch (e: any) {
     console.error('[relance-panier] disponibilité illisible', orderId, e?.message || e);
     return { ok: false, raison: 'disponibilité illisible' };
   }
   if (!lignesBrutes.length) return passer('produits épuisés');
-
-  // La prise : personne d'autre n'enverra cette relance.
-  const maintenant = new Date().toISOString();
-  const { data: pris } = await supabaseAdmin
-    .from('orders').update({ [col]: maintenant }).eq('id', orderId).is(col, null).select('id');
-  if (!pris?.length) return { ok: false, raison: 'déjà prise' };
 
   try {
     const lang = langueDeCommande(o);
@@ -333,16 +331,33 @@ export async function envoyerRelance(orderId: string, rang: Rang): Promise<Resul
     });
     const cfg = await getWhiteLabelConfig();
     const from = (cfg as any).smtp_from || process.env.SMTP_FROM || process.env.RESEND_FROM || '';
-    // List-Unsubscribe : le lien « se désinscrire » de Gmail / Apple Mail.
-    await sendEmail({ from, to: email, subject: sujet, html, headers: desinscr.headers }, cfg);
-    return { ok: true, raison: `relance ${rang} envoyée à ${email}` };
-  } catch (e: any) {
-    /* Échec d'envoi : on libère la prise pour qu'un prochain passage
-       réessaie — et on le dit dans les logs, pas seulement dans la
-       réponse du cron, que personne ne lit. */
-    console.error(`[relance-panier] relance ${rang} non envoyée`, orderId, e?.message || e);
-    await supabaseAdmin.from('orders').update({ [col]: null }).eq('id', orderId).eq(col, maintenant);
-    return { ok: false, raison: `échec d'envoi : ${e?.message || e}` };
+    const maintenant = new Date();
+    const envoi = maintenant.toISOString();
+    const raisonRapprochement = 'relance à rapprocher';
+    const marqueRapprochement = `relance ${rang} à rapprocher · ${envoi}`;
+    const resultat = await executerRelanceC12({ email, boutique, commandeId: orderId, rang, maintenant },
+      async () => {
+        const { data, error } = await supabaseAdmin.from('orders')
+          .update({ recovery_skip_reason: marqueRapprochement })
+          .eq('id', orderId).in('status', ['pending', 'abandoned']).is('recovered_at', null)
+          .is('recovery_skip_reason', null).is(col, null).select('id');
+        return !error && Boolean(data?.length);
+      },
+      () => sendEmail({ from, to: email, subject: sujet, html, headers: desinscr.headers }, cfg),
+    );
+    if (resultat === 'envoye') {
+      const { data, error } = await supabaseAdmin.from('orders')
+        .update({ [col]: envoi, recovery_skip_reason: null })
+        .eq('id', orderId).is(col, null).eq('recovery_skip_reason', marqueRapprochement).select('id');
+      return { ok: true, raison: error || !data?.length ? raisonRapprochement : `relance ${rang} envoyée` };
+    }
+    if (resultat === 'envoye_a_rapprocher' || resultat === 'revue') {
+      return { ok: resultat === 'envoye_a_rapprocher', raison: raisonRapprochement };
+    }
+    return { ok: false, raison: resultat === 'non_envoye' ? 'brouillon inéligible avant envoi' : 'réservation C12 non acquise' };
+  } catch {
+    console.error(`[relance-panier] relance ${rang} indisponible`);
+    return { ok: false, raison: 'relance indisponible' };
   }
 }
 
