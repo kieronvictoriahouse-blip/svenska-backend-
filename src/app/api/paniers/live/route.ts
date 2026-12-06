@@ -1,34 +1,41 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
+import { BOUTIQUE_DEFAUT } from '@/lib/boutique';
+import { effectiveUnitPrice, resolveDiscount } from '@/lib/product-price';
 
 export const dynamic = 'force-dynamic';
 
 /* ═══════════════════════════════════════════════════════════════
-   PANIERS EN COURS — écriture publique de la vitrine (version conforme)
+   PANIERS — écriture publique de la vitrine
 
    POST {
-     v: 2,
-     evenements?: { demarre?: true, lignes?: [{ id, ajouts, retraits }] },
+     v: 3,
+     mesure?: { mid, action: 'etat' | 'paiement' | 'paye' | 'effacer', lignes?: { <produit>: quantité } },
      panier?: { sid, effacer: true }
             | { sid, statut }
             | { sid, items: [{ id, qty, name, price, photo }], page_type, lang, mobile, statut }
    }
 
-   - evenements : compteurs anonymes, envoyés pour tout visiteur. Aucun
-     identifiant : ni navigateur, ni IP, ni page.
-   - panier : détail envoyé par la vitrine seulement si le visiteur a
-     accepté la mesure d'audience. Le retrait de l'accord envoie effacer.
+   - mesure : mesure d'audience exemptée de consentement (CNIL 2020-091,
+     art. 5), envoyée pour tout visiteur sauf opposition. mid est un
+     identifiant aléatoire PROPRE AU PANIER (pas au navigateur), oublié au
+     paiement ou au vidage. Seules les quantités par produit sont reçues :
+     les prix sont relus ici au catalogue, jamais repris du navigateur.
+     La base n'en tire que des compteurs ; aucun lien avec une commande.
+   - panier : détail envoyé seulement avec l'accord du visiteur (live_carts,
+     7 jours). Inchangé depuis la version 2.
 
-   Les anciens instantanés sans « v: 2 » (pages en cache) ne sont pas
-   enregistrés. Le total est recalculé ici pour l'affichage seulement :
-   /api/checkout reste la seule autorité sur les prix. Une erreur ne
-   remonte jamais à la vitrine : le panier ne dépend pas de ce suivi.
+   Les pages encore en cache envoient v: 2 (compteurs sans identifiant) :
+   ils alimentent les mêmes compteurs, sans valeur. Une erreur ne remonte
+   jamais à la vitrine : le panier ne dépend pas de cette mesure.
    ═══════════════════════════════════════════════════════════════ */
 
 const SID = /^[A-Za-z0-9-]{8,64}$/;
+const MID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ID = /^[A-Za-z0-9-]{1,64}$/;
 const PAGES = ['accueil', 'boutique', 'produit', 'panier', 'autre'];
 const STATUTS = ['en_cours', 'paiement', 'paye'];
+const ACTIONS = ['etat', 'paiement', 'paye', 'effacer'];
 
 function origineAutorisee(origine: string | null) {
   if (!origine) return false;
@@ -90,6 +97,49 @@ function lirePanier(p: any): Record<string, unknown> | null {
   };
 }
 
+type Mesure = { mid: string; action: string; quantites: Record<string, number> };
+
+function lireMesure(m: any): Mesure | null {
+  if (!m || typeof m !== 'object' || typeof m.mid !== 'string' || !MID.test(m.mid) || !ACTIONS.includes(m.action)) return null;
+  const quantites: Record<string, number> = {};
+  if ((m.action === 'etat' || m.action === 'paiement') && m.lignes && typeof m.lignes === 'object' && !Array.isArray(m.lignes)) {
+    for (const [id, q] of Object.entries(m.lignes).slice(0, 60)) {
+      const n = entier(q, 99);
+      if (ID.test(id) && n > 0) quantites[id] = n;
+    }
+  }
+  return { mid: m.mid.toLowerCase(), action: m.action, quantites };
+}
+
+/* Prix catalogue du jour (remise produit, sinon catégorie), comme /api/checkout.
+   Le prix d'une variante n'est pas connu ici : le prix de base sert d'estimation.
+   Un produit inconnu, inactif ou d'une autre boutique est ignoré. */
+async function prixCatalogue(ids: string[]): Promise<Map<string, number>> {
+  const prix = new Map<string, number>();
+  if (!ids.length) return prix;
+  const { data, error } = await supabaseAdmin.from('products')
+    .select('id, price, discount_type, discount_value, discount_start, discount_end, categories(discount_type, discount_value, discount_start, discount_end)')
+    .in('id', ids).eq('is_active', true).eq('boutique_id', BOUTIQUE_DEFAUT);
+  if (error) throw new Error('catalogue indisponible');
+  for (const p of (data || []) as any[]) {
+    const categorie = Array.isArray(p.categories) ? p.categories[0] : p.categories;
+    prix.set(String(p.id), effectiveUnitPrice(Number(p.price) || 0, resolveDiscount(p, categorie)));
+  }
+  return prix;
+}
+
+async function enregistrerMesure(m: Mesure) {
+  let lignes: Record<string, { q: number; p: number }> = {};
+  if (m.action === 'etat' || m.action === 'paiement') {
+    const ids = Object.keys(m.quantites).filter(id => /^[0-9a-f-]{36}$/i.test(id));
+    const prix = await prixCatalogue(ids);
+    lignes = Object.fromEntries(ids.filter(id => prix.has(id)).map(id => [id, { q: m.quantites[id], p: prix.get(id)! }]));
+  }
+  await supabaseAdmin.rpc('paniers_mesurer_v1', {
+    p_boutique: BOUTIQUE_DEFAUT, p_mid: m.mid, p_action: m.action, p_lignes: lignes,
+  });
+}
+
 export async function POST(req: Request) {
   const headers = cors(req);
   const ok = () => NextResponse.json({ ok: true }, { headers });
@@ -98,11 +148,26 @@ export async function POST(req: Request) {
     const brut = await req.text();
     if (brut.length > 20_000) return ok();
     const b = JSON.parse(brut || '{}');
-    if (!b || b.v !== 2) return ok();
-    const { demarres, lignes } = lireEvenements(b.evenements);
+    if (!b || (b.v !== 2 && b.v !== 3)) return ok();
+
+    const travaux: Promise<unknown>[] = [];
+    if (b.v === 3) {
+      const mesure = lireMesure(b.mesure);
+      if (mesure) travaux.push(enregistrerMesure(mesure));
+    } else {
+      const { demarres, lignes } = lireEvenements(b.evenements);
+      if (demarres || lignes.length) {
+        travaux.push(Promise.resolve(supabaseAdmin.rpc('paniers_mesure_compteurs_v1', {
+          p_boutique: BOUTIQUE_DEFAUT, p_demarres: demarres, p_lignes: lignes,
+        })));
+      }
+    }
     const panier = lirePanier(b.panier);
-    if (!demarres && !lignes.length && !panier) return ok();
-    await supabaseAdmin.rpc('paniers_enregistrer_v1', { p_demarres: demarres, p_lignes: lignes, p_panier: panier });
+    if (panier) {
+      // Détail sous accord seulement : aucun compteur par cette voie (déjà comptés ci-dessus).
+      travaux.push(Promise.resolve(supabaseAdmin.rpc('paniers_enregistrer_v1', { p_demarres: 0, p_lignes: [], p_panier: panier })));
+    }
+    await Promise.allSettled(travaux);
   } catch {
     /* migration absente, JSON invalide… */
   }

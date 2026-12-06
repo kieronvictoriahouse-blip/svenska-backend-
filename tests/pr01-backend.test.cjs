@@ -35,16 +35,22 @@ function loadRoute(relativePath, { modules = {}, env = {}, fetch } = {}) {
 test('PR01 : lecture des paniers sans suppression ni lien vers la commande', async () => {
   const appels = [];
   const from = (table) => {
-    appels.push(table);
-    assert.ok(['live_carts', 'paniers_agregats'].includes(table), 'table inattendue ' + table);
+    const etat = { table };
+    appels.push(etat);
+    assert.ok(['live_carts', 'paniers_commandes_jour_v1', 'orders', 'products'].includes(table), 'table inattendue ' + table);
     const fin = { data: table === 'live_carts' ? [{ sid: 'cart-test', statut: 'paiement', total: '12.30' }] : [], error: null };
-    const chaine = { select: () => chaine, gte: () => chaine, gt: () => chaine, order: () => chaine, limit: async () => fin, delete: () => assert.fail('suppression') };
+    const chaine = {
+      select: (c) => { etat.colonnes = c; return chaine; }, eq: () => chaine, in: () => chaine, gte: () => chaine, gt: () => chaine,
+      order: () => chaine, limit: () => chaine, then: (ok, ko) => Promise.resolve(fin).then(ok, ko),
+      delete: () => assert.fail('suppression'), update: () => assert.fail('modification'),
+    };
     return chaine;
   };
   const { GET } = loadRoute('admin/paniers', {
     modules: {
-      '@/lib/supabase': { supabaseAdmin: { from } },
+      '@/lib/supabase': { supabaseAdmin: { from, rpc: async () => ({ data: {}, error: null }) } },
       '@/lib/auth': { requireAuth: async () => true },
+      '@/lib/boutique': { BOUTIQUE_DEFAUT: 'sc', codeBoutique: (b) => b || 'sc' },
     },
   });
   const result = await GET(new Request('http://127.0.0.1/api/admin/paniers?h=48'));
@@ -53,12 +59,18 @@ test('PR01 : lecture des paniers sans suppression ni lien vers la commande', asy
   assert.equal(paniers[0].statut, 'paiement');
   assert.equal(paniers[0].commande, undefined);
   assert.equal(paniers[0].total, 12.30);
-  assert.ok(!appels.includes('orders'));
+  // Le détail sous accord n'est jamais rapproché d'une commande ; les commandes, lues à part, sans identité.
+  assert.ok(!/order_id/.test(appels.find(a => a.table === 'live_carts').colonnes));
+  assert.ok(!/email|customer|phone|address|shipping/.test(appels.find(a => a.table === 'orders').colonnes));
 });
 
 test('PR01 : le point d’entrée historique des snapshots répond sans persistance', async () => {
   const { OPTIONS, POST } = loadRoute('paniers/live', {
-    modules: { '@/lib/supabase': { supabaseAdmin: { rpc: async () => assert.fail('instantané historique enregistré') } } },
+    modules: {
+      '@/lib/supabase': { supabaseAdmin: { rpc: async () => assert.fail('instantané historique enregistré') } },
+      '@/lib/boutique': { BOUTIQUE_DEFAUT: 'sc' },
+      '@/lib/product-price': {},
+    },
   });
   const origin = { origin: 'https://www.swedishcravings.fr' };
   assert.equal(OPTIONS(new Request('http://127.0.0.1/api/paniers/live', { headers: origin })).status, 204);

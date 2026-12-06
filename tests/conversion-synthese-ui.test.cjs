@@ -112,8 +112,9 @@ test('le panneau rend la cohorte opérationnelle et signale une moyenne non docu
 
 test('la page de paniers conserve le direct et ajoute un panneau indépendant', () => {
   const html = renderToStaticMarkup(createElement(PaniersEnCours));
-  assert.match(html, /Paniers en cours/);
-  assert.match(html, /Montant pas encore payé/);
+  // Écran à quatre niveaux depuis la mesure du 7 décembre (tests/paniers-mesure.test.cjs).
+  assert.match(html, /Paniers en détail/);
+  assert.match(html, /Valeur des paniers actifs/);
   assert.match(html, /class="pc-list"/);
   assert.match(html, /Synthèse des commandes/);
   assert.match(html, /aria-label="Période de la synthèse"/);
