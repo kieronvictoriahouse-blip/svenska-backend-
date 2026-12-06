@@ -27,4 +27,10 @@ Le test vérifie l’accès aux tentatives de paiement via deux rôles JWT sépa
 
 Le projet utilise les fonctions minimales de `tests/recette/supabase-fixture.sql` avec le vrai moteur PostgreSQL et le vrai PostgREST. Les services Supabase Auth et Storage sont hors du scénario. La recette couvre les migrations et le trajet HTTP du devis et du reçu. Activer `SC_RECETTE_STRIPE_LOOPBACK=1` pour ajouter le scénario de paiement et de webhook avec les simulateurs Stripe et courrier liés au loopback. Le transporteur reste hors du scénario.
 
-Le smoke devis et reçu a réussi sur ce poste avec 21 migrations, PostgreSQL 17.12, PostgREST 16.7 et Next 14.2.3. Les commandes et les journaux concernent une base et des processus temporaires.
+## Résultat de la recette native
+
+Le scénario complet avec `SC_RECETTE_STRIPE_LOOPBACK=1` s’est terminé avec un code de sortie 0 sur Windows. PostgreSQL 17.12 a rejoué 21 migrations. PostgREST 16.7 et Next 14.2.3 ont servi les appels réels en HTTP local. Les contrôles portent sur les droits anon/service, le devis de retrait à 12,20 €, l’enregistrement idempotent et la reprise avec empreinte persistée, le CORS par route, le reçu court et le reçu durable. Les services se sont arrêtés en fin d’exécution.
+
+Le simulateur a exercé deux checkouts concurrents avec réponses 200/409, l’expiration de la première tentative, un paiement différé puis réglé, le reçu signé, le rapprochement des frais, la facture et le rejeu du webhook. Le pilote a réservé une offre fictive de 1 €, ouvert la session à 11,20 € et consommé son quota après paiement. Le tableau Growth a répondu 200 et le bras traitement présente un panier créé et un panier payé rapproché. Les vérifications imposent l’absence d’identifiant individuel dans cette réponse.
+
+La facture utilise une identité vendeur de démonstration et la boîte courriel simulée. La recette vérifie la génération et le parcours de la pièce avec ces données artificielles. La conformité fiscale d’une pièce réelle et les intégrations transporteur et messagerie externe exigent leur propre validation.
