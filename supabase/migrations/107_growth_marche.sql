@@ -277,11 +277,13 @@ INSERT INTO growth.source_status (boutique_id, source, configured, freshness_day
   ('sc', 'trends_api', false, 14)
 ON CONFLICT DO NOTHING;
 
--- ─── Tâches : collecte quotidienne (données internes, 0 €), détection le lundi
+-- ─── Tâches : collecte quotidienne (données internes, 0 €), détection le lundi.
+--     Plage MIE de l'orchestrateur : 340–399 (SUP 400–499 passe après, et lit
+--     v_opportunites_appro_v1 déjà à jour).
 INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority) VALUES
-  ('sc', 'mie.collecte', 'MIE', 'daily', 400),
-  ('sc', 'mie.trends_api', 'MIE', 'weekly:1', 405),
-  ('sc', 'mie.detection', 'MIE', 'weekly:1', 410)
+  ('sc', 'mie.collecte', 'MIE', 'daily', 384),
+  ('sc', 'mie.trends_api', 'MIE', 'weekly:1', 388),
+  ('sc', 'mie.detection', 'MIE', 'weekly:1', 392)
 ON CONFLICT DO NOTHING;
 
 -- ─── Réglages neutres (modifiables dans le back-office)

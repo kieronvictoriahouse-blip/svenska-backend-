@@ -43,6 +43,11 @@ test('MIE M2 : calendrier, profils, contrat M7 saison, retour arrière', async t
     const jobs = (await db.query(`SELECT code, cadence, priority FROM growth.jobs WHERE code IN ('mie.calendrier', 'mie.wikipedia', 'mie.detection') ORDER BY priority`)).rows;
     assert.deepEqual(jobs.map(j => j.code), ['mie.calendrier', 'mie.wikipedia', 'mie.detection'], 'Wikipedia avant la détection');
     assert.equal(jobs[0].cadence, 'monthly:1');
+    // Plage de l'orchestrateur réservée à la MIE : 340–399 (SUP 400–499 passe après).
+    const hors = (await db.query(`SELECT code, priority FROM growth.jobs WHERE engine = 'MIE' AND priority NOT BETWEEN 340 AND 399`)).rows;
+    assert.deepEqual(hors, [], 'toutes les tâches MIE dans 340–399');
+    const sup = await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE engine = 'MIE' AND priority >= 400`);
+    assert.equal(sup.n, 0);
     const art = await valeur(db, `SELECT value FROM growth.settings WHERE key = 'mie.wikipedia_articles'`);
     assert.equal(art.value.kanelbulle, 'Kanelbulle');
     assert.equal(art.value.pepparkakor, 'Pain d\'épices');

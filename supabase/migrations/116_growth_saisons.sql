@@ -68,10 +68,10 @@ INSERT INTO growth.source_status (boutique_id, source, configured, freshness_day
   ('sc', 'calendrier', false, 45)
 ON CONFLICT DO NOTHING;
 
--- Calendrier le 1er du mois ; Wikipedia le lundi, avant la détection (410).
+-- Calendrier le 1er du mois ; Wikipedia le lundi, avant la détection (392).
 INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority) VALUES
-  ('sc', 'mie.calendrier', 'MIE', 'monthly:1', 395),
-  ('sc', 'mie.wikipedia', 'MIE', 'weekly:1', 402)
+  ('sc', 'mie.calendrier', 'MIE', 'monthly:1', 380),
+  ('sc', 'mie.wikipedia', 'MIE', 'weekly:1', 386)
 ON CONFLICT DO NOTHING;
 
 INSERT INTO growth.settings (boutique_id, key, value, comment) VALUES
