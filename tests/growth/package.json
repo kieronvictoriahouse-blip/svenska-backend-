@@ -1,0 +1,7 @@
+{
+  "name": "swedish-cravings-recette-growth",
+  "private": true,
+  "devDependencies": {
+    "@electric-sql/pglite": "0.4.6"
+  }
+}
