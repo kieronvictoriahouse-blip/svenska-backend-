@@ -120,7 +120,7 @@ test('G01 : faits Google privés, tâches déclarées, clés d’upsert du code'
     await fichier(db, resolve(racine, 'supabase/rollback/101_growth_sources_google_down.sql'));
     for (const table of TABLES) assert.equal((await valeur(db, `SELECT to_regclass($1) IS NULL AS ok`, ['growth.' + table])).ok, true);
     assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE code LIKE 'sources.%'`)).n, 0);
-    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.engines`)).n, 10, 'socle intact');
+    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.engines`)).n, 11, 'socle intact (10 + SUP)');
 
     await fichier(db, resolve(migrations, '101_growth_sources_google.sql'));
     assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE code LIKE 'sources.%'`)).n, 4);

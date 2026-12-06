@@ -247,14 +247,15 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
 
   await t.test('lignes produites par le code : conformes à growth.jobs et à supply.faits', async () => {
     // Les tâches Supply se déclarent dans le registre Growth : leurs lignes respectent ses contraintes.
+    // La migration Growth 106 les pose déjà, coupées : le code et la migration doivent coïncider.
     const lignes = orc.lignesJobsGrowth('sc');
     for (const l of lignes) {
-      await db.query(`INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority) VALUES ($1, $2, $3, $4, $5)`,
+      await db.query(`INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority) VALUES ($1, $2, $3, $4, $5)
+                      ON CONFLICT (boutique_id, code) DO NOTHING`,
         [l.boutique_id, l.code, l.engine, l.cadence, l.priority]);
     }
-    const n = await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE engine = 'SUP'`);
-    assert.equal(n.n, lignes.length);
-    await db.exec(`DELETE FROM growth.jobs WHERE engine = 'SUP'`);
+    const n = await valeur(db, `SELECT count(*)::int AS n, count(*) FILTER (WHERE enabled)::int AS actives FROM growth.jobs WHERE engine = 'SUP'`);
+    assert.deepEqual(n, { n: lignes.length, actives: 0 });
 
     // Faits écrits par les tâches : une mesure n'a pas de montant, un manquant n'a rien.
     const faits = dbTs.lignesFaits('sc', [

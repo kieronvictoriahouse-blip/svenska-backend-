@@ -96,8 +96,9 @@ export async function chargerDonneesPie(boutique: string, maintenant: Date): Pro
     commandes: commandes.map((o: any) => ({ id: o.id, jour: jourDe(o.created_at), lignes: lignesJson(o.lines), client: o.client_hash || null })),
     receptions: receptions.filter((r: any) => r.status !== 'cancelled').map((r: any) => ({
       jour: jourDe(r.received_at || r.created_at),
-      // Comme velocity.ts : la quantité reçue prime sur la quantité prévue.
-      lignes: lignesJson(r.lines).map((l: any) => ({ product_id: l.product_id, qty: l.received_qty != null ? l.received_qty : l.qty })),
+      // La quantité reçue prime sur la quantité prévue. Les réceptions créées par un
+      // ticket ne portaient que qty_received (reception-utils, v_receipts_v1 de Supply).
+      lignes: lignesJson(r.lines).map((l: any) => ({ product_id: l.product_id, qty: l.received_qty ?? l.qty_received ?? l.qty })),
     })),
     ajustements: mouvements.map((m: any) => ({
       jour: jourDe(m.created_at), product_id: m.product_id,
