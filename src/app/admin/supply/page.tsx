@@ -13,10 +13,10 @@ import { T, BADGE, type BadgeTone } from '@/lib/admin-theme';
    Un chiffre manquant s'affiche « manquant », jamais 0.
    ═══════════════════════════════════════════════════════════════ */
 
-type Onglet = 'synthese' | 'anomalies' | 'stock' | 'achats' | 'outils' | 'questions' | 'assistant' | 'taches' | 'reglages';
+type Onglet = 'synthese' | 'anomalies' | 'stock' | 'achats' | 'opportunites' | 'depenses' | 'outils' | 'questions' | 'assistant' | 'taches' | 'reglages';
 const ONGLETS: Array<[Onglet, string]> = [
   ['synthese', 'Synthèse'], ['anomalies', 'Anomalies'], ['stock', 'Stock & demande'], ['achats', 'Achats'],
-  ['outils', 'Tournée & simulation'], ['questions', 'Questions'], ['assistant', 'Assistant d’achat'], ['taches', 'Tâches'], ['reglages', 'Saisies & réglages'],
+  ['opportunites', 'Opportunités'], ['depenses', 'Dépenses'], ['outils', 'Tournée & simulation'], ['questions', 'Questions'], ['assistant', 'Assistant d’achat'], ['taches', 'Tâches'], ['reglages', 'Saisies & réglages'],
 ];
 
 const eurMinor = (m: number | null | undefined) => m === null || m === undefined ? 'manquant'
@@ -86,6 +86,8 @@ export default function SupplyPage() {
       {d && onglet === 'anomalies' && <Anomalies d={d} recharger={charger} dire={dire} />}
       {d && onglet === 'stock' && <Stock d={d} />}
       {onglet === 'achats' && <Achats dire={dire} />}
+      {onglet === 'opportunites' && <Opportunites dire={dire} />}
+      {onglet === 'depenses' && <Depenses dire={dire} />}
       {onglet === 'outils' && <Outils />}
       {onglet === 'questions' && <Questions />}
       {onglet === 'assistant' && <Assistant dire={dire} />}
@@ -264,7 +266,128 @@ function Achats({ dire }: { dire: (m: string) => void }) {
               <td style={{ ...td, whiteSpace: 'nowrap' }}>{(suivants[p.statut] || []).map(s => <button key={s} style={{ ...bouton, marginRight: 4 }} onClick={() => decider(p.id, s)}>{s}</button>)}</td></tr>
           ))}</tbody></table>
       </Carte>
+      <PrixFournisseurs dire={dire} />
     </>
+  );
+}
+
+/* ─── Prix fournisseurs (S04) ────────────────────────────────── */
+function PrixFournisseurs({ dire }: { dire: (m: string) => void }) {
+  const [p, setP] = useState<any>(null);
+  useEffect(() => { appel('/api/supply/prix').then(setP).catch((e: any) => dire(e.message)); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  const pct = (v: number | null) => v === null ? '—' : `${v > 0 ? '+' : ''}${Math.round(v * 100)} %`;
+  return (
+    <Carte titre="Prix en Suède (tickets validés et relevés de l’assistant)" droite={p && <span style={{ fontSize: 12, color: T.text3 }}>{p.releves} relevés</span>}>
+      {!p?.produits?.length ? <p style={{ fontSize: 13, margin: 0 }}>Aucun relevé : lancer la tâche « supply.prix_fournisseurs ».</p> : (
+        <table style={table}><thead><tr><th style={th}>Produit</th><th style={th}>Dernier prix</th><th style={th}>Magasin</th><th style={th}>Moins cher</th><th style={th}>Variation</th><th style={th}>Relevés</th></tr></thead>
+          <tbody>{p.produits.slice(0, 100).map((x: any) => (
+            <tr key={x.productId}><td style={td}>{x.nom ?? x.productId}</td><td style={td}>{x.dernierPrixSek} kr</td><td style={td}>{x.dernierMagasin}</td>
+              <td style={td}>{x.meilleurPrixSek} kr · {x.meilleurMagasin}</td>
+              <td style={td}>{x.variation !== null && x.variation >= 0.1 ? <Badge tone="amber">{pct(x.variation)}</Badge> : pct(x.variation)}</td><td style={td}>{x.releves}</td></tr>
+          ))}</tbody></table>
+      )}
+    </Carte>
+  );
+}
+
+/* ─── Dépenses (S11) ─────────────────────────────────────────── */
+function Depenses({ dire }: { dire: (m: string) => void }) {
+  const [d, setD] = useState<any>(null);
+  const aujourdhui = new Date().toISOString().slice(0, 10);
+  const [f, setF] = useState({ fournisseur: '', categorie: 'abonnement_logiciel', le: aujourdhui, eur: '', paye_par: 'entreprise', ref: '', justificatif_ref: '' });
+  async function charger() { try { setD(await appel('/api/supply/depenses')); } catch (e: any) { dire(e.message); } }
+  useEffect(() => { charger(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  async function ajouter() {
+    try {
+      const r = await appel('/api/supply/depenses', { method: 'POST', body: JSON.stringify(f) });
+      dire(`Dépense enregistrée (${r.ref}).`);
+      setF({ ...f, fournisseur: '', eur: '', ref: '', justificatif_ref: '' });
+      charger();
+    } catch (e: any) { dire(e.message); }
+  }
+  const maj = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
+  return (
+    <>
+      <Carte titre="Saisir une dépense">
+        <p style={{ fontSize: 12.5, color: T.text3, marginTop: 0 }}>Y compris ce qui est payé à titre personnel pour l’activité (« personnel »). Analyse seulement : rien n’est payé ni résilié.</p>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <input style={champ} placeholder="Fournisseur" value={f.fournisseur} onChange={maj('fournisseur')} />
+          <select style={champ} value={f.categorie} onChange={maj('categorie')}>{(d?.categories || ['abonnement_logiciel']).map((c: string) => <option key={c} value={c}>{c}</option>)}</select>
+          <input style={champ} type="date" value={f.le} max={aujourdhui} onChange={maj('le')} />
+          <input style={{ ...champ, width: 110 }} inputMode="decimal" placeholder="Montant €" value={f.eur} onChange={maj('eur')} />
+          <select style={champ} value={f.paye_par} onChange={maj('paye_par')}><option value="entreprise">entreprise</option><option value="personnel">personnel</option></select>
+          <input style={champ} placeholder="Référence (facultatif)" value={f.ref} onChange={maj('ref')} />
+          <input style={champ} placeholder="Justificatif (facultatif)" value={f.justificatif_ref} onChange={maj('justificatif_ref')} />
+          <button style={boutonPlein} onClick={ajouter}>Enregistrer</button>
+        </div>
+      </Carte>
+      {d && (
+        <>
+          <Carte titre="Totaux">
+            <p style={{ fontSize: 13, margin: 0 }}>
+              Mois en cours : {eurMinor(d.mois_en_cours.totalMinor)} (dont personnel {eurMinor(d.mois_en_cours.personnelMinor)}) · 12 mois : {eurMinor(d.douze_mois.totalMinor)} (dont personnel {eurMinor(d.douze_mois.personnelMinor)})
+            </p>
+          </Carte>
+          <Carte titre={`Abonnements détectés (${d.abonnements.length})`}>
+            {!d.abonnements.length ? <p style={{ fontSize: 13, margin: 0 }}>Il faut au moins deux échéances du même fournisseur.</p> : (
+              <table style={table}><thead><tr><th style={th}>Fournisseur</th><th style={th}>Périodicité</th><th style={th}>Coût mensuel</th><th style={th}>Dernière</th><th style={th}>Payé par</th></tr></thead>
+                <tbody>{d.abonnements.map((a: any) => (
+                  <tr key={a.fournisseur}><td style={td}>{a.fournisseur}</td><td style={td}>{a.periodicite}</td><td style={td}>{eurMinor(a.coutMensuelMinor)}</td><td style={td}>{jour(a.derniereDate)}</td><td style={td}>{a.payePar}</td></tr>
+                ))}</tbody></table>
+            )}
+          </Carte>
+          {[...d.hausses, ...d.inhabituelles].length > 0 && (
+            <Carte titre="À regarder">
+              {[...d.hausses, ...d.inhabituelles].map((a: any) => <div key={a.cle} style={{ fontSize: 13, padding: '4px 0' }}><Badge tone={GRAV[a.gravite] || 'gray'}>{a.gravite}</Badge> {a.objet} · {eurMinor(a.montantMinor)}</div>)}
+            </Carte>
+          )}
+          <Carte titre={`Dernières dépenses (${d.total_lignes})`}>
+            <table style={table}><thead><tr><th style={th}>Date</th><th style={th}>Fournisseur</th><th style={th}>Catégorie</th><th style={th}>Montant</th><th style={th}>Payé par</th><th style={th}>Réf.</th></tr></thead>
+              <tbody>{d.liste.map((l: any) => (
+                <tr key={l.ref}><td style={td}>{jour(l.le)}</td><td style={td}>{l.fournisseur}</td><td style={td}>{l.categorie}</td><td style={td}>{eurMinor(l.montant_minor)}</td><td style={td}>{l.paye_par}</td><td style={td}>{l.ref}</td></tr>
+              ))}</tbody></table>
+          </Carte>
+        </>
+      )}
+    </>
+  );
+}
+
+/* ─── Opportunités de la Market Intelligence (contrat v1) ────── */
+function Opportunites({ dire }: { dire: (m: string) => void }) {
+  const [d, setD] = useState<any>(null);
+  async function charger() { try { setD(await appel('/api/supply/opportunites')); } catch (e: any) { dire(e.message); } }
+  useEffect(() => { charger(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  async function decider(id: string, decision: string) {
+    let motif: string | null = null;
+    if (decision === 'ecartee') {
+      motif = window.prompt('Motif : marge, tresorerie, fournisseur_indisponible, dluo, transport, demande_insuffisante, autre', 'demande_insuffisante');
+      if (!motif) return;
+    }
+    try { await appel('/api/supply/opportunites', { method: 'POST', body: JSON.stringify({ opportunite_id: id, decision, motif_code: motif }) }); charger(); } catch (e: any) { dire(e.message); }
+  }
+  const val = (v: any, suffixe = '') => v === null || v === undefined ? 'manquant' : `${v}${suffixe}`;
+  if (!d) return null;
+  return (
+    <Carte titre="Opportunités d’approvisionnement (MIE)">
+      {d.note && <p style={{ fontSize: 13, marginTop: 0 }}>{d.note}. La liste se remplira dès sa livraison.</p>}
+      {!d.opportunites.length ? <p style={{ fontSize: 13, margin: 0 }}>Aucune opportunité ouverte.</p> : (
+        <table style={table}><thead><tr><th style={th}>Sujet</th><th style={th}>Type</th><th style={th}>Demande</th><th style={th}>Volume 90 j</th><th style={th}>Marge estimée</th><th style={th}>Stock avant</th><th style={th}>Décision</th></tr></thead>
+          <tbody>{d.opportunites.map((o: any) => (
+            <tr key={o.opportunite_id}>
+              <td style={td}>{o.sujet}{o.action_recommandee ? <div style={{ fontSize: 11.5, color: T.text3 }}>{o.action_recommandee}</div> : null}</td>
+              <td style={td}>{o.type}</td><td style={td}>{val(o.demande_niveau)}</td>
+              <td style={td}>{o.type === 'saison' && !Number(o.volume_unites_90j) ? 'manquant' : val(o.volume_unites_90j)}</td>
+              <td style={td}>{o.marge_unitaire_estimee_eur === null ? 'manquant' : eur(o.marge_unitaire_estimee_eur)}</td>
+              <td style={td}>{o.date_limite_stock ? jour(o.date_limite_stock) : '—'}</td>
+              <td style={{ ...td, whiteSpace: 'nowrap' }}>
+                {o.decision ? <Badge tone="blue">{o.decision.decision}{o.decision.motif_code ? ` · ${o.decision.motif_code}` : ''}</Badge> : null}{' '}
+                {['a_etudier', 'retenue', 'ecartee'].map(x => <button key={x} style={{ ...bouton, marginRight: 4 }} onClick={() => decider(o.opportunite_id, x)}>{x}</button>)}
+              </td>
+            </tr>
+          ))}</tbody></table>
+      )}
+    </Carte>
   );
 }
 

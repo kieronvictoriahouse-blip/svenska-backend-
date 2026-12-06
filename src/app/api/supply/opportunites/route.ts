@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
   const g = await garde(req);
   if (estReponse(g)) return g;
   const [ops, dec] = await Promise.all([
-    growthDb().from('v_opportunites_appro_v1').select('*').limit(200),
+    growthDb().from('v_opportunites_appro_v1').select('*').eq('boutique_id', g.boutique).limit(200),
     supplyDb().from('decisions_opportunites').select('opportunite_id, decision, motif_code, decide_par, decide_le').eq('boutique_id', g.boutique),
   ]);
   if (dec.error) return reponse({ error: dec.error.message }, 500);

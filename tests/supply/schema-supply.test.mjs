@@ -9,6 +9,8 @@ const { chargerTs } = require('../growth/charger-ts.cjs');
 const doublures = { '@/lib/supabase': { supabaseAdmin: {} } };
 const orc = chargerTs('src/lib/supply/interfaces/orchestrateur.ts', doublures);
 const dbTs = chargerTs('src/lib/supply/db.ts', doublures);
+const prixTs = chargerTs('src/lib/supply/fournisseurs/prix.ts', doublures);
+const depTs = chargerTs('src/lib/supply/depenses/depenses.ts', doublures);
 
 /* Migrations Supply (3xx) rejouées sur le schéma historique réel, dans un
    PostgreSQL éphémère (PGlite), sans réseau ni donnée réelle : droits,
@@ -271,6 +273,31 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     const ep = `INSERT INTO supply.erreurs_prevision (boutique_id, product_id, horizon_j, semaine, prevu) VALUES ('sc', gen_random_uuid(), 7, $1, 3)`;
     await db.query(ep, ['2026-11-30']);
     await assert.rejects(db.query(ep, ['2026-12-01']), /check/i, 'une semaine commence le lundi');
+
+    // S04 : lignes de prix produites par le code, rejouées sans doublon (clé primaire).
+    const pid = '33333333-3333-4333-8333-333333333333';
+    const prix = prixTs.lignesPrixFournisseurs(
+      [{ id: 't1', store: 'Gekås', purchased_at: '2026-11-01', currency: 'SEK', exchange_rate: 1 / 10.8, status: 'validated',
+         lines: [{ product_id: pid, qty: 2, unit_sek: 20 }, { product_id: pid, qty: 1, unit_sek: 26 }] }],
+      [{ cle_client: 'abcdefgh12', type: 'prix', product_id: pid, valeur: 16.9, unite: 'sek', saisie_le: '2026-12-01T10:00:00Z' }],
+      (s) => s.slice(0, 10));
+    const insPrix = `INSERT INTO supply.prix_fournisseurs (boutique_id, product_id, magasin, releve_le, prix_sek, change_estime, change_realise, source, source_ref)
+                     VALUES ('sc', $1, $2, $3, $4, $5, $6, $7, $8)
+                     ON CONFLICT (boutique_id, product_id, magasin, releve_le, source_ref) DO UPDATE SET prix_sek = EXCLUDED.prix_sek`;
+    for (let i = 0; i < 2; i++) {
+      for (const l of prix) await db.query(insPrix, [l.product_id, l.magasin, l.releve_le, l.prix_sek, l.change_estime, l.change_realise, l.source, l.source_ref]);
+    }
+    const np = await valeur(db, `SELECT count(*)::int AS n FROM supply.prix_fournisseurs`);
+    assert.equal(np.n, 2);
+
+    // S11 : une dépense validée passe les contraintes ; la même saisie sans référence est refusée en double.
+    const d = depTs.validerDepense({ fournisseur: 'Vercel', categorie: 'hebergement_domaine', le: '2026-12-01', eur: '20', paye_par: 'personnel' }, '2026-12-06');
+    const insDep = `INSERT INTO supply.depenses (boutique_id, ref, fournisseur, categorie, le, montant_minor, devise, paye_par, source, justificatif_ref)
+                    VALUES ('sc', $1, $2, $3, $4, $5, $6, $7, $8, $9)`;
+    const args = [d.ligne.ref, d.ligne.fournisseur, d.ligne.categorie, d.ligne.le, d.ligne.montant_minor, d.ligne.devise, d.ligne.paye_par, d.ligne.source, d.ligne.justificatif_ref];
+    await db.query(insDep, args);
+    await assert.rejects(db.query(insDep, args), /unique|duplicate/i);
+    for (const c of depTs.CATEGORIES_DEPENSE) assert.match(c, /^[a-z_]{3,40}$/, 'catégorie conforme au CHECK');
   });
 
   await t.test('rejouables, puis retour arrière propre qui laisse products intact', async () => {

@@ -210,4 +210,76 @@ test('registre : chaque tâche déclarée a sa fonction, au type Tache de Growth
   const idx = chargerTs('src/lib/supply/taches/index.ts', { ...doublures, '@/lib/stripe': stripeFactice });
   assert.deepEqual(idx.verifierRegistre(), []);
   for (const f of Object.values(idx.TACHES_SUPPLY_EXEC)) assert.equal(typeof f, 'function');
+  assert.ok(idx.TACHES_SUPPLY_EXEC['supply.prix_fournisseurs'], 'S04 branché');
+  const orch = S('interfaces/orchestrateur.ts');
+  assert.deepEqual(orch.validerTaches(), []);
+  assert.equal(orch.TACHES_SUPPLY.length, Object.keys(idx.TACHES_SUPPLY_EXEC).length);
+});
+
+test('S04 prix fournisseurs : tickets validés en kr, relevés de l’assistant, une ligne par clé', () => {
+  const p = S('fournisseurs/prix.ts');
+  const A = '11111111-1111-4111-8111-111111111111', B = '22222222-2222-4222-8222-222222222222';
+  const tickets = [
+    { id: 't1', store: 'Gekås', purchased_at: '2026-11-01', currency: 'SEK', exchange_rate: 1 / 10.8, status: 'validated', lines: [
+      { product_id: A, qty: 2, unit_sek: 20 }, { product_id: A, qty: 1, unit_sek: 26 }, // même produit deux fois : moyenne pondérée
+      { product_id: B, qty: 1, unit_sek: 30, ignored: true }, { product_id: null, qty: 1, unit_sek: 10 }, { product_id: B, qty: 1, unit_sek: 0 },
+    ] },
+    { id: 't2', store: 'Willys', purchased_at: '2026-11-05', currency: 'SEK', exchange_rate: '0.0909', status: 'draft', lines: [{ product_id: B, qty: 1, unit_sek: 15 }] },
+    { id: 't3', store: null, purchased_at: '2026-11-06', currency: 'SEK', exchange_rate: 12, status: 'validated', lines: JSON.stringify([{ product_id: B, qty: 3, unit_sek: 15.5 }]) },
+    { id: 't4', store: 'X', purchased_at: '2026-11-07', currency: 'EUR', exchange_rate: 1, status: 'validated', lines: [{ product_id: B, qty: 1, unit_sek: 2 }] },
+  ];
+  const saisies = [
+    { cle_client: 'abcdefgh12', type: 'prix', product_id: B, valeur: '16.9', unite: 'sek', saisie_le: '2026-12-01T22:30:00Z' },
+    { cle_client: 'abcdefgh13', type: 'nouveaute', product_id: null, valeur: 30, unite: 'sek', saisie_le: '2026-12-01T10:00:00Z' },
+    { cle_client: 'abcdefgh14', type: 'prix', product_id: B, valeur: 0, unite: 'sek', saisie_le: '2026-12-01T10:00:00Z' },
+  ];
+  const l = p.lignesPrixFournisseurs(tickets, saisies, pcom.jourDe);
+  assert.equal(l.length, 3);
+  const t1 = l.find(x => x.source_ref === 't1');
+  assert.equal(t1.prix_sek, 22); // (2×20 + 26) / 3
+  assert.equal(t1.change_estime, 10.8);
+  assert.equal(t1.change_realise, null);
+  const t3 = l.find(x => x.source_ref === 't3');
+  assert.equal(t3.magasin, 'non précisé');
+  assert.equal(t3.change_estime, 10.8, 'taux aberrant (12 € par kr) → règle 10,80');
+  const a = l.find(x => x.source === 'assistant');
+  assert.equal(a.prix_sek, 16.9);
+  assert.equal(a.releve_le, '2026-12-01');
+  const comp = p.comparer(p.relevesDeLignes(l));
+  const cb = comp.find(c => c.productId === B);
+  // Même « magasin » (non précisé) : le relevé le plus récent fait foi.
+  assert.equal(cb.dernierPrixSek, 16.9);
+  assert.equal(cb.meilleurPrixSek, 16.9);
+  assert.equal(cb.releves, 2);
+  assert.ok(Math.abs(cb.variation - (16.9 - 15.5) / 15.5) < 1e-9);
+  for (const c of S('depenses/depenses.ts').CATEGORIES_DEPENSE) assert.match(c, /^[a-z_]{3,40}$/);
+});
+
+test('S11 dépenses : saisie validée au centime, référence stable, refus explicites', () => {
+  const dep = S('depenses/depenses.ts');
+  const ok = dep.validerDepense({ fournisseur: 'Vercel Inc.', categorie: 'hebergement_domaine', le: '2026-12-01', eur: '20,00', paye_par: 'personnel' }, '2026-12-06');
+  assert.equal(ok.ok, true);
+  assert.equal(ok.ligne.montant_minor, 2000);
+  assert.equal(ok.refFournie, false);
+  assert.equal(ok.ligne.ref, 'DEP-2026-12-01-vercel-inc-2000');
+  const meme = dep.validerDepense({ fournisseur: 'Vercel  inc', categorie: 'hebergement_domaine', le: '2026-12-01', eur: 20, paye_par: 'personnel' }, '2026-12-06');
+  assert.equal(meme.ligne.ref, ok.ligne.ref, 'même saisie → même référence (doublon refusé par la base)');
+  const refus = (x) => dep.validerDepense({ fournisseur: 'Gekås', categorie: 'transport_entrant', le: '2026-12-01', eur: 10, paye_par: 'entreprise', ...x }, '2026-12-06');
+  assert.equal(refus({ le: '2026-12-07' }).ok, false);
+  assert.equal(refus({ le: '2026-02-30' }).ok, false);
+  assert.equal(refus({ eur: 0 }).ok, false);
+  assert.equal(refus({ eur: '10.005' }).ok, false);
+  assert.equal(refus({ categorie: 'divers' }).ok, false);
+  assert.equal(refus({ paye_par: 'banque' }).ok, false);
+  assert.equal(refus({ ref: 'a b' }).ok, false);
+  const avecRef = refus({ ref: 'FAC-2026/12' });
+  assert.equal(avecRef.ok, true);
+  assert.equal(avecRef.refFournie, true);
+  // Abonnement détecté à partir de deux échéances mensuelles, hausse ≥ 10 % signalée.
+  const ds = [
+    { ref: 'a', fournisseur: 'Anthropic', categorie: 'outils_ia', date: '2026-10-01', minor: 500, payePar: 'personnel', source: 's' },
+    { ref: 'b', fournisseur: 'Anthropic', categorie: 'outils_ia', date: '2026-11-01', minor: 600, payePar: 'personnel', source: 's' },
+  ];
+  assert.equal(dep.abonnements(ds)[0].periodicite, 'mensuel');
+  assert.equal(dep.hausses(ds).length, 1);
 });

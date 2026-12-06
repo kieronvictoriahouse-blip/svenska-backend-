@@ -19,7 +19,7 @@
 
 export type TacheSupply = {
   code: string;
-  module: 'S00' | 'S01' | 'S02' | 'S03' | 'S06' | 'S07' | 'S10' | 'S11' | 'S13';
+  module: 'S00' | 'S01' | 'S02' | 'S03' | 'S04' | 'S06' | 'S07' | 'S10' | 'S11' | 'S13';
   /** Format de growth.jobs.cadence : daily, weekly:1..7, monthly:1..28. */
   cadence: string;
   priorite: number;
@@ -32,6 +32,7 @@ export const MOTEUR_SUPPLY = 'SUP';
 
 export const TACHES_SUPPLY: TacheSupply[] = [
   { code: 'supply.stripe_lecture', module: 'S10', cadence: 'daily', priorite: 400, dureeMaxSecondes: 120, utiliseIA: false, description: 'Lit les mouvements Stripe récents, les classe et les rapproche des ventes' },
+  { code: 'supply.prix_fournisseurs', module: 'S04', cadence: 'daily', priorite: 405, dureeMaxSecondes: 60, utiliseIA: false, description: 'Historique des prix en couronnes : tickets validés et relevés de l’assistant d’achat' },
   { code: 'supply.disponibilite', module: 'S01', cadence: 'daily', priorite: 410, dureeMaxSecondes: 120, utiliseIA: false, description: 'Intervalles de disponibilité et écoulement des lots' },
   { code: 'supply.scenarios_demande', module: 'S02', cadence: 'daily', priorite: 420, dureeMaxSecondes: 120, utiliseIA: false, description: 'Scénarios de demande 7–90 jours sur la prévision PIE' },
   { code: 'supply.faits_et_anomalies', module: 'S00', cadence: 'daily', priorite: 430, dureeMaxSecondes: 120, utiliseIA: false, description: 'Faits financiers et anomalies' },

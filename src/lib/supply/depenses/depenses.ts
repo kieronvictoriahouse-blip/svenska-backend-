@@ -104,6 +104,47 @@ export function inhabituelles(depenses: Depense[]): Anomalie[] {
   return out;
 }
 
+export const CATEGORIES_DEPENSE = [
+  'abonnement_logiciel', 'hebergement_domaine', 'outils_ia', 'transport_entrant', 'expedition', 'emballage',
+  'deplacement', 'marketing', 'frais_bancaires', 'materiel', 'cotisations', 'autre',
+] as const;
+
+export type LigneDepense = {
+  ref: string; fournisseur: string; categorie: string; le: string; montant_minor: number;
+  devise: 'EUR'; paye_par: 'entreprise' | 'personnel'; source: 'saisie_titulaire'; justificatif_ref: string | null;
+};
+
+/**
+ * Saisie d'une dépense par le titulaire : montant en euros au centime,
+ * date ni future ni antérieure à 2025, catégorie de la liste fermée.
+ * Sans référence fournie, la référence est dérivée du contenu (une même
+ * saisie envoyée deux fois n'est comptée qu'une fois).
+ */
+export function validerDepense(x: any, aujourdhui: string): { ok: true; ligne: LigneDepense; refFournie: boolean } | { ok: false; erreur: string } {
+  if (!x || typeof x !== 'object') return { ok: false, erreur: 'Saisie vide' };
+  const fournisseur = String(x.fournisseur ?? '').trim();
+  if (fournisseur.length < 2 || fournisseur.length > 120) return { ok: false, erreur: 'Fournisseur : 2 à 120 caractères' };
+  const categorie = String(x.categorie ?? '');
+  if (!(CATEGORIES_DEPENSE as readonly string[]).includes(categorie)) return { ok: false, erreur: 'Catégorie inconnue' };
+  const le = String(x.le ?? '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(le) || Number.isNaN(Date.parse(le)) || new Date(le + 'T00:00:00Z').toISOString().slice(0, 10) !== le) return { ok: false, erreur: 'Date invalide' };
+  if (le > aujourdhui) return { ok: false, erreur: 'Date dans le futur' };
+  if (le < '2025-01-01') return { ok: false, erreur: 'Date antérieure à 2025' };
+  const eur = typeof x.eur === 'string' ? Number(x.eur.replace(',', '.')) : Number(x.eur);
+  const minor = Math.round(eur * 100);
+  if (!Number.isFinite(eur) || eur <= 0 || Math.abs(eur * 100 - minor) > 1e-6 || minor > 10_000_000) return { ok: false, erreur: 'Montant : euros positifs au centime, 100 000 € au plus' };
+  const paye = String(x.paye_par ?? '');
+  if (paye !== 'entreprise' && paye !== 'personnel') return { ok: false, erreur: 'Payé par : entreprise ou personnel' };
+  const justif = x.justificatif_ref == null || x.justificatif_ref === '' ? null : String(x.justificatif_ref).trim().slice(0, 120);
+  const refBrute = x.ref == null || x.ref === '' ? null : String(x.ref).trim();
+  if (refBrute !== null && !/^[A-Za-z0-9._\/-]{2,120}$/.test(refBrute)) return { ok: false, erreur: 'Référence : lettres, chiffres, . _ / - (2 à 120)' };
+  const ref = refBrute ?? `DEP-${le}-${cleFournisseur(fournisseur).replace(/ /g, '-').slice(0, 30) || 'f'}-${minor}`;
+  return {
+    ok: true, refFournie: refBrute !== null,
+    ligne: { ref, fournisseur, categorie, le, montant_minor: minor, devise: 'EUR', paye_par: paye, source: 'saisie_titulaire', justificatif_ref: justif },
+  };
+}
+
 export function totalParPayeur(depenses: Depense[], depuis: string, jusqua: string) {
   const dans = depenses.filter(d => d.date >= depuis && d.date <= jusqua);
   const somme = (p: Depense['payePar']) => dans.filter(d => d.payePar === p).reduce((s, d) => s + d.minor, 0);

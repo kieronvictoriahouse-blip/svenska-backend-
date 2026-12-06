@@ -75,6 +75,85 @@ export function comparer(releves: PrixReleve[]) {
   });
 }
 
+/* ── Alimentation de supply.prix_fournisseurs ─────────────────────
+   Deux sources, chacune avec sa référence :
+   · « ticket » : tickets de caisse validés (purchase_tickets), prix payé
+     en caisse moms comprise, change du ticket (kr par €) ;
+   · « assistant » : relevés de prix saisis en Suède sur /inkop (type
+     prix, produit reconnu). Le magasin n'y est pas saisi : « non précisé ».
+   Le change « réalisé » reste vide : le débit bancaire n'est pas lu. */
+
+export type TicketBrut = {
+  id: string; store: string | null; purchased_at: string | null; currency: string | null;
+  exchange_rate: number | string | null; status: string | null; lines: unknown;
+};
+export type SaisiePrixBrute = { cle_client: string; type: string; product_id: string | null; valeur: number | string | null; unite: string | null; saisie_le: string };
+export type LignePrixFournisseur = {
+  product_id: string; magasin: string; releve_le: string; prix_sek: number;
+  change_estime: number; change_realise: null; source: 'ticket' | 'assistant'; source_ref: string;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+function lignesDuTicket(lines: unknown): any[] {
+  if (Array.isArray(lines)) return lines;
+  if (typeof lines === 'string') { try { const v = JSON.parse(lines); return Array.isArray(v) ? v : []; } catch { return []; } }
+  return [];
+}
+
+/** Change du ticket en kr par € (exchange_rate y est en € par kr) ; hors de 5–20 kr/€, la règle 10,80. */
+function changeDuTicket(rate: unknown): number {
+  const r = Number(rate);
+  const kr = r > 0 ? 1 / r : NaN;
+  return kr >= 5 && kr <= 20 ? r4(kr) : SEK_PAR_EUR_ESTIME;
+}
+
+export function lignesPrixFournisseurs(tickets: TicketBrut[], saisies: SaisiePrixBrute[], jourDe: (horodatage: string) => string): LignePrixFournisseur[] {
+  const parCle = new Map<string, { l: LignePrixFournisseur; somme: number; qte: number }>();
+  const ajoute = (l: LignePrixFournisseur, qte: number) => {
+    // Même produit deux fois sur un ticket : prix moyen pondéré (une ligne par clé primaire).
+    const k = [l.product_id, l.magasin, l.releve_le, l.source_ref].join('|');
+    const e = parCle.get(k);
+    if (e) { e.somme += l.prix_sek * qte; e.qte += qte; e.l.prix_sek = r2(e.somme / e.qte); }
+    else parCle.set(k, { l, somme: l.prix_sek * qte, qte });
+  };
+  for (const t of tickets) {
+    if (t.status !== 'validated' || !t.purchased_at || String(t.currency || 'SEK').toUpperCase() !== 'SEK') continue;
+    const change = changeDuTicket(t.exchange_rate);
+    const magasin = String(t.store || '').trim().slice(0, 120) || 'non précisé';
+    for (const x of lignesDuTicket(t.lines)) {
+      const prix = Number(x?.unit_sek);
+      if (x?.ignored || typeof x?.product_id !== 'string' || !UUID.test(x.product_id) || !(prix > 0)) continue;
+      ajoute({
+        product_id: x.product_id, magasin, releve_le: String(t.purchased_at).slice(0, 10), prix_sek: r2(prix),
+        change_estime: change, change_realise: null, source: 'ticket', source_ref: t.id,
+      }, Math.max(1, Math.round(Number(x.qty) || 1)));
+    }
+  }
+  for (const s of saisies) {
+    const prix = Number(s.valeur);
+    if (s.type !== 'prix' || s.unite !== 'sek' || !s.product_id || !UUID.test(s.product_id) || !(prix > 0)) continue;
+    ajoute({
+      product_id: s.product_id, magasin: 'non précisé', releve_le: jourDe(s.saisie_le), prix_sek: r2(prix),
+      change_estime: SEK_PAR_EUR_ESTIME, change_realise: null, source: 'assistant', source_ref: s.cle_client,
+    }, 1);
+  }
+  return Array.from(parCle.values()).map(e => e.l);
+}
+
+/** Relevés stockés → format de comparer(). */
+export function relevesDeLignes(lignes: Array<{ product_id: string; magasin: string; releve_le: string; prix_sek: number | string; change_estime: number | string; change_realise: number | string | null; source_ref: string }>): PrixReleve[] {
+  return lignes.map(l => {
+    const prix = Number(l.prix_sek), est = Number(l.change_estime), real = l.change_realise === null ? null : Number(l.change_realise);
+    return {
+      productId: l.product_id, magasin: l.magasin, date: String(l.releve_le).slice(0, 10), prixSek: prix,
+      coutEurEstime: r4(prix / est), coutEurRealise: real ? r4(prix / real) : null,
+      change: { estime: est, realise: real }, ticket: l.source_ref,
+    };
+  });
+}
+
 /**
  * Coût rendu en France d'une unité : prix en couronnes au change,
  * transport de la tournée au prorata de la valeur, part de la
