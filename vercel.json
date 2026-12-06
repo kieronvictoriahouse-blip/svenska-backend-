@@ -51,6 +51,10 @@
     {
       "path": "/api/cron/newsletter",
       "schedule": "0 9 * * *"
+    },
+    {
+      "path": "/api/cron/growth",
+      "schedule": "30 5 * * *"
     }
   ]
 }

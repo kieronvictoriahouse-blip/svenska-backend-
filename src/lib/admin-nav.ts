@@ -150,6 +150,23 @@ export const NAV: NavGroup[] = [
     ],
   },
   {
+    label: { fr: 'Croissance', en: 'Growth', sv: 'Tillväxt' },
+    items: [
+      { href: '/admin/croissance', icon: 'monitoring',
+        label: { fr: 'Vue d’ensemble', en: 'Overview', sv: 'Översikt' },
+        desc: { fr: 'Moteurs, alertes, arrêt général', en: 'Engines, alerts, emergency stop', sv: 'Motorer, larm, nödstopp' } },
+      { href: '/admin/croissance/actions', icon: 'pending_actions',
+        label: { fr: 'Actions', en: 'Actions', sv: 'Åtgärder' },
+        desc: { fr: 'Valider ou refuser ce que proposent les moteurs', en: 'Approve or reject what the engines propose', sv: 'Godkänn eller avslå motorernas förslag' } },
+      { href: '/admin/croissance/produits', icon: 'insights',
+        label: { fr: 'Produits', en: 'Products', sv: 'Produkter' },
+        desc: { fr: 'Opportunités, ruptures, réassort', en: 'Opportunities, stock-outs, restocking', sv: 'Möjligheter, slutförsäljning, påfyllning' } },
+      { href: '/admin/croissance/reglages', icon: 'admin_panel_settings',
+        label: { fr: 'Réglages', en: 'Settings', sv: 'Inställningar' },
+        desc: { fr: 'Politiques, budgets, arrêts', en: 'Policies, budgets, stops', sv: 'Policyer, budgetar, stopp' } },
+    ],
+  },
+  {
     label: { fr: 'Contenu', en: 'Content', sv: 'Innehåll' },
     items: [
       { href: '/admin/home-cms', icon: 'home',
