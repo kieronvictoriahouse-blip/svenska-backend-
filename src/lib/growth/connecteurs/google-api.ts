@@ -18,6 +18,17 @@ export const GOOGLE = {
   /** Échange du JWT du compte de service contre un jeton d'accès. */
   jeton: 'https://oauth2.googleapis.com/token',
 
+  /** Fédération d'identité (sans clé) : jeton OIDC Vercel → STS Google → compte de service. */
+  federation: {
+    sts: 'https://sts.googleapis.com/v1/token',
+    audience: (numeroProjet: string, pool: string, fournisseur: string) =>
+      `//iam.googleapis.com/projects/${enc(numeroProjet)}/locations/global/workloadIdentityPools/${enc(pool)}/providers/${enc(fournisseur)}`,
+    generateAccessToken: (compte: string) =>
+      `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${enc(compte)}:generateAccessToken`,
+    /** Portée du jeton fédéré intermédiaire, qui ne sert qu'à l'emprunt d'identité. */
+    porteeIntermediaire: 'https://www.googleapis.com/auth/cloud-platform',
+  },
+
   /** Portées en lecture seule, les seules que google-auth accepte. */
   portees: {
     gsc: 'https://www.googleapis.com/auth/webmasters.readonly',

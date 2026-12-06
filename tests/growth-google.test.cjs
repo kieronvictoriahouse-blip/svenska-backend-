@@ -192,7 +192,7 @@ test('identifiants : JSON brut ou base64, « \\n » littéraux, absence typée, 
   const echappe = JSON.stringify({ ...SA, private_key: privateKey.replace(/\n/g, '\\n') });
   assert.equal(AUTH.lireCompteService({ GOOGLE_SA_JSON: echappe }).private_key, privateKey);
 
-  assert.throws(() => AUTH.lireCompteService({}), e => e.name === 'SourceNonConfiguree' && e.nonConfiguree === true && e.manquants[0] === 'GOOGLE_SA_JSON');
+  assert.throws(() => AUTH.lireCompteService({}), e => e.name === 'SourceNonConfiguree' && e.nonConfiguree === true && /GOOGLE_SA_JSON/.test(e.manquants[0]));
   assert.throws(() => AUTH.lireCompteService({ GOOGLE_SA_JSON: '   ' }), { name: 'SourceNonConfiguree' });
   assert.throws(() => AUTH.lireCompteService({ GOOGLE_SA_JSON: 'pas du json' }), { name: 'ErreurConfiguration' });
   assert.throws(() => AUTH.lireCompteService({ GOOGLE_SA_JSON: JSON.stringify({ client_email: 'x@y' }) }), { name: 'ErreurConfiguration' });
@@ -248,6 +248,61 @@ test('jeton : refus OAuth typé, sans fuite de la clé ; variable absente = non 
   const jamais = fauxFetch(async () => null);
   await assert.rejects(AUTH.jetonAcces([GOOGLE.portees.gsc], { fetch: jamais, env: {} }), { name: 'SourceNonConfiguree' });
   assert.equal(jamais.appels.length, 0);
+});
+
+const FED = {
+  GCP_PROJECT_NUMBER: '123456789012',
+  GCP_WORKLOAD_IDENTITY_POOL_ID: 'vercel',
+  GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID: 'vercel',
+  GCP_SERVICE_ACCOUNT_EMAIL: 'growth-lecture@projet-fictif.iam.gserviceaccount.com',
+};
+
+test('fédération sans clé : OIDC Vercel → STS → emprunt d’identité, portées en lecture, cache', async () => {
+  AUTH.viderCacheJetons();
+  let n = 0;
+  const f = fauxFetch(async a => {
+    if (a.url === 'https://sts.googleapis.com/v1/token') return reponse({ access_token: 'federe-' + (++n), token_type: 'Bearer', expires_in: 3600 });
+    if (a.url.startsWith('https://iamcredentials.googleapis.com/')) return reponse({ accessToken: 'sa-' + n, expireTime: new Date(1_800_003_600_000).toISOString() });
+    return null;
+  });
+  let horloge = 1_800_000_000_000;
+  const opts = { fetch: f, env: { ...FED, GOOGLE_SA_JSON: ENV.GOOGLE_SA_JSON }, maintenant: () => horloge, jetonOidc: () => 'jwt-vercel-fictif' };
+
+  assert.equal(await AUTH.jetonAcces([GOOGLE.portees.gsc], opts), 'sa-1', 'la fédération passe avant la clé');
+  const [sts, iam] = f.appels;
+  const form = new URLSearchParams(sts.brut);
+  assert.equal(form.get('grant_type'), 'urn:ietf:params:oauth:grant-type:token-exchange');
+  assert.equal(form.get('audience'), '//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/vercel/providers/vercel');
+  assert.equal(form.get('subject_token'), 'jwt-vercel-fictif');
+  assert.equal(form.get('subject_token_type'), 'urn:ietf:params:oauth:token-type:jwt');
+  assert.equal(iam.url, 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/growth-lecture%40projet-fictif.iam.gserviceaccount.com:generateAccessToken');
+  assert.equal(iam.entetes.authorization, 'Bearer federe-1');
+  assert.deepEqual(iam.corps, { scope: [GOOGLE.portees.gsc], lifetime: '3600s' });
+
+  horloge += 50 * 60 * 1000;
+  assert.equal(await AUTH.jetonAcces([GOOGLE.portees.gsc], opts), 'sa-1', 'encore valable : pas de nouvel échange');
+  assert.equal(f.appels.length, 2);
+  await assert.rejects(AUTH.jetonAcces(['https://www.googleapis.com/auth/webmasters'], opts), /lecture seule/);
+});
+
+test('fédération : configuration partielle refusée, jeton OIDC absent expliqué, identité détectée', async () => {
+  AUTH.viderCacheJetons();
+  const jamais = fauxFetch(async () => null);
+  await assert.rejects(AUTH.jetonAcces([GOOGLE.portees.gsc], { fetch: jamais, env: { GCP_PROJECT_NUMBER: '1' } }),
+    e => e.name === 'ErreurConfiguration' && /GCP_SERVICE_ACCOUNT_EMAIL/.test(e.message));
+  await assert.rejects(AUTH.jetonAcces([GOOGLE.portees.gsc], { fetch: jamais, env: FED, jetonOidc: () => null }),
+    e => e.name === 'ErreurConfiguration' && /OIDC/.test(e.message));
+  assert.equal(jamais.appels.length, 0);
+  assert.equal(AUTH.identiteGoogleConfiguree(FED), true);
+  assert.equal(AUTH.identiteGoogleConfiguree({ GOOGLE_SA_JSON: '{}' }), true);
+  assert.equal(AUTH.identiteGoogleConfiguree({}), false);
+  // Le jeton OIDC est lu dans l'en-tête de la requête Vercel en cours, puis dans l'environnement.
+  const cle = Symbol.for('@vercel/request-context');
+  globalThis[cle] = { get: () => ({ headers: { 'x-vercel-oidc-token': 'depuis-en-tete' } }) };
+  try { assert.equal(AUTH.jetonOidcVercel({ VERCEL_OIDC_TOKEN: 'depuis-env' }), 'depuis-en-tete'); }
+  finally { delete globalThis[cle]; }
+  assert.equal(AUTH.jetonOidcVercel({ VERCEL_OIDC_TOKEN: 'depuis-env' }), 'depuis-env');
+  assert.equal(AUTH.jetonOidcVercel({}), null);
 });
 
 /* ═══ Outils communs ═══════════════════════════════════════════════ */

@@ -1,7 +1,7 @@
 import { growthDb, toutLire, verifier } from '../db';
 import { sourceEnEchec, sourceReussie } from '../sources';
 import { jourParis } from '../cadence';
-import { jetonAcces } from '../connecteurs/google-auth';
+import { identiteGoogleConfiguree, jetonAcces } from '../connecteurs/google-auth';
 import {
   ErreurConfiguration, GOOGLE, SourceNonConfiguree, decaler, decouper, estJour, moisAvant, plusTard, plusTot,
   type AccesGoogle, type FetchLike,
@@ -80,6 +80,8 @@ export type Dependances = {
 };
 
 const lire = (env: Env, nom: string) => (env[nom] || '').trim();
+/** Identité Google : fédération sans clé (préférée) ou clé de compte de service. */
+const IDENTITE = '@identite_google';
 
 function siteGsc(env: Env): string {
   const v = lire(env, 'GSC_SITE_URL');
@@ -159,7 +161,9 @@ const partiel = (message: string, cursor: Record<string, unknown>, compteurs: Re
 /** Absence de configuration : « ignoré » sans alerte ; erreur : notée puis levée. */
 async function avecSource(ctx: ContexteTache, source: string, requis: string[], env: Env, corps: () => Promise<ResultatTache>): Promise<ResultatTache> {
   try {
-    const manquants = requis.filter(v => !lire(env, v));
+    const manquants = requis
+      .filter(v => v === IDENTITE ? !identiteGoogleConfiguree(env) : !lire(env, v))
+      .map(v => v === IDENTITE ? 'GCP_SERVICE_ACCOUNT_EMAIL (fédération) ou GOOGLE_SA_JSON' : v);
     if (manquants.length) throw new SourceNonConfiguree(manquants);
     return await corps();
   } catch (e: any) {
@@ -176,7 +180,7 @@ async function avecSource(ctx: ContexteTache, source: string, requis: string[], 
 /* ─── Search Console : performances ─────────────────────────────── */
 
 async function tacheGsc(ctx: ContexteTache, d: Dependances): Promise<ResultatTache> {
-  return avecSource(ctx, 'gsc', ['GOOGLE_SA_JSON', 'GSC_SITE_URL'], d.env, async () => {
+  return avecSource(ctx, 'gsc', [IDENTITE,'GSC_SITE_URL'], d.env, async () => {
     const site = siteGsc(d.env);
     const acces = await accesPour(d, GOOGLE.portees.gsc);
     // Données définitives : J−2 au plus tôt.
@@ -212,7 +216,7 @@ async function tacheGsc(ctx: ContexteTache, d: Dependances): Promise<ResultatTac
 /* ─── Search Console : inspection des URL des sitemaps ──────────── */
 
 async function tacheGscIndex(ctx: ContexteTache, d: Dependances): Promise<ResultatTache> {
-  return avecSource(ctx, 'gsc', ['GOOGLE_SA_JSON', 'GSC_SITE_URL'], d.env, async () => {
+  return avecSource(ctx, 'gsc', [IDENTITE,'GSC_SITE_URL'], d.env, async () => {
     const site = siteGsc(d.env);
     const acces = await accesPour(d, GOOGLE.portees.gsc);
     const aujourdHui = jourParis(ctx.maintenant);
@@ -271,7 +275,7 @@ function resumeProduits(produits: ProduitMerchant[]) {
 }
 
 async function tacheMerchant(ctx: ContexteTache, d: Dependances): Promise<ResultatTache> {
-  return avecSource(ctx, 'merchant', ['GOOGLE_SA_JSON', 'MERCHANT_ACCOUNT_ID'], d.env, async () => {
+  return avecSource(ctx, 'merchant', [IDENTITE,'MERCHANT_ACCOUNT_ID'], d.env, async () => {
     const compte = compteMerchant(d.env);
     const acces = await accesPour(d, GOOGLE.portees.merchant);
     const aujourdHui = jourParis(ctx.maintenant);
@@ -318,7 +322,7 @@ async function tacheMerchant(ctx: ContexteTache, d: Dependances): Promise<Result
 /* ─── GA4 : sessions ────────────────────────────────────────────── */
 
 async function tacheGa4(ctx: ContexteTache, d: Dependances): Promise<ResultatTache> {
-  return avecSource(ctx, 'ga4', ['GOOGLE_SA_JSON', 'GA4_PROPERTY_ID'], d.env, async () => {
+  return avecSource(ctx, 'ga4', [IDENTITE,'GA4_PROPERTY_ID'], d.env, async () => {
     const propriete = proprieteGa4(d.env);
     const acces = await accesPour(d, GOOGLE.portees.ga4);
     const au = decaler(jourParis(ctx.maintenant), -1);
