@@ -1,15 +1,15 @@
 import { createHash } from 'node:crypto';
 import type { NouvelleOpportunite } from '../types';
 import { cleValide, normaliserSujet } from './normaliser';
-import type { ProduitCatalogue, Resolution } from './types';
+import type { Resolution } from './types';
 
 /* ═══════════════════════════════════════════════════════════════
-   MIE M3 — CONCURRENCE ET NOUVEAUTÉS SUÉDOISES (D4, D7, D8)
+   MIE M3 — CONCURRENCE ET NOUVEAUTÉS SUÉDOISES (D4, D7)
 
    Sources « concurrents » et « nouveautes_suede » : observations datées
-   saisies à la main ou importées en CSV depuis le back-office. Aucune
-   collecte automatique : elle exige en base un site relu (robots.txt,
-   conditions) et autorisé par le titulaire.
+   saisies à la main ou importées en CSV depuis le back-office, et depuis
+   la veille (veille/) pages relues automatiquement chez les concurrents
+   autorisés en base par le titulaire.
 
    Seuls les concurrents VALIDÉS par le titulaire comptent. Une
    observation plus vieille que mie.concurrence_jours est ignorée.
@@ -20,9 +20,10 @@ import type { ProduitCatalogue, Resolution } from './types';
    D7 nouveauté suédoise : signalée nouvelle par une enseigne suédoise,
       absente ici et chez les concurrents observés, conservation
       suffisante si connue, produit sec si connu → candidat « essai ».
-   D8 écart de prix : notre prix au-dessus du prix médian observé de plus
-      de X %, et alignement possible sans passer sous la marge minimale →
-      proposition de prix, JAMAIS appliquée automatiquement (risque R2).
+   L'ancien D8 (écart de prix) est remplacé par le positionnement de la
+   veille (veille/positionnement.ts) : hausse ET baisse, prix livré et au
+   kilo, marge réelle, promotions temporaires écartées. Même type
+   d'opportunité (mie.ecart_prix), même niveau R2, jamais appliqué.
    ═══════════════════════════════════════════════════════════════ */
 
 export const LIMITES_CONCURRENCE = { octets: 1_000_000, lignes: 2_000 };
@@ -164,8 +165,8 @@ export function lireCsvConcurrence(contenu: string, aujourdhui: string): ImportC
 
 /* ─── Détecteurs ───────────────────────────────────────────────── */
 
-export type ReglagesConcurrence = { jours: number; d4Min: number; d8EcartPct: number; d8MargeMinPct: number; d7ConservationMin: number };
-export const REGLAGES_CONCURRENCE_DEFAUT: ReglagesConcurrence = { jours: 90, d4Min: 2, d8EcartPct: 15, d8MargeMinPct: 25, d7ConservationMin: 6 };
+export type ReglagesConcurrence = { jours: number; d4Min: number; d7ConservationMin: number };
+export const REGLAGES_CONCURRENCE_DEFAUT: ReglagesConcurrence = { jours: 90, d4Min: 2, d7ConservationMin: 6 };
 
 export function reglagesConcurrence(r: Record<string, any>): ReglagesConcurrence {
   const n = (k: string, d: number, min: number, max: number) => {
@@ -175,7 +176,6 @@ export function reglagesConcurrence(r: Record<string, any>): ReglagesConcurrence
   const D = REGLAGES_CONCURRENCE_DEFAUT;
   return {
     jours: n('mie.concurrence_jours', D.jours, 7, 365), d4Min: n('mie.d4_concurrents_min', D.d4Min, 1, 10),
-    d8EcartPct: n('mie.d8_ecart_pct', D.d8EcartPct, 1, 100), d8MargeMinPct: n('mie.d8_marge_min_pct', D.d8MargeMinPct, 0, 90),
     d7ConservationMin: n('mie.d7_conservation_min_mois', D.d7ConservationMin, 0, 60),
   };
 }
@@ -183,13 +183,12 @@ export function reglagesConcurrence(r: Record<string, any>): ReglagesConcurrence
 export type EntreeConcurrence = {
   jour: string;
   observations: ObservationConnue[];
-  produits: ProduitCatalogue[];
   resolutions: Map<string, Resolution>;
   reglages: ReglagesConcurrence;
   verifieLe: string;
 };
 
-type OppConcurrence = NouvelleOpportunite & { type: 'mie.ecart_concurrence' | 'mie.nouveaute_suede' | 'mie.ecart_prix' };
+type OppConcurrence = NouvelleOpportunite & { type: 'mie.ecart_concurrence' | 'mie.nouveaute_suede' };
 
 const ajouter = (jour: string, n: number) => new Date(Date.parse(jour + 'T00:00:00Z') + n * 86_400_000).toISOString().slice(0, 10);
 const arr = (x: number) => Math.round(x * 100) / 100;
@@ -247,7 +246,6 @@ export function detecterConcurrence(e: EntreeConcurrence): OppConcurrence[] {
   const depuis = ajouter(e.jour, -r.jours);
   const utiles = e.observations.filter(o => o.valide && o.actif && o.observe_le >= depuis && o.observe_le <= e.jour && o.sujet_cle
     && (o.type === 'produit' || o.type === 'promotion'));
-  const produits = new Map(e.produits.map(p => [p.id, p]));
   const parSujet = new Map<string, ObservationConnue[]>();
   for (const o of utiles) {
     const l = parSujet.get(o.sujet_cle!) || [];
@@ -297,28 +295,6 @@ export function detecterConcurrence(e: EntreeConcurrence): OppConcurrence[] {
         confidence: 0.4, risk: 'R1', valeur: 0, marge: null, origineMarge: 'à chiffrer',
         hypotheses: 'Non estimée : produit absent de France, aucune demande mesurée.',
       }));
-    }
-
-    // D8 : notre prix au-dessus du médian observé.
-    const p = res?.product_id ? produits.get(res.product_id) : undefined;
-    const notre = Number(p?.price);
-    const cout = Number(p?.cost_price);
-    if (match === 'oui' && p && Number.isFinite(notre) && notre > 0 && med !== null && notre > med * (1 + r.d8EcartPct / 100)) {
-      const plancher = Number.isFinite(cout) && cout > 0 ? cout / (1 - r.d8MargeMinPct / 100) : null;
-      const propose = versX90(med);
-      const possible = plancher !== null && propose >= plancher && propose < notre;
-      if (possible) {
-        const ecart = (notre / med - 1) * 100;
-        sorties.push(base(e, {
-          type: 'mie.ecart_prix', cle: `prix ${sujet}`, sujet_cle: sujet, libelle, res, sources: ['concurrents'], detecteur: 'D8',
-          titre: `Prix ${Math.round(ecart)} % au-dessus du marché : « ${libelle} »`,
-          action: `Proposition de prix, à décider par le titulaire (jamais appliquée seule) : ${eurFr(notre)} → ${eurFr(propose)}, prix médian observé ${eurFr(med)} chez ${presents.length} concurrent${presents.length > 1 ? 's' : ''}. Marge brute après alignement : ${eurFr(propose - cout)} (${Math.round((1 - cout / propose) * 100)} % du prix).`,
-          concurrence: { concurrents: presents.length, prix_median_eur: arr(med), notre_prix_eur: notre, prix_propose_eur: propose, ecart_pct: arr(ecart), observations: preuves(presents) },
-          confidence: presents.length >= 3 ? 0.8 : presents.length === 2 ? 0.6 : 0.4, risk: 'R2', valeur: 0,
-          marge: arr(propose - cout), origineMarge: 'prix proposé − coût de la fiche',
-          hypotheses: `Plancher : coût ÷ (1 − ${r.d8MargeMinPct} %) ; prix proposé arrondi à x,90 sous le médian.`,
-        }));
-      }
     }
   }
   return sorties;

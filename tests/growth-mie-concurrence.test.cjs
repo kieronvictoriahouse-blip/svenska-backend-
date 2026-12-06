@@ -107,29 +107,12 @@ test('D7 : nouveauté suédoise, absente ici et chez les concurrents, conservati
   assert.match(inconnue[0].signals.action_recommandee, /Durée de conservation à vérifier/);
 });
 
-test('D8 : prix au-dessus du médian, alignement à x,90 au-dessus du plancher de marge, jamais appliqué', () => {
-  const produits = [P('p1', 'Daim', 6.9, 3)];
+test('D8 retiré : les écarts de prix relèvent de la veille (positionnement), jamais en double', () => {
+  // Les cas de l'ancien D8 (médian, x,90, plancher de marge, seuil, coût inconnu,
+  // promotion du jour) sont repris dans tests/growth-mie-veille.test.cjs.
   const obs = [O('a', 'concurrent', 'daim', { prix_eur: 5.2 }), O('b', 'concurrent', 'daim', { prix_eur: 5.6 }), O('c', 'reference_prix', 'daim', { prix_eur: 5.4 })];
-  const out = C.detecterConcurrence(entree(obs, [R('daim', 'oui', 'p1', 'Daim')], produits));
-  assert.equal(out.length, 1);
-  const o = out[0];
-  assert.equal(o.type, 'mie.ecart_prix');
-  assert.equal(o.risk, 'R2', 'changement de prix : décision du titulaire');
-  assert.equal(o.signals.concurrence.prix_median_eur, 5.4);
-  assert.equal(o.signals.concurrence.prix_propose_eur, 4.9);
-  assert.equal(o.signals.rentabilite.marge_unitaire_eur, 1.9);
-  assert.match(o.signals.action_recommandee, /jamais appliquée seule/);
-  assert.equal(o.subject_type, 'product');
-  assert.equal(o.confidence, 0.8);
-  // Plancher : coût 4 ÷ (1 − 25 %) = 5,33 > 4,90 proposé → pas de proposition.
-  assert.equal(C.detecterConcurrence(entree(obs, [R('daim', 'oui', 'p1', 'Daim')], [P('p1', 'Daim', 6.9, 4)])).length, 0);
-  // Écart sous le seuil de 15 % : rien.
-  assert.equal(C.detecterConcurrence(entree(obs, [R('daim', 'oui', 'p1', 'Daim')], [P('p1', 'Daim', 6.1, 3)])).length, 0);
-  // Coût inconnu : pas de proposition (marge impossible à vérifier).
-  assert.equal(C.detecterConcurrence(entree(obs, [R('daim', 'oui', 'p1', 'Daim')], [P('p1', 'Daim', 6.9, null)])).length, 0);
-  // Une promotion du même jour prime sur le prix courant du même concurrent.
-  const promo = [O('a', 'concurrent', 'daim', { prix_eur: 6.5 }), O('a', 'concurrent', 'daim', { type: 'promotion', prix_eur: 5, prix_barre_eur: 6.5 }), O('b', 'concurrent', 'daim', { prix_eur: 5 })];
-  assert.equal(C.detecterConcurrence(entree(promo, [R('daim', 'oui', 'p1', 'Daim')], produits))[0].signals.concurrence.prix_median_eur, 5);
+  const out = C.detecterConcurrence(entree(obs, [R('daim', 'oui', 'p1', 'Daim')], [P('p1', 'Daim', 6.9, 3)]));
+  assert.ok(!out.some(o => o.type === 'mie.ecart_prix'), 'aucune proposition de prix ici');
 });
 
 test('outils : médiane, arrondi x,90, réglages bornés', () => {
@@ -141,7 +124,8 @@ test('outils : médiane, arrondi x,90, réglages bornés', () => {
   assert.equal(C.versX90(5.95), 5.9);
   assert.deepEqual(C.reglagesConcurrence({}), C.REGLAGES_CONCURRENCE_DEFAUT);
   assert.equal(C.reglagesConcurrence({ 'mie.d4_concurrents_min': 0 }).d4Min, 2, 'hors bornes : défaut');
-  assert.equal(C.reglagesConcurrence({ 'mie.d8_ecart_pct': '20' }).d8EcartPct, 20);
+  assert.equal(C.reglagesConcurrence({ 'mie.d7_conservation_min_mois': '9' }).d7ConservationMin, 9);
+  assert.equal(C.reglagesConcurrence({ 'mie.d8_ecart_pct': '20' }).d8EcartPct, undefined, 'réglage D8 lu par la veille');
 });
 
 /* Import par l'API : base simulée (Proxy), aucune base réelle. */
@@ -221,7 +205,12 @@ test('validation d’un concurrent : code contrôlé, auteur et date enregistré
   const maj = c.requetes.find(q => q.table === 'competitors').ops.find(([k]) => k === 'update')[1][0];
   assert.equal(maj.valide_par, 'admin-test');
   assert.ok(maj.valide_le);
+  const avant = c.requetes.length;
   await api2.validerConcurrent('sc', 'onfos', false, 'admin-test');
-  const retrait = c.requetes.filter(q => q.table === 'competitors')[1].ops.find(([k]) => k === 'update')[1][0];
+  const majs = c.requetes.slice(avant).filter(q => q.table === 'competitors').map(q => q.ops.find(([k]) => k === 'update')?.[1][0]).filter(Boolean);
+  const auto = majs.find(m => 'collecte' in m);
+  assert.deepEqual(auto && [auto.collecte, auto.collecte_auto_statut], ['manuel', 'non_evaluee'], 'dévalider retire d’abord la collecte automatique');
+  const retrait = majs.find(m => 'valide' in m);
   assert.deepEqual([retrait.valide, retrait.valide_par, retrait.valide_le], [false, null, null]);
+  assert.ok(majs.indexOf(auto) < majs.indexOf(retrait), 'collecte automatique retirée avant la dévalidation');
 });

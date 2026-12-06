@@ -6,6 +6,7 @@ export const TMIE = {
     sv: 'Vad marknaden söker och efterfrågar, jämfört med sortimentet: sökta men saknade produkter, kundönskemål, påfyllning, ökande efterfrågan, sidor att förbättra. Endast förslag: inget listas, köps eller publiceras automatiskt.',
   },
   actualiser: { fr: 'Actualiser', en: 'Refresh', sv: 'Uppdatera' },
+  veille: { fr: 'Veille concurrentielle', en: 'Competitive watch', sv: 'Konkurrensbevakning' },
   recalculer: { fr: 'Recalculer maintenant', en: 'Recompute now', sv: 'Beräkna nu' },
   opportunites: { fr: 'Opportunités ouvertes', en: 'Open opportunities', sv: 'Öppna möjligheter' },
   aucune: { fr: 'Aucune opportunité pour l’instant. Les données s’accumulent chaque jour ; la détection tourne le lundi, ou à la demande.', en: 'No opportunity yet. Data builds up daily; detection runs on Mondays, or on demand.', sv: 'Inga möjligheter ännu. Data samlas dagligen; analysen körs på måndagar eller på begäran.' },

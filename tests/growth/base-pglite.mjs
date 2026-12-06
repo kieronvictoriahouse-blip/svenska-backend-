@@ -35,3 +35,17 @@ export async function base() {
 }
 
 export const valeur = async (db, sql, params) => (await db.query(sql, params)).rows[0];
+
+/** Ramène la base à l'état « après la migration n » : retours arrière des
+ *  migrations numérotées suivantes, de la plus récente à la plus ancienne.
+ *  Refuse si l'une d'elles n'a pas de retour arrière. */
+export async function revenirA(db, n) {
+  const suivantes = (await readdir(migrations)).filter(f => /^\d+_.*\.sql$/.test(f) && Number(f.match(/^(\d+)_/)[1]) > n && Number(f.match(/^(\d+)_/)[1]) < 10_000)
+    .sort((a, b) => Number(b.match(/^(\d+)_/)[1]) - Number(a.match(/^(\d+)_/)[1]));
+  const retours = new Set(await readdir(resolve(racine, 'supabase/rollback')));
+  for (const m of suivantes) {
+    const retour = m.replace(/\.sql$/, '_down.sql');
+    if (!retours.has(retour)) throw new Error('Retour arrière manquant : ' + retour);
+    await fichier(db, resolve(racine, 'supabase/rollback', retour));
+  }
+}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { base, fichier, migrations, racine, valeur } from './base-pglite.mjs';
+import { base, fichier, migrations, racine, revenirA, valeur } from './base-pglite.mjs';
 
 /* Migration 116 (MIE M2, saisons) rejouée après 107 dans un PostgreSQL
    éphémère (PGlite), sans réseau : calendrier, profils, droits, contrat
@@ -17,6 +17,7 @@ const TABLES = ['calendar_events', 'seasonal_profiles'];
 test('MIE M2 : calendrier, profils, contrat M7 saison, retour arrière', async t => {
   const db = await base();
   t.after(() => db.close());
+  await revenirA(db, 116);
 
   await t.test('aucun droit pour anon ni authenticated, RLS, contrat M7 protégé', async () => {
     for (const objet of [...TABLES, 'v_opportunites_appro_v1']) {

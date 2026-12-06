@@ -20,6 +20,9 @@ import { evenementsAVenir, type EvenementCalendrier } from './calendrier';
 import { ORDRE_SOURCES_SAISON, detecterSaisons, lundiDe, profilSujet, reglagesSaison, type ProfilSaisonnier, type SerieSource } from './saisons';
 import { articlesSuivis, lireArticle, type FetchWiki } from './sources/wikipedia';
 import { detecterConcurrence, reglagesConcurrence, type ObservationConnue } from './concurrence';
+// Veille concurrentielle (mie.veille, mie.veille_rapport). Import circulaire voulu et sans risque :
+// veille/taches n'utilise resoudreSujets et CHAMPS_PRODUITS qu'à l'exécution, jamais au chargement.
+import { TACHES_VEILLE } from './veille/taches';
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHES DU MOTEUR MIE (G07)
@@ -209,13 +212,14 @@ export async function lancerDetection(boutique: string, maintenant: Date) {
   const saisons = detecterSaisons({ jour, evenements, profils, resolutions, reglages: reglagesSaison(reglages), verifieLe: maintenant.toISOString() });
   for (const o of saisons) await proposerOpportunite(boutique, o, reglages);
 
-  // M3 : concurrence (D4, D8) et nouveautés suédoises (D7), concurrents validés seulement.
+  // M3 : référencement (D4) et nouveautés suédoises (D7), concurrents validés seulement.
+  // Les écarts de prix relèvent de la veille quotidienne (mie.veille).
   const rc = reglagesConcurrence(reglages);
   const observations = await chargerObservations(boutique, ajouterJours(jour, -rc.jours));
   const sujetsObs = Array.from(new Set(observations.map(o => o.sujet_cle).filter((s): s is string => !!s)));
   const aResoudre = sujetsObs.filter(c => !resolutions.has(c));
   if (aResoudre.length) (await resoudreSujets(boutique, aResoudre, produits, marque)).forEach((v, k) => resolutions.set(k, v));
-  const concurrence = detecterConcurrence({ jour, observations, produits, resolutions, reglages: rc, verifieLe: maintenant.toISOString() });
+  const concurrence = detecterConcurrence({ jour, observations, resolutions, reglages: rc, verifieLe: maintenant.toISOString() });
   for (const o of concurrence) await proposerOpportunite(boutique, o, reglages);
 
   return {
@@ -383,4 +387,5 @@ export const TACHES_MIE: Record<string, Tache> = {
   'mie.wikipedia': creerTacheWikipedia(),
   'mie.trends_api': creerTacheTrendsApi(),
   'mie.detection': detection,
+  ...TACHES_VEILLE,
 };

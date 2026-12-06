@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { base, fichier, migrations, racine, valeur } from './base-pglite.mjs';
+import { base, fichier, migrations, racine, revenirA, valeur } from './base-pglite.mjs';
 
 /* Migration 117 (MIE M3, concurrence) rejouée après 107 et 116 dans un
    PostgreSQL éphémère (PGlite), sans réseau : droits, liste proposée non
@@ -17,6 +17,7 @@ const OBS = `INSERT INTO growth.competitor_observations (competitor_code, observ
 test('MIE M3 : concurrents, relevés, contrat M7, retour arrière', async t => {
   const db = await base();
   t.after(() => db.close());
+  await revenirA(db, 117);
 
   await t.test('aucun droit pour anon ni authenticated, RLS, vues protégées', async () => {
     for (const objet of [...TABLES, 'v_concurrence_derniere', 'v_opportunites_appro_v1']) {

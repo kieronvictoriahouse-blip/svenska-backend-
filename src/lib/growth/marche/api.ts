@@ -5,6 +5,7 @@ import { remplacerPoints } from './taches';
 import { SOURCES_MIE } from './sources/internes';
 import { ErreurImport, lireCsvTrends } from './sources/trends-csv';
 import { ErreurImportConcurrence, lireCsvConcurrence } from './concurrence';
+import { retirerAutorisation } from './veille/api';
 
 /* Données de l'écran Croissance → Marché, et import CSV Trends.
    Lecture seule sur la file (opportunités MIE ouvertes) ; l'import
@@ -114,6 +115,8 @@ export async function importerConcurrence(boutique: string, contenu: string, fic
 export async function validerConcurrent(boutique: string, code: string, valide: boolean, admin: string) {
   if (!/^[a-z0-9_]{1,40}$/.test(code)) return { ok: false as const, erreur: 'Code invalide' };
   const maintenant = new Date().toISOString();
+  // Un concurrent retiré perd d'abord son autorisation de collecte automatique (contrainte competitors_auto_autorisee).
+  if (!valide) await retirerAutorisation(boutique, code);
   const r = verifier(await growthDb().from('competitors')
     .update(valide ? { valide: true, valide_par: admin, valide_le: maintenant, updated_at: maintenant } : { valide: false, valide_par: null, valide_le: null, updated_at: maintenant })
     .eq('boutique_id', boutique).eq('code', code).select('code, valide'), 'concurrents') as any[];

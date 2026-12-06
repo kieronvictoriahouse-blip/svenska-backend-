@@ -155,6 +155,7 @@ export default function MarcheCroissancePage() {
         </div>
         <div className="sc-actions mi-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="sc-btn sc-btn-secondary" onClick={charger} disabled={loading}><span className="ms">refresh</span>{t('actualiser')}</button>
+          <a className="sc-btn sc-btn-secondary" href="/admin/croissance/veille"><span className="ms">travel_explore</span>{t('veille')}</a>
           <button className="sc-btn sc-btn-primary" onClick={recalculer} disabled={busy || loading}><span className="ms">insights</span>{busy ? '…' : t('recalculer')}</button>
         </div>
       </div>
