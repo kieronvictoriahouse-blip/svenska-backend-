@@ -60,7 +60,8 @@ export function erreursReglage(d: any, maintenant: Date = new Date()): string[] 
     case 'budget': {
       if (!/^[a-z0-9_.]+$/.test(String(d.id ?? ''))) e.push('id');
       const cap = d.cap_eur;
-      if (typeof cap !== 'number' || !Number.isFinite(cap) || cap < 0 || Math.round(cap * 100) !== cap * 100) e.push('cap_eur');
+      // Au centime près, avec une tolérance pour l'arrondi binaire (19.99 × 100 = 1998.9999…).
+      if (typeof cap !== 'number' || !Number.isFinite(cap) || cap < 0 || Math.abs(Math.round(cap * 100) - cap * 100) > 1e-6) e.push('cap_eur');
       else if (cap > 0 && !motifPresent(d.motif)) e.push('motif');
       break;
     }

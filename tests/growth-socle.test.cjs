@@ -144,6 +144,7 @@ test('réglages du back-office : rien de sensible sans motif écrit', () => {
   ko({ type: 'budget', id: 'ia.mensuel', cap_eur: 15 }, ['motif']);
   ok({ type: 'budget', id: 'ia.mensuel', cap_eur: 15, motif: 'accord du propriétaire' });
   ko({ type: 'budget', id: 'ia.mensuel', cap_eur: 1.234, motif: 'centimes' }, ['cap_eur']);
+  for (const cap of [19.99, 0.29, 1.1, 4.35, 1234.56]) ok({ type: 'budget', id: 'ia.mensuel', cap_eur: cap, motif: 'au centime' });
 
   ok({ type: 'reglage', key: 'file.max_validations_semaine', value: 8 });
   ko({ type: 'reglage', key: 'Clé invalide' }, ['key', 'value']);

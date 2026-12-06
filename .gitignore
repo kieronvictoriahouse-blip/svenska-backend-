@@ -15,3 +15,6 @@ build/
 # premier npm update, sans que rien ne le signale.
 /public/zxing_reader.wasm
 /public/zxing_writer.wasm
+
+# Jetons temporaires de la CLI Vercel (vercel env pull)
+.env.vercel*
