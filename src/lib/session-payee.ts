@@ -8,6 +8,7 @@ import { normDevise, formatMontant, reglementDeSessionAvecRelance, type Reglemen
 import { assurerContreValeur, comptabiliserVenteHorsEur, extraireContreValeur } from '@/lib/vente-hors-eur';
 import { logSystemEvent } from '@/lib/system-events';
 import { codeBoutique } from '@/lib/boutique';
+import { montantsSessionPayee } from '@/lib/conversion/preuve-devis';
 
 /* ═══════════════════════════════════════════════════════════════
    SESSION STRIPE PAYÉE — tout ce qui suit un paiement
@@ -75,8 +76,6 @@ export async function traiterSessionPayee(
   const customerName  = shipping?.name || session.customer_details?.name || '';
   const customerEmail = session.customer_details?.email || '';
   const customerPhone = session.customer_details?.phone || '';
-  const total         = (session.amount_total || 0) / 100;
-  const shippingCost  = session.shipping_cost?.amount_total ? session.shipping_cost.amount_total / 100 : 0;
 
   const orderId = session.metadata?.order_id;
 
@@ -94,14 +93,13 @@ export async function traiterSessionPayee(
   const enEuro              = devise === 'EUR';
   const deviseSession       = session.currency ? normDevise(session.currency) : devise;
   const devisesIncoherentes = deviseSession !== devise;
+  const { subtotal, total, shipping: shippingCost, discount: remiseStripe } = montantsSessionPayee(session, deviseSession);
 
   if (orderId && existing) {
     // Commande draft créée au checkout → mettre à jour
     const orderLines = existing?.lines
       ? (typeof existing.lines === 'string' ? JSON.parse(existing.lines) : existing.lines)
       : [];
-
-    const subtotal = total - shippingCost;
 
     // Adresse effective : livraison Stripe → point relais → facturation.
     // Garantit une adresse sur la commande/facture/email même en relais/retrait.
@@ -122,13 +120,10 @@ export async function traiterSessionPayee(
        calculée ici, Stripe recalcule la sienne (pourcentage arrondi
        ligne à ligne) : un centime d'écart suffisait pour que
        « sous-total − remise + port » ne retombe plus sur le total. */
-    const remiseStripe = typeof session.total_details?.amount_discount === 'number'
-      ? session.total_details.amount_discount / 100 : null;
-
     const { data: claimed, error: coreErr } = await supabaseAdmin.from('orders').update({
       customer_name:     customerName,
       customer_email:    customerEmail,
-      subtotal:          subtotal > 0 ? subtotal : total,
+      subtotal,
       shipping:          shippingCost,
       total,
       ...(remiseStripe !== null ? { discount: remiseStripe } : {}),
@@ -278,7 +273,8 @@ export async function traiterSessionPayee(
             customer_name:    customerName,
             customer_email:   customerEmail,
             shipping_address: effectiveAddress,
-            subtotal:         subtotal > 0 ? subtotal : total,
+            subtotal,
+            ...(remiseStripe !== null ? { discount: remiseStripe } : {}),
             shipping:         shippingCost,
             total,
             lines:            orderLines,
@@ -375,7 +371,8 @@ export async function traiterSessionPayee(
         customer_name:    customerName,
         customer_email:   customerEmail,
         shipping_address: effectiveAddress,
-        subtotal:         subtotal > 0 ? subtotal : total,
+        subtotal,
+        ...(remiseStripe !== null ? { discount: remiseStripe } : {}),
         shipping:         shippingCost,
         total,
         lines:            orderLines,

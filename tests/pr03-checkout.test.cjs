@@ -7,6 +7,7 @@ const ts = require('typescript');
 
 const src = path.resolve(__dirname, '../src');
 const attemptId = 'commande-fictive';
+const viewKey = 'vue-commande-cle-recette-sans-secret';
 const classic = { id: '00000000-0000-4000-8000-000000000001', name_fr: 'Article', price: 4.60 };
 const second = { id: '00000000-0000-4000-8000-000000000002', name_fr: 'Article B', price: 12.20 };
 const defaultItems = [{ id: classic.id, quantity: 1 }, { id: second.id, quantity: 2 }];
@@ -17,7 +18,7 @@ const accepted = {
 };
 const requestBody = { items: defaultItems, delivery_mode: 'mondial_relay', relay_point_id: 'fixture', relay_point_pays: 'FR' };
 
-function fixture({ products = [classic, second], promo = null, mismatch = false, tentatives = false } = {}) {
+function fixture({ products = [classic, second], promo = null, mismatch = false, tentatives = false, receipt = null } = {}) {
   const traces = { sessions: [], orders: [], coupons: [], expired: [], updates: [], reprises: [] };
   const registre = new Map();
   let sessionCreee;
@@ -100,8 +101,9 @@ function fixture({ products = [classic, second], promo = null, mismatch = false,
             select: (_fields, options) => options?.head ? { count: traces.orders.length } : {
               eq: (_key, id) => ({
                 maybeSingle: async () => ({
-                  data: traces.orders.some((row) => row.conversion_attempt_id === id)
-                    ? { id: attemptId, order_number: 'SD-TEST' } : null,
+                  data: _key === 'id' ? (receipt?.id === id ? receipt : null)
+                    : traces.orders.some((row) => row.conversion_attempt_id === id)
+                      ? { id: attemptId, order_number: 'SD-TEST' } : null,
                 }),
               }),
             },
@@ -138,8 +140,12 @@ function fixture({ products = [classic, second], promo = null, mismatch = false,
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
     }).outputText;
     vm.runInNewContext(code, {
-      exports, URL,
-      process: { env: { STRIPE_SECRET_KEY: 'stripe-fixture', CONVERSION_CHECKOUT_ATTEMPTS: tentatives ? '1' : '0' } },
+      exports, URL, Buffer,
+      process: { env: {
+        STRIPE_SECRET_KEY: 'stripe-fixture',
+        CONVERSION_CHECKOUT_ATTEMPTS: tentatives ? '1' : '0',
+        CONVERSION_ORDER_VIEW_SECRET: viewKey,
+      } },
       console: { log() {}, warn() {}, error() {} },
       require(name) {
         if (Object.hasOwn(modules, name)) return modules[name];
@@ -153,11 +159,74 @@ function fixture({ products = [classic, second], promo = null, mismatch = false,
   const { POST } = load(path.join(src, 'app/api/checkout/route.ts'));
   return {
     traces,
+    load: (relativePath) => load(path.join(src, relativePath)),
     commander: (payload) => POST(new Request('http://127.0.0.1/api/checkout', {
       method: 'POST', body: JSON.stringify(payload),
     })),
   };
 }
+
+test('PR04 : la commande payée conserve le sous-total brut et la remise séparée', () => {
+  const { load } = fixture();
+  const { montantsSessionPayee } = load('lib/conversion/preuve-devis.ts');
+  const session = {
+    amount_subtotal: 711, amount_total: 1829,
+    total_details: { amount_discount: 71, amount_shipping: 1189, amount_tax: 0 },
+  };
+  assert.deepEqual({ ...montantsSessionPayee(session, 'EUR') }, {
+    subtotal: 7.11, discount: 0.71, shipping: 11.89, total: 18.29,
+  });
+});
+
+test('PR04 : le nouveau récapitulatif vérifie le jeton et préserve le contrat historique', async () => {
+  const current = new Date();
+  const { load } = fixture({
+    receipt: { id: attemptId, order_number: 'SD-TEST', conversion_attempt_id: 'usage-interne', currency: 'EUR' },
+  });
+  const { creerVueCommande } = load('lib/conversion/vue-commande.ts');
+  const { GET } = load('app/api/orders/[id]/public/route.ts');
+  const fetchReceipt = (route, token) => route(new Request('https://boutique.example.invalid', {
+    headers: token ? { Authorization: 'Bearer ' + token } : undefined,
+  }), { params: { id: attemptId } });
+  const jwt = creerVueCommande(viewKey, attemptId, current.toISOString());
+  const autre = creerVueCommande(viewKey, 'autre-commande', current.toISOString());
+  const expire = creerVueCommande(viewKey, attemptId, '2025-01-01T00:00:00Z');
+  for (const token of [null, autre, expire, jwt + 'x']) {
+    assert.equal((await fetchReceipt(GET, token)).status, 404);
+  }
+  const valide = await fetchReceipt(GET, jwt);
+  assert.equal(valide.status, 200);
+  assert.equal(valide.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual((await valide.json()).order, { id: attemptId, order_number: 'SD-TEST' });
+  const historique = fixture({ receipt: { id: attemptId, currency: 'SEK', conversion_attempt_id: null } });
+  const ancien = await fetchReceipt(historique.load('app/api/orders/[id]/public/route.ts').GET, null);
+  assert.equal(ancien.status, 200);
+  assert.deepEqual((await ancien.json()).order, { id: attemptId, currency: 'SEK' });
+});
+
+test('PR07 : seul un reçu signé et payé fournit des lignes de réachat sans prix ni cadeaux', async () => {
+  const lines = [
+    { product_id: classic.id, qty: 2, variant: 'Petit', price: 4.60 },
+    { product_id: second.id, qty: 1, variant: null, price: 12.20 },
+    { product_id: second.id, qty: 1, variant: null, price: 0 },
+    { product_id: second.id, qty: 1, price: 12.20 },
+  ];
+  const receipt = { id: attemptId, status: 'paid', currency: 'EUR', lines: JSON.stringify(lines) };
+  const { load } = fixture({ receipt: { ...receipt, conversion_attempt_id: 'usage-interne' } });
+  const { creerVueCommande } = load('lib/conversion/vue-commande.ts');
+  const token = creerVueCommande(viewKey, attemptId, new Date().toISOString());
+  const request = new Request('https://boutique.example.invalid', { headers: { Authorization: 'Bearer ' + token } });
+  const read = async (loader) => {
+    const response = await loader('app/api/orders/[id]/public/route.ts').GET(request, { params: { id: attemptId } });
+    return (await response.json()).order;
+  };
+  assert.deepEqual((await read(load)).reorder_lines, [
+    { product_id: classic.id, quantity: 2, variant: 'Petit' },
+    { product_id: second.id, quantity: 1, variant: null },
+  ]);
+  assert.equal((await read(fixture({ receipt }).load)).reorder_lines, undefined);
+  assert.equal((await read(fixture({ receipt: { ...receipt, conversion_attempt_id: 'usage-interne', status: 'pending' } }).load)).reorder_lines, undefined);
+});
 
 test('PR03 : un panier de 29 € atteint le franco au centime près jusque dans Stripe', async () => {
   const { commander, traces } = fixture();
@@ -241,6 +310,11 @@ test('PR04 : relancer une même tentative rouvre sa session sans autre création
   assert.equal(traces.orders.length, 1);
   assert.equal(traces.orders[0].conversion_attempt_id, identite.id);
   assert.equal(traces.sessions.length, 1);
+  const vue = new URL(traces.sessions[0].success_url);
+  assert.equal(vue.search, '');
+  const fragment = new URLSearchParams(vue.hash.slice(1));
+  assert.equal(fragment.get('order_id'), attemptId);
+  assert.match(fragment.get('order_view'), /^\d{10}\.[\w-]{43}$/);
   assert.equal(traces.sessions[0].options.idempotencyKey, 'conversion:' + identite.id + ':session');
   assert.deepEqual(traces.reprises, ['session-fixture']);
 });

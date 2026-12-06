@@ -131,6 +131,7 @@ test('PR01 : checkout de test sans clé de test ne peut pas utiliser la clé liv
       '@/lib/conversion/devis': {},
       '@/lib/conversion/preuve-devis': {},
       '@/lib/conversion/tentative': {},
+      '@/lib/conversion/vue-commande': {},
       '@/lib/precommande': {},
       crypto: {},
       '@/lib/secret-interne': {},
@@ -147,6 +148,41 @@ test('PR01 : checkout de test sans clé de test ne peut pas utiliser la clé liv
   assert.equal(result.status, 500);
   assert.equal((await result.json()).code, 'SERVER_ERROR');
   assert.equal(stripeInitialise, false);
+});
+
+test('PR04 : le webhook reçoit des paiements différés en recette sans aucune clé live', async () => {
+  const traces = [];
+  const payload = { type: 'checkout.session.completed', livemode: false, data: { object: {
+    id: 'cs_test_fixture', payment_status: 'unpaid',
+    metadata: { order_id: 'order-fixture', conversion_attempt_id: 'attempt-fixture' },
+  } } };
+  class StripeRecette {
+    constructor(key) { assert.equal(key, 'cle-test-fictive'); }
+    webhooks = { constructEvent: (_body, _signature, secret) => {
+      assert.equal(secret, 'secret-test-fictif');
+      return payload;
+    } };
+  }
+  const requete = () => new Request('http://127.0.0.1/api/webhook/stripe', { method: 'POST', body: 'fixture' });
+  const { POST } = loadRoute('webhook/stripe', {
+    env: { STRIPE_SECRET_KEY_TEST: 'cle-test-fictive', STRIPE_WEBHOOK_SECRET_TEST: 'secret-test-fictif' },
+    modules: {
+      stripe: { default: StripeRecette },
+      '@/lib/conversion/tentative': { enregistrerEvenementTentative: async (...args) => traces.push(args) },
+      '@/lib/supabase': { supabaseAdmin: { from: () => ({ update: (values) => ({
+        eq: () => ({ eq: async () => {
+          traces.push(values);
+          return { error: null };
+        } }),
+      }) }) } },
+    },
+  });
+  assert.equal((await POST(requete())).status, 200);
+  assert.match(traces[0].recovery_skip_reason, /validation/);
+  assert.deepEqual(traces[1], ['cs_test_fixture', 'pending']);
+  payload.livemode = true;
+  assert.equal((await POST(requete())).status, 400);
+  assert.equal(traces.length, 2);
 });
 
 test('PR04 : le cron remonte un échec partiel sans omettre les étapes suivantes', async () => {

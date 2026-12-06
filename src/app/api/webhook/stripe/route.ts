@@ -28,8 +28,6 @@ export async function POST(req: NextRequest) {
   const stripeKeyTest    = process.env.STRIPE_SECRET_KEY_TEST;
   const webhookSecret    = process.env.STRIPE_WEBHOOK_SECRET;
   const webhookSecretTest = process.env.STRIPE_WEBHOOK_SECRET_TEST;
-  if (!stripeKey) return NextResponse.json({ error: 'no key' }, { status: 500 });
-
   const body = await req.text();
   const sig  = req.headers.get('stripe-signature') || '';
 
@@ -41,33 +39,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'webhook secret not configured' }, { status: 500 });
   }
 
-  let event: Stripe.Event;
-  let isTestEvent = false;
-  try {
-    // Try live secret first, then test secret
-    let verified: Stripe.Event | null = null;
-    if (webhookSecret) {
-      try {
-        const stripe = new Stripe(stripeKey, { apiVersion: '2026-04-22.dahlia' });
-        verified = stripe.webhooks.constructEvent(body, sig, webhookSecret);
-      } catch { /* on tente le secret de test ci-dessous */ }
-    }
-    if (!verified && webhookSecretTest && stripeKeyTest) {
-      const stripeTest = new Stripe(stripeKeyTest, { apiVersion: '2026-04-22.dahlia' });
-      verified = stripeTest.webhooks.constructEvent(body, sig, webhookSecretTest);
-      isTestEvent = true;
-    }
-    if (!verified) throw new Error('Invalid webhook signature');
-    event = verified;
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : 'invalid';
-    return NextResponse.json({ error: msg }, { status: 400 });
+  let event: Stripe.Event | null = null;
+  let stripe: Stripe | null = null;
+  const configurations = [
+    { key: stripeKey, secret: webhookSecret, live: true },
+    { key: stripeKeyTest, secret: webhookSecretTest, live: false },
+  ];
+  if (!configurations.some(({ key, secret }) => key && secret)) {
+    return NextResponse.json({ error: 'webhook configuration incomplete' }, { status: 500 });
+  }
+  for (const { key, secret, live } of configurations) {
+    if (!key || !secret) continue;
+    try {
+      const instance = new Stripe(key, { apiVersion: '2026-04-22.dahlia' });
+      const verifie = instance.webhooks.constructEvent(body, sig, secret);
+      if (verifie.livemode !== live) continue;
+      event = verifie;
+      stripe = instance;
+      break;
+    } catch { /* L'autre environnement peut porter le secret attendu. */ }
   }
 
-  // Use the correct Stripe instance for this event
-  const activeKey = isTestEvent && stripeKeyTest ? stripeKeyTest : stripeKey;
-  const stripe = new Stripe(activeKey, { apiVersion: '2026-04-22.dahlia' });
-  if (!isTestEvent) isTestEvent = !(event as any).livemode;
+  if (!event || !stripe) return NextResponse.json({ error: 'Invalid webhook signature or environment' }, { status: 400 });
+  const isTestEvent = !event.livemode;
 
   /* Paiement différé (virement SEPA, etc.) : Checkout se termine mais
      l'argent n'est pas encore là — payment_status vaut « unpaid ». La
@@ -126,9 +120,11 @@ export async function POST(req: NextRequest) {
       const { error } = await supabaseAdmin.from('orders')
         .update({ status: 'abandoned', updated_at: new Date().toISOString() })
         .eq('id', abandonedOrderId)
-        .eq('status', 'pending');
+        .eq('status', 'pending')
+        .is('stripe_session_id', null);
       if (error) return transitionIndisponible();
       if (!await majTentative(expiredSession, 'expired')) return transitionIndisponible();
+      if (expiredSession.metadata?.conversion_attempt_id) return NextResponse.json({ received: true });
       /* 1re relance du panier abandonné. La session expire 3 h après le
          clic sur « Payer » (expires_at au checkout) : c'est ce délai
          qui cadence la relance. Toutes les vérifications (désinscrit,

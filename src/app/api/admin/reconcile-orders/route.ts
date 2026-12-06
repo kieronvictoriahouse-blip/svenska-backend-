@@ -3,6 +3,8 @@ import Stripe from 'stripe';
 import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { traiterSessionPayee } from '@/lib/session-payee';
+import { enregistrerEvenementTentative } from '@/lib/conversion/tentative';
+import { depuisMinor } from '@/lib/devise';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
@@ -36,23 +38,36 @@ export async function POST(req: NextRequest) {
       const orderId = s.metadata?.order_id;
       if (!orderId) continue;
 
-      const { data: order } = await supabaseAdmin
-        .from('orders').select('id, order_number, status').eq('id', orderId).maybeSingle();
+      const { data: order, error } = await supabaseAdmin
+        .from('orders').select('id, order_number, status, conversion_attempt_id').eq('id', orderId).maybeSingle();
+      if (error) return NextResponse.json({ error: 'Lecture du rapprochement indisponible' }, { status: 503 });
       if (!order) { skipped.push(`${s.id} (commande introuvable)`); continue; }
+      const tracked = Boolean(order.conversion_attempt_id);
+      if (tracked && order.conversion_attempt_id !== s.metadata?.conversion_attempt_id) {
+        skipped.push(`${order.order_number} (session non rattachée à la tentative)`);
+        continue;
+      }
       /* Seul un brouillon jamais soldé passe en « payée ». Le test ne
          visait que « paid » et « refunded » : une commande expédiée,
          livrée ou annulée retombait en « payée » à chaque passage. */
-      if (!['pending', 'abandoned'].includes(order.status)) { skipped.push(order.order_number); continue; }
+      if (!['pending', 'abandoned'].includes(order.status)) {
+        if (tracked && ['paid', 'confirmed', 'preparing', 'partial', 'shipped', 'delivered', 'refunded'].includes(order.status)) {
+          await enregistrerEvenementTentative(s.id, 'paid');
+        }
+        skipped.push(order.order_number);
+        continue;
+      }
 
       const r = await traiterSessionPayee(s as any, { stripe, isTestEvent: !s.livemode });
       if (r.status !== 200) { skipped.push(`${order.order_number} (erreur: ${String(r.body?.error || r.status)})`); continue; }
+      if (tracked) await enregistrerEvenementTentative(s.id, 'paid');
       if (r.body?.duplicate) { skipped.push(`${order.order_number} (déjà traitée entre-temps)`); continue; }
 
       // Devise ajoutée hors EUR seulement : la sortie SC reste identique.
       fixed.push({
         order: order.order_number,
         email: (s as any).customer_details?.email || '',
-        total: (s.amount_total || 0) / 100,
+        total: depuisMinor(s.amount_total || 0, s.currency),
         ...(s.currency && s.currency !== 'eur' ? { currency: s.currency.toUpperCase() } : {}),
       });
     }
@@ -63,13 +78,15 @@ export async function POST(req: NextRequest) {
   // Balayage : les commandes restées "pending" sans paiement Stripe depuis
   // plus de 3 h sont des paniers abandonnés → statut "abandoned".
   const cutoff = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
-  const { data: swept } = await supabaseAdmin
+  const { data: swept, error: sweepError } = await supabaseAdmin
     .from('orders')
     .update({ status: 'abandoned', updated_at: new Date().toISOString() })
     .eq('status', 'pending')
     .is('stripe_session_id', null)
+    .is('conversion_attempt_id', null)
     .lt('created_at', cutoff)
     .select('order_number');
+  if (sweepError) return NextResponse.json({ error: 'Balayage des commandes indisponible' }, { status: 503 });
   const abandoned = (swept || []).map(o => o.order_number);
 
   return NextResponse.json({

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export type IdentiteTentative = { id: string; cartId: string; revision: string };
@@ -35,8 +35,8 @@ export function lireIdentiteTentative(value: unknown): IdentiteTentative | null 
   return { id: id.toLowerCase(), cartId: cartId.toLowerCase(), revision };
 }
 
-export function empreinteTentative(entree: unknown): string {
-  return createHash('sha256').update(JSON.stringify(entree)).digest('hex');
+export function empreinteTentative(cle: string, entree: unknown): string {
+  return createHmac('sha256', cle).update(JSON.stringify(['checkout-request-v1', entree])).digest('hex');
 }
 
 export function cleStripeTentative(tentativeId: string, operation: 'coupon' | 'session'): string {

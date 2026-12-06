@@ -3,6 +3,7 @@ import Stripe from 'stripe';
 import { supabaseAdmin } from '@/lib/supabase';
 import { livraisonBoutique, PAYS_FRAIS } from '@/lib/shipping';
 import { calculerTotauxDevis, tariferLigneDevis, type LigneDevis, type RefusDevis } from '@/lib/conversion/devis';
+import { cleVueCommande, creerVueCommande } from '@/lib/conversion/vue-commande';
 import { correspondAuDevis, lireDevisAccepte, sessionRespecteDevis } from '@/lib/conversion/preuve-devis';
 import {
   cleStripeTentative, empreinteTentative, enregistrerEvenementTentative, enregistrerSessionTentative,
@@ -181,7 +182,8 @@ export async function POST(req: NextRequest) {
         status: 400, headers: CORS,
       });
     }
-    if (identiteTentative && process.env.CONVERSION_CHECKOUT_ATTEMPTS !== '1') {
+    const cleVue = identiteTentative ? cleVueCommande() : null;
+    if (identiteTentative && (process.env.CONVERSION_CHECKOUT_ATTEMPTS !== '1' || !cleVue)) {
       return NextResponse.json({ error: ERREURS.serveur[langue], code: 'CHECKOUT_ATTEMPTS_UNAVAILABLE' }, {
         status: 503, headers: CORS,
       });
@@ -289,7 +291,7 @@ export async function POST(req: NextRequest) {
     const lineItems: any[] = [];
     // Cadeaux du colis, dans les trois langues, pour le rappel chez Stripe.
     const cadeaux: Array<Record<Langue, string>> = [];
-    const orderLines: Array<{ product_id: string; name: string; name_en?: string; name_sv?: string; qty: number; price: number; image_url?: string }> = [];
+    const orderLines: Array<{ product_id: string; variant?: string | null; name: string; name_en?: string; name_sv?: string; qty: number; price: number; image_url?: string }> = [];
     const lignesDevis: LigneDevis[] = [];
     let subtotalMinor = 0;
     /* Part du panier hors articles déjà en promotion : c'est la seule
@@ -375,7 +377,7 @@ export async function POST(req: NextRequest) {
       baseRemisableMinor += ligne.remisableMinor;
 
       orderLines.push({
-        product_id: product.id, name, name_en, name_sv, qty: item.quantity, price,
+        product_id: product.id, variant: ligne.variant, name, name_en, name_sv, qty: item.quantity, price,
         ...(product.image_url ? { image_url: product.image_url } : {}),
         ...(precommande ? { preorder: true, preorder_ship_date: product.preorder_ship_date || null } : {}),
       });
@@ -630,11 +632,11 @@ export async function POST(req: NextRequest) {
     const shippingCost = depuisMinor(devis.shippingMinor, devise);
     const grandTotal = depuisMinor(devis.totalMinor, devise);
 
-    const reservation = identiteTentative ? await reserverTentative({
+    const reservation = identiteTentative && cleVue ? await reserverTentative({
       identite: identiteTentative,
       boutique: b,
       isTest: isTestMode,
-      empreinte: empreinteTentative({
+      empreinte: empreinteTentative(cleVue, {
         devise, devis, orderLines, lineItems, customer_email, customerAddress, customerName,
         relay_point_id, relay_point_name, relay_point_address, relay_carrier_uuid, customer_note,
         promoCodeId, langue, langClient, newsletterOptIn: body.newsletter_optin === true,
@@ -742,7 +744,10 @@ export async function POST(req: NextRequest) {
       } catch { /* migration 069 absente */ }
     }
 
-    const successUrl = `${baseUrl}/success.html?order_id=${orderId}`;
+    const retour = tentative && cleVue
+      ? '#order_id=' + orderId + '&order_view=' + creerVueCommande(cleVue, orderId, tentative.expires_at)
+      : '?order_id=' + orderId;
+    const successUrl = `${baseUrl}/success.html${retour}`;
     const cancelUrl  = `${baseUrl}/panier.html`;
 
     const rappel: string[] = [];

@@ -1,4 +1,5 @@
 import { MODES_DEVIS, type ModeDevis, type TotauxDevis } from './devis';
+import { depuisMinor } from '../devise';
 
 const MONTANTS = [
   'subtotalMinor', 'discountMinor', 'portBaseMinor', 'supplementFraisMinor', 'shippingMinor', 'totalMinor',
@@ -45,4 +46,21 @@ export function sessionRespecteDevis(session: SessionAvecMontants, devis: Totaux
     details?.amount_tax === 0 &&
     details.amount_discount === devis.discountMinor &&
     details.amount_shipping === devis.shippingMinor;
+}
+
+export function montantsSessionPayee(
+  session: SessionAvecMontants & { shipping_cost?: { amount_total: number } | null },
+  devise: string,
+) {
+  const totalMinor = session.amount_total ?? 0;
+  const shippingMinor = session.shipping_cost?.amount_total ?? session.total_details?.amount_shipping ?? 0;
+  const discountMinor = session.total_details?.amount_discount ?? null;
+  const subtotalMinor = session.amount_subtotal ?? Math.max(0,
+    totalMinor - shippingMinor + (discountMinor ?? 0) - (session.total_details?.amount_tax ?? 0));
+  return {
+    subtotal: depuisMinor(subtotalMinor, devise),
+    shipping: depuisMinor(shippingMinor, devise),
+    total: depuisMinor(totalMinor, devise),
+    discount: discountMinor === null ? null : depuisMinor(discountMinor, devise),
+  };
 }
