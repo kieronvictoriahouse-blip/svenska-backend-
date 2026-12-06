@@ -24,6 +24,16 @@
         (stock, emails…) ne se relance.
       · Les comptes (auth.users) ne sont PAS restaurés : la sauvegarde
         n'a pas les mots de passe. Ils servent d'inventaire.
+      · Après chaque table, ses séquences (identités, serial) sont
+        avancées au plus grand numéro restauré, jamais reculées : les
+        insertions suivantes reprennent sans collision.
+      · Données personnelles : une sauvegarde peut contenir des détails
+        déjà purgés en base (paniers individuels de plus de 7 jours,
+        commandes avant anonymisation). Après une restauration, relancer
+        l'entretien des paniers et l'anonymisation pour les purger à
+        nouveau (cf. PANIERS_VISIBILITE_RGPD.md).
+      · Une sauvegarde incomplète s'appelle AAAA-MM-JJ.incomplete.json.gz
+        (--telecharger 2026-10-07.incomplete pour la récupérer).
       · Depuis la version 2 du fichier (07/12/2026), les tables hors du
         schéma public portent leur schéma (« growth.jobs ») ; le nom nu
         reste celui du schéma public.
@@ -64,6 +74,38 @@ function tablesARestaurer(svg, filtre) {
 const id = s => '"' + String(s).replace(/"/g, '""') + '"';
 
 /**
+ * Après le chargement d'une table : chaque séquence qui lui appartient
+ * (identité ou serial) est avancée au plus grand numéro présent.
+ * Sans cela, une restauration dans une base NEUVE garde les numéros
+ * d'origine (OVERRIDING SYSTEM VALUE) mais laisse la séquence à 1 :
+ * la première insertion suivante échoue sur une clé en double
+ * (contre-audit Conversion du 07/12/2026). Une séquence déjà plus loin
+ * (fusion dans une base vivante) n'est jamais reculée.
+ * Renvoie { colonne: valeur posée } pour les séquences avancées.
+ */
+async function recalerSequences(c, qualifie) {
+  const posees = {};
+  const colonnes = (await c.query(
+    `select a.attname as col, pg_get_serial_sequence($1::text, a.attname) as seq
+       from pg_attribute a
+      where a.attrelid = $1::text::regclass and a.attnum > 0 and not a.attisdropped
+        and a.atttypid in ('int2'::regtype, 'int4'::regtype, 'int8'::regtype)`, [qualifie])).rows;
+  for (const { col, seq } of colonnes) {
+    if (!seq) continue;
+    const max = (await c.query(`select max(${id(col)})::bigint as m from ${qualifie}`)).rows[0].m;
+    if (max === null || max === undefined) continue;
+    /* seq vient du catalogue (pg_get_serial_sequence), déjà cité. */
+    const etat = (await c.query(`select last_value::bigint as v, is_called from ${seq}`)).rows[0];
+    const atteint = BigInt(etat.v) - (etat.is_called ? 0n : 1n);
+    if (BigInt(max) > atteint) {
+      await c.query('select setval($1::regclass, $2::bigint, true)', [seq, String(max)]);
+      posees[col] = String(max);
+    }
+  }
+  return posees;
+}
+
+/**
  * Restaure `svg` dans la base de `c` (client à la pg : query(sql, params)
  * → { rows, rowCount }), dans UNE transaction. Renvoie le détail par table.
  */
@@ -101,8 +143,9 @@ async function restaurerDans(c, svg, { filtre = null, remplacer = false, journal
           [JSON.stringify(lot)]);
         ajoutees += r.rowCount;
       }
+      const sequences = await recalerSequences(c, qualifie);
       journal(`  ${t.padEnd(34)} ${String(lignes.length).padStart(5)} dans la sauvegarde · ${String(ajoutees).padStart(5)} écrite(s)`);
-      detail.push({ table: t, lues: lignes.length, ecrites: ajoutees });
+      detail.push({ table: t, lues: lignes.length, ecrites: ajoutees, sequences });
     }
     await c.query('commit');
     return detail;
@@ -116,6 +159,7 @@ async function telecharger(jour) {
   const url = lireEnv(arg('source-url-env', 'NEXT_PUBLIC_SUPABASE_URL'));
   const cle = lireEnv(arg('source-cle-env', 'SUPABASE_SERVICE_ROLE_KEY'));
   if (!url || !cle) throw new Error('URL ou clé source introuvable dans .env.local');
+  if (!/^\d{4}-\d{2}-\d{2}(\.incomplete)?$/.test(jour)) throw new Error('Jour attendu : AAAA-MM-JJ ou AAAA-MM-JJ.incomplete');
   const res = await fetch(`${url}/storage/v1/object/sauvegardes/${jour}.json.gz`, {
     headers: { apikey: cle, Authorization: `Bearer ${cle}` },
   });
@@ -168,4 +212,4 @@ if (require.main === module) {
   })().catch(e => { console.error('ÉCHEC :', e.message); process.exit(1); });
 }
 
-module.exports = { restaurerDans, tablesARestaurer, cible };
+module.exports = { restaurerDans, recalerSequences, tablesARestaurer, cible };

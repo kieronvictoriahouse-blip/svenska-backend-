@@ -22,6 +22,14 @@ export const maxDuration = 300;
    14 jours. Envoyer un fichier ne consomme pas le quota de bande
    passante (seuls les téléchargements comptent).
 
+   Rétention (contre-audit Conversion du 07/12/2026) : une sauvegarde
+   incomplète s'écrit sous `AAAA-MM-JJ.incomplete.json.gz`, n'écrase
+   donc jamais une sauvegarde complète du même jour, et ne déclenche
+   aucune rotation. La rotation ne tourne qu'après une sauvegarde
+   complète : la dernière sauvegarde complète est toujours gardée, quel
+   que soit son âge (si les sauvegardes échouent trois semaines, celle
+   d'avant la panne reste là).
+
    Inventaire : sauvegarde_inventaire_v1() lit le catalogue. Jusqu'au
    07/12/2026, la liste venait de l'OpenAPI de PostgREST, qui ne montre
    que les tables publiques exposées : growth et les autres schémas
@@ -29,8 +37,10 @@ export const maxDuration = 300;
    manque (migration non appliquée), repli sur l'OpenAPI, mais la
    sauvegarde est alors déclarée incomplète.
 
-   Lecture : sauvegarde_page_v1(), triée par clé primaire et bornée en
-   lignes et en octets. Une sauvegarde incomplète (table illisible,
+   Lecture : sauvegarde_page_v1(), triée par clé primaire, reprise après
+   la dernière clé lue (aucune ligne perdue ni doublée si la vitrine
+   écrit pendant la lecture) et bornée en lignes et en octets. Une
+   sauvegarde incomplète (table illisible,
    temps épuisé, repli) est écrite quand même, répond 207 et laisse une
    erreur dans system_events : elle ne passe plus inaperçue.
 
@@ -67,8 +77,13 @@ type TableInventaire = {
 
 type Inventaire = { source: 'sql' | 'openapi'; tables: TableInventaire[] };
 
+/* Seule l'absence de LA fonction d'inventaire (migration non appliquée)
+   mène au repli. Toute autre panne (délai, droits, fonction interne
+   manquante) fait échouer la sauvegarde, au lieu de passer pour une
+   simple absence. */
 function fonctionAbsente(error: any): boolean {
-  return error?.code === 'PGRST202' || /does not exist|could not find the function/i.test(String(error?.message || ''));
+  if (error?.code === 'PGRST202') return true;
+  return error?.code === '42883' && /sauvegarde_inventaire_v1/.test(String(error?.message || ''));
 }
 
 /* Nom de la table dans le fichier : nu pour public, qualifié sinon. */
@@ -97,21 +112,26 @@ async function inventaire(): Promise<Inventaire> {
   };
 }
 
+/* Pagination par clé : chaque page reprend après la clé de la dernière
+   ligne lue (« suivant »), jamais à un décalage. */
 async function lirePages(t: TableInventaire, echeance: number): Promise<any[]> {
   const lignes: any[] = [];
-  for (let decalage = 0; ;) {
+  for (let apres: Record<string, unknown> | null = null; ;) {
     if (Date.now() > echeance) throw new Error(`${cleFichier(t)} : temps épuisé après ${lignes.length} ligne(s)`);
     const { data, error } = await supabaseAdmin.rpc('sauvegarde_page_v1', {
-      p_schema: t.schema_nom, p_table: t.table_nom, p_decalage: decalage,
+      p_schema: t.schema_nom, p_table: t.table_nom, p_apres: apres,
       p_max_lignes: PAGE_LIGNES, p_max_octets: PAGE_OCTETS,
     });
     if (error) throw new Error(`${cleFichier(t)} : ${error.message}`);
-    const page = (data || {}) as { lignes?: any[]; suivant?: number; fin?: boolean };
+    const page = (data || {}) as { lignes?: any[]; suivant?: Record<string, unknown> | null; fin?: boolean };
     const lot = page.lignes || [];
     lignes.push(...lot);
     if (page.fin !== false) break;
-    if (!lot.length || !(Number(page.suivant) > decalage)) throw new Error(`${cleFichier(t)} : pagination bloquée au décalage ${decalage}`);
-    decalage = Number(page.suivant);
+    const suivant = page.suivant ?? null;
+    if (!lot.length || !suivant || JSON.stringify(suivant) === JSON.stringify(apres)) {
+      throw new Error(`${cleFichier(t)} : pagination bloquée après ${lignes.length} ligne(s)`);
+    }
+    apres = suivant;
   }
   return lignes;
 }
@@ -187,11 +207,12 @@ export async function GET(req: NextRequest) {
     }
     contenu['auth.users'] = comptes;
 
+    const complete = echecs.length === 0;
     const json = JSON.stringify({
       version: 2,
       cree_le: new Date().toISOString(),
       inventaire: inv.source,
-      complete: echecs.length === 0,
+      complete,
       echecs,
       tables: contenu,
     });
@@ -202,20 +223,28 @@ export async function GET(req: NextRequest) {
     if (!(buckets || []).some(b => b.name === BUCKET)) {
       await supabaseAdmin.storage.createBucket(BUCKET, { public: false });
     }
+    /* Une sauvegarde incomplète porte son propre nom : elle n'écrase
+       jamais la sauvegarde complète du même jour. */
+    const nom = complete ? `${jour}.json.gz` : `${jour}.incomplete.json.gz`;
     const { error: upErr } = await supabaseAdmin.storage.from(BUCKET)
-      .upload(`${jour}.json.gz`, gz, { contentType: 'application/gzip', upsert: true });
+      .upload(nom, gz, { contentType: 'application/gzip', upsert: true });
     if (upErr) throw new Error(`Envoi de la sauvegarde : ${upErr.message}`);
 
-    /* Rotation : on ne garde que les GARDER_JOURS dernières. */
-    const { data: fichiers } = await supabaseAdmin.storage.from(BUCKET).list('', { limit: 1000 });
-    const limite = new Date(Date.now() - GARDER_JOURS * 86400_000).toISOString().slice(0, 10);
-    const vieux = (fichiers || []).map(f => f.name).filter(n => /^\d{4}-\d{2}-\d{2}\.json\.gz$/.test(n) && n.slice(0, 10) < limite);
-    if (vieux.length) await supabaseAdmin.storage.from(BUCKET).remove(vieux);
+    /* Rotation, SEULEMENT après une sauvegarde complète : la plus récente
+       des sauvegardes complètes (celle-ci) n'est jamais supprimée. */
+    let vieux: string[] = [];
+    if (complete) {
+      const { data: fichiers } = await supabaseAdmin.storage.from(BUCKET).list('', { limit: 1000 });
+      const limite = new Date(Date.now() - GARDER_JOURS * 86400_000).toISOString().slice(0, 10);
+      vieux = (fichiers || []).map(f => f.name)
+        .filter(n => /^\d{4}-\d{2}-\d{2}(\.incomplete)?\.json\.gz$/.test(n) && n.slice(0, 10) < limite);
+      if (vieux.length) await supabaseAdmin.storage.from(BUCKET).remove(vieux);
+    }
 
     const lignes = Object.values(contenu).reduce((s, l) => s + l.length, 0);
     const bilan = {
-      ok: echecs.length === 0,
-      fichier: `${BUCKET}/${jour}.json.gz`,
+      ok: complete,
+      fichier: `${BUCKET}/${nom}`,
       inventaire: inv.source,
       tables: Object.keys(contenu).length,
       attendues: inv.tables.length + 1,
