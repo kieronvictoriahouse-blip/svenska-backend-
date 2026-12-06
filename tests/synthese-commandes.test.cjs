@@ -1,0 +1,189 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const ts = require('typescript');
+
+const root = path.join(__dirname, '..', 'src');
+const compileBefore = require.extensions['.ts'];
+const originalLoad = Module._load;
+
+let authorized = true;
+let data = [];
+let failRead = false;
+let reads = [];
+
+const fakeSupabase = {
+  from(table) {
+    const appel = { table, filtres: [] };
+    reads.push(appel);
+    const query = {
+      select(fields) { appel.fields = fields; return query; },
+      eq(...entree) { appel.filtres.push(['eq', ...entree]); return query; },
+      gte(...entree) { appel.filtres.push(['gte', ...entree]); return query; },
+      lt(...entree) { appel.filtres.push(['lt', ...entree]); return query; },
+      order(...entree) { appel.filtres.push(['order', ...entree]); return query; },
+      range(from, to) {
+        appel.range = [from, to];
+        return Promise.resolve(failRead ? { error: { message: 'Détail interne fictif' } } : { data: data.slice(from, to + 1) });
+      },
+    };
+    return query;
+  },
+};
+
+require.extensions['.ts'] = (module, filename) => {
+  const js = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    fileName: filename,
+  }).outputText;
+  module._compile(js, filename);
+};
+Module._load = function (name, parent, isMain) {
+  if (name === '@/lib/supabase') return { supabaseAdmin: fakeSupabase };
+  if (name === '@/lib/auth') return { requireAuth: async () => authorized ? { id: 'admin-fixture' } : null };
+  if (name.startsWith('@/')) return originalLoad.call(this, path.join(root, name.slice(2)), parent, isMain);
+  return originalLoad.call(this, name, parent, isMain);
+};
+const { lirePeriodeSynthese, synthetiserCommandes } = require('../src/lib/conversion/synthese-commandes.ts');
+const { GET } = require('../src/app/api/admin/conversion-intelligence/route.ts');
+Module._load = originalLoad;
+if (compileBefore) require.extensions['.ts'] = compileBefore;
+else delete require.extensions['.ts'];
+
+const defaut = {
+  status: 'paid', currency: 'EUR', notes: null, snipcart_token: null, total: '12.02', refunded_amount: '0',
+  montant_regle_devise: null, stripe_fee_eur: null, fx_source: null, stripe_balance_tx: null,
+};
+const commande = (champs) => ({ ...defaut, ...champs });
+const req = (search = '') => new Request('http://127.0.0.1/api/admin/conversion-intelligence' + search);
+
+test('limites exclusives des journées de Paris autour des changements d’heure', () => {
+  const at = new Date('2026-03-30T12:00:00.000Z');
+  const sortie = lirePeriodeSynthese(new URLSearchParams('from=2026-03-29&to=2026-03-30'), at);
+  assert.equal(sortie.fromInstant, '2026-03-28T23:00:00.000Z');
+  assert.equal(sortie.toInstant, '2026-03-29T22:00:00.000Z');
+  assert.equal(sortie.toExclusive, true);
+  const automne = lirePeriodeSynthese(new URLSearchParams('from=2026-10-25&to=2026-10-26'), at);
+  assert.equal(automne.fromInstant, '2026-10-24T22:00:00.000Z');
+  assert.equal(automne.toInstant, '2026-10-25T23:00:00.000Z');
+});
+
+test('fenêtre bornée, date invalide rejetée et 30 jours complets par défaut', () => {
+  const at = new Date('2026-12-06T23:15:00Z');
+  assert.equal(lirePeriodeSynthese(new URLSearchParams(), at).to, '2026-12-07');
+  assert.equal(lirePeriodeSynthese(new URLSearchParams(), at).from, '2026-11-07');
+  for (const search of [
+    'from=2026-12-02',
+    'from=2026-02-30&to=2026-03-01',
+    'from=2026-12-03&to=2026-12-02',
+    'from=2026-12-02&to=2026-12-02',
+    'from=2026-08-03&to=2026-12-02',
+  ]) {
+    assert.equal(lirePeriodeSynthese(new URLSearchParams(search), at), null, search);
+  }
+  assert.ok(lirePeriodeSynthese(new URLSearchParams('from=2026-09-07&to=2026-12-06'), at));
+});
+
+test('canaux probants, marqueur historique distinct et fonds de caisse exclus du canal web', () => {
+  const result = synthetiserCommandes([
+    commande({ snipcart_token: 'fixture-historique' }),
+    commande({ notes: '[CAISSE] QR code · Identifiant interne confidentiel' }),
+    commande({ stripe_balance_tx: 'verifie', stripe_fee_eur: '0.72', montant_regle_devise: '12.35', fx_source: 'stripe' }),
+    commande({ snipcart_token: 'fixture-contradictoire', notes: '[CAISSE] Carte sans contact (Tap to Pay)' }),
+    commande({ status: 'pending', notes: 'à vérifier' }),
+  ]);
+  assert.equal(result.global.commandes, 5);
+  assert.equal(result.global.commandesMarqueesPayees, 4);
+  const [web, market, unknown] = result.canaux;
+  assert.equal(web.commandes, 1);
+  assert.equal(web.provenanceCanal.snipcart_historique, 1);
+  assert.equal(market.commandes, 1);
+  assert.equal(market.provenanceCanal.marqueur_caisse_legacy, 1);
+  assert.equal(unknown.commandes, 3);
+  assert.equal(unknown.provenanceCanal.conflit, 1);
+  assert.equal(unknown.fraisStripeCaptureEUR.sommeMinor, 72);
+  assert.equal(result.couverture.commandesCanalInconnu, 3);
+  assert.equal(result.couverture.conversionPanier.taux, null);
+  assert.equal(result.couverture.contribution.montantMinor, null);
+  assert.doesNotMatch(JSON.stringify(result), /confidentiel|fixture-historique|verifie/);
+});
+
+test('totaux courants, remboursements enregistrés et historique de Stripe restent séparés', () => {
+  const result = synthetiserCommandes([
+    commande({ status: 'refunded', total: '12.02', refunded_amount: '0' }),
+    commande({ total: '9.17', refunded_amount: '2.85', stripe_fee_eur: '0.54', montant_regle_devise: '12.02', fx_source: 'bce', stripe_balance_tx: 'x' }),
+    commande({ total: '10.91', refunded_amount: '1.11', stripe_fee_eur: '0.50', montant_regle_devise: '12.02', fx_source: 'stripe', stripe_balance_tx: 'y' }),
+    commande({ currency: 'SEK', total: 250, stripe_fee_eur: '1.50', montant_regle_devise: '250', fx_source: 'stripe', stripe_balance_tx: 'z' }),
+    commande({ currency: null, total: '31.01' }),
+  ]);
+  const [eur, sek] = result.global.montantsParDevise;
+  assert.equal(result.global.commandesMarqueesRemboursees, 1);
+  assert.equal(result.global.commandesPayeesSansDevise, 1);
+  assert.equal(eur.devise, 'EUR');
+  assert.deepEqual(eur.totalCommandeActuelTtc, { sommeMinor: 3210, renseigne: 3, manquant: 0 });
+  assert.deepEqual(eur.remboursementsTtcEnregistres, { sommeMinor: 396, renseigne: 2, manquant: 1 });
+  assert.deepEqual(eur.capturesStripeTtcDocumentees, { sommeMinor: 1202, renseigne: 1, manquant: 2 });
+  assert.equal(sek.devise, 'SEK');
+  assert.equal(sek.totalCommandeActuelTtc.sommeMinor, 25000);
+  assert.deepEqual(result.global.fraisStripeCaptureEUR, { sommeMinor: 200, renseigne: 2, manquant: 3 });
+});
+
+test('absence de capture justifiée et zéro de frais explicitement documenté', () => {
+  const result = synthetiserCommandes([commande({
+    stripe_fee_eur: '0', montant_regle_devise: null, stripe_balance_tx: 'preuve-capture', fx_source: 'stripe',
+  })]);
+  assert.deepEqual(result.global.fraisStripeCaptureEUR, { sommeMinor: 0, renseigne: 1, manquant: 0 });
+  assert.deepEqual(result.global.montantsParDevise[0].capturesStripeTtcDocumentees, { sommeMinor: null, renseigne: 0, manquant: 1 });
+});
+
+test('route protégée, lecture paginée stable et filtrée sur boutique et cohorte', async () => {
+  reads = [];
+  authorized = false;
+  try {
+    assert.equal((await GET(req())).status, 401);
+    assert.deepEqual(reads, []);
+  } finally { authorized = true; }
+
+  assert.equal((await GET(req('?boutique=unknown-shop'))).status, 400);
+  assert.equal((await GET(req('?from=2026-12-03'))).status, 400);
+  assert.deepEqual(reads, []);
+
+  data = Array.from({ length: 501 }, () => commande({ notes: 'détail confidentiel' }));
+  const r = await GET(req('?boutique=fc&from=2026-11-01&to=2026-12-01'));
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('cache-control'), 'private, no-store');
+  const response = await r.json();
+  assert.equal(response.boutique, 'fc');
+  assert.equal(response.global.commandes, 501);
+  assert.equal(response.periode.fromInstant, '2026-10-31T23:00:00.000Z');
+  assert.equal(response.periode.toInstant, '2026-11-30T23:00:00.000Z');
+  assert.doesNotMatch(JSON.stringify(response), /détail confidentiel|notes|client|email/i);
+  assert.deepEqual(reads.map((a) => a.range), [[0, 499], [500, 999]]);
+  for (const appel of reads) {
+    assert.equal(appel.table, 'orders');
+    assert.doesNotMatch(appel.fields, /customer|address|lines|^\*$/);
+    assert.deepEqual(appel.filtres, [
+      ['eq', 'boutique_id', 'fc'], ['eq', 'is_test', false], ['eq', 'exclude_from_stats', false],
+      ['gte', 'created_at', response.periode.fromInstant], ['lt', 'created_at', response.periode.toInstant],
+      ['order', 'created_at', { ascending: true }], ['order', 'id', { ascending: true }],
+    ]);
+  }
+});
+
+test('une panne de lecture et une période trop volumineuse ne publient aucun total trompeur', async () => {
+  failRead = true;
+  try {
+    const r = await GET(req());
+    assert.equal(r.status, 503);
+    assert.deepEqual(await r.json(), { code: 'CONVERSION_INTELLIGENCE_UNAVAILABLE' });
+  } finally { failRead = false; }
+
+  data = Array.from({ length: 10_001 }, () => commande({ status: 'pending' }));
+  reads = [];
+  const r = await GET(req());
+  assert.equal(r.status, 422);
+  assert.deepEqual(await r.json(), { code: 'PERIOD_TOO_LARGE' });
+  assert.deepEqual(reads.at(-1).range, [10_000, 10_000]);
+});

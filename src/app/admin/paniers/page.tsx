@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { adminFetch } from '@/lib/auth-client';
 import { T, BADGE, BadgeTone, eur } from '@/lib/admin-theme';
+import SyntheseConversion from './SyntheseConversion';
 
 /* ═══════════════════════════════════════════════════════════════
    PANIERS EN COURS  ·  /admin/paniers
@@ -144,6 +145,8 @@ export default function PaniersEnCours() {
           </div>
         ))}
       </div>
+
+      <SyntheseConversion />
 
       <div className="pc-list">
         {!charge && !paniers.length && !migration && (
