@@ -124,8 +124,7 @@ RETURNS text LANGUAGE plpgsql STABLE SET search_path = growth, pg_catalog AS $$
 DECLARE
   pol jsonb; regle jsonb; plaf jsonb; preuves jsonb;
   local_at timestamp; h integer;
-  n_semaine integer; n_mois integer;
-  dernier_at timestamptz; dernier_fin text;
+  n_semaine integer; n_mois integer; n_proches integer;
 BEGIN
   IF p_cle IS NULL OR p_cle !~ '^[0-9a-f]{64}$' OR p_finalite IS NULL OR p_at IS NULL THEN
     RETURN 'refuse_entree';
@@ -176,27 +175,21 @@ BEGIN
       AND (tp.request_ref IS NULL OR NOT EXISTS (
         SELECT 1 FROM growth.contact_reservations r2 WHERE r2.request_ref = tp.request_ref))
   )
+  -- Pas de borne haute : des appels concurrents n'arrivent pas dans
+  -- l'ordre de leurs horodatages, une prise un peu « plus tard » compte.
+  -- L'écart minimal se vérifie dans les deux sens ; seule la cadence
+  -- approuvée R1 → R2 y échappe.
+  , ecart AS (SELECT make_interval(hours => coalesce((plaf ->> 'ecart_heures')::integer, 48)) AS e)
   SELECT
-    count(*) FILTER (WHERE t > p_at - interval '7 days' AND t <= p_at),
+    count(*) FILTER (WHERE t > p_at - interval '7 days'),
     count(*) FILTER (WHERE date_trunc('month', t AT TIME ZONE 'Europe/Paris') = date_trunc('month', local_at)),
-    max(t) FILTER (WHERE t <= p_at)
-  INTO n_semaine, n_mois, dernier_at FROM s;
+    count(*) FILTER (WHERE t > p_at - ecart.e AND t < p_at + ecart.e
+                       AND NOT (regle ? 'suit' AND s.finalite = regle ->> 'suit'))
+  INTO n_semaine, n_mois, n_proches FROM s, ecart;
 
   IF n_semaine >= coalesce((plaf ->> 'par_semaine')::integer, 2) THEN RETURN 'refuse_plafond_semaine'; END IF;
   IF n_mois >= coalesce((plaf ->> 'par_mois')::integer, 6) THEN RETURN 'refuse_plafond_mois'; END IF;
-
-  IF dernier_at IS NOT NULL AND p_at - dernier_at < make_interval(hours => coalesce((plaf ->> 'ecart_heures')::integer, 48)) THEN
-    SELECT x.finalite INTO dernier_fin FROM (
-      SELECT r.attempted_at AS t, r.finalite FROM growth.contact_reservations r
-      WHERE r.contact_key = p_cle AND r.etat <> 'released'
-      UNION ALL
-      SELECT tp.sent_at, tp.finalite FROM growth.touchpoints tp WHERE tp.contact_key = p_cle
-    ) x WHERE x.t = dernier_at ORDER BY x.finalite LIMIT 1;
-    -- Seule la cadence approuvée R1 → R2 échappe à l'écart minimal.
-    IF NOT (regle ? 'suit' AND dernier_fin = regle ->> 'suit') THEN
-      RETURN 'refuse_ecart';
-    END IF;
-  END IF;
+  IF n_proches > 0 THEN RETURN 'refuse_ecart'; END IF;
   RETURN NULL;
 END $$;
 
