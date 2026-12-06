@@ -2,7 +2,8 @@ import { jourDe } from '@/lib/growth/moteurs/pie/commun';
 import type { ContexteTache, ResultatTache, Tache } from '@/lib/growth/types';
 import { supabaseAdmin } from '@/lib/supabase';
 import { lignesPrixFournisseurs, type SaisiePrixBrute, type TicketBrut } from '../fournisseurs/prix';
-import { supplyDb, toutLire, verifier } from '../db';
+import { ecrireFaits, type FaitNouveau, mesure, supplyDb, toutLire, verifier } from '../db';
+import { type BonAchat, ecartModele, tourneesReelles } from '../transport/reel';
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHE S04 · HISTORIQUE DES PRIX FOURNISSEURS
@@ -29,11 +30,20 @@ async function prixFournisseurs(ctx: ContexteTache): Promise<ResultatTache> {
     lignes: lignes.length,
     produits: new Set(lignes.map(l => l.product_id)).size,
   };
+  // S05 : port réel de la dernière tournée qui en porte (bons d'achat), rapporté aux marchandises.
+  const bons = await toutLire((de, a) => supabaseAdmin.from('purchase_orders').select('number, status, supplier_name, subtotal, shipping, created_at')
+    .order('created_at').range(de, a), 'bons d’achat');
+  const tournees = tourneesReelles(bons.map((b: any): BonAchat => ({ numero: b.number, statut: b.status, fournisseur: b.supplier_name || '—',
+    creeLe: String(b.created_at).slice(0, 10), sousTotalEur: b.subtotal == null ? null : Number(b.subtotal), portEur: b.shipping == null ? null : Number(b.shipping) })));
+  const ref = tournees.find(t => t.tauxPort !== null);
+  const faits: FaitNouveau[] = ref ? [mesure('transport', 'transport.entrant.taux_port_reel', Math.round((ref.tauxPort as number) * 1000) / 10, 'bons d’achat (port saisi)', 'B',
+    { du: ref.du, au: ref.au, bons: ref.bons, marchandises_eur: ref.marchandisesEur, port_eur: ref.portEur, modele: ecartModele(ref), tournees_sans_port: tournees.filter(t => t.portEur === null).length }, ref.au)] : [];
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };
   for (let i = 0; i < lignes.length; i += 500) {
     verifier(await supplyDb().from('prix_fournisseurs')
       .upsert(lignes.slice(i, i + 500), { onConflict: 'boutique_id,product_id,magasin,releve_le,source_ref' }), 'prix fournisseurs');
   }
+  await ecrireFaits(ctx.boutique, faits, ctx.maintenant);
   return { statut: 'ok', compteurs };
 }
 
