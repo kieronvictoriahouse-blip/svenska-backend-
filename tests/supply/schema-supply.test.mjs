@@ -51,7 +51,8 @@ const HISTORIQUES = ['erreurs_prevision', 'tresorerie_instantanes', 'depenses', 
 const VUES = ['v_receipts_v1', 'v_availability_v1', 'v_demand_v1', 'v_product_economics_v1', 'v_replenishment_v1',
   'v_bloc_matin_v1', 'v_decisions_opportunites_v1'];
 const MIGRATIONS = ['300_supply_socle.sql', '301_supply_publication.sql', '302_supply_disponibilite.sql',
-  '303_supply_finance.sql', '307_supply_achats.sql', '309_supply_direction.sql', '312_supply_banque_compta.sql'];
+  '303_supply_finance.sql', '307_supply_achats.sql', '309_supply_direction.sql', '312_supply_banque_compta.sql',
+  '313_supply_inkop_kvitton.sql'];
 const impTs = chargerTs('src/lib/supply/finance/import.ts', doublures);
 
 test('Supply 300–309 : schéma privé, contraintes, journal de publication, contrats, retour arrière', async t => {
@@ -358,6 +359,22 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     assert.equal(vue.n, 4, 'contrat v_product_economics_v1 lisible');
   });
 
+  await t.test('313 : frais, substitution et ticket photographié de l’assistant d’achat', async () => {
+    const ins = `INSERT INTO supply.saisies_terrain (cle_client, boutique_id, acheteur_id, type, ean, product_id, valeur, unite, photo_chemin, saisie_le)
+                 VALUES ($1, 'sc', 'acheteur-se', $2, $3, $4, $5, $6, $7, '2026-12-06T10:00:00Z')`;
+    const P = '11111111-1111-4111-8111-111111111111';
+    await db.query(ins, ['frais00001', 'frais', null, null, 40, 'sek', null]);
+    await db.query(ins, ['subst00001', 'substitution', '7310000000001', P, 32.9, 'sek', null]);
+    await db.query(ins, ['kvitto0001', 'kvitto', null, null, 1250.5, 'sek', 'sc/2026-12-06/kvitto0001.jpg']);
+    await assert.rejects(db.query(ins, ['subst00002', 'substitution', null, P, 32.9, 'sek', null]), /check/i, 'remplaçant sans EAN');
+    await assert.rejects(db.query(ins, ['kvitto0002', 'kvitto', null, null, 100, 'sek', null]), /check/i, 'ticket sans photo');
+    await assert.rejects(db.query(ins, ['kvitto0003', 'kvitto', null, null, 100, 'sek', '../autre/x.jpg']), /check/i, 'chemin hors bucket');
+    await assert.rejects(db.query(ins, ['frais00002', 'frais', null, null, null, 'sek', null]), /check/i, 'frais sans montant');
+    await assert.rejects(db.query(ins, ['autre00001', 'paiement', null, null, 1, 'sek', null]), /check/i, 'type inconnu');
+    const b = await valeur(db, `SELECT public FROM storage.buckets WHERE id = 'inkop-kvitton'`);
+    assert.equal(b.public, false, 'bucket privé');
+  });
+
   await t.test('rejouables, puis retour arrière propre qui laisse products intact', async () => {
     for (const f of MIGRATIONS) await fichier(db, migration(f));
     const init = await valeur(db, `SELECT count(*)::int AS n FROM supply.journal_publication WHERE evenement = 'etat_initial'`);
@@ -369,6 +386,9 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     await assert.rejects(fichier(db, rollback('300_supply_socle_down.sql')), /301/, '300 refuse de partir avant 301');
     await assert.rejects(fichier(db, rollback('302_supply_disponibilite_down.sql')), /303/);
     // Les historiques bloquent le retour arrière tant qu'ils ne sont pas exportés.
+    await assert.rejects(fichier(db, rollback('313_supply_inkop_kvitton_down.sql')), /exporter/);
+    await db.exec("DELETE FROM supply.saisies_terrain WHERE type IN ('frais', 'substitution', 'kvitto')");
+    await fichier(db, rollback('313_supply_inkop_kvitton_down.sql'));
     await assert.rejects(fichier(db, rollback('312_supply_banque_compta_down.sql')), /justificatifs/);
     await db.exec(`UPDATE supply.banque_lignes SET justificatif_ref = NULL`);
     await fichier(db, rollback('312_supply_banque_compta_down.sql'));

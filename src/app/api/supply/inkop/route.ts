@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { supplyDb } from '@/lib/supply/db';
 import { acheteurDeRequete } from '@/lib/supply/inkop/acces';
-import { fusionner, validerSaisie } from '@/lib/supply/inkop/jeton';
+import { ORDRE_ENVELOPPE } from '@/lib/supply/inkop/file';
+import { fusionner, type Saisie, TYPES_313, validerSaisie } from '@/lib/supply/inkop/jeton';
 import { SEK_PAR_EUR_ESTIME } from '@/lib/supply/fournisseurs/prix';
 
 export const dynamic = 'force-dynamic';
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
   if (error) return repondre({ error: error.message }, 500);
   const p = (props || [])[0];
   if (!p) return repondre({ liste: null, lignes: [] });
-  const { data: lignes, error: e2 } = await supplyDb().from('proposition_lignes').select('product_id, quantite, cout_minor, prix_max_sek').eq('proposition_id', p.id);
+  const { data: lignes, error: e2 } = await supplyDb().from('proposition_lignes').select('product_id, enveloppe, quantite, cout_minor, prix_max_sek').eq('proposition_id', p.id);
   if (e2) return repondre({ error: e2.message }, 500);
   const ids = (lignes || []).map((l: any) => l.product_id);
   const { data: produits } = ids.length
@@ -35,11 +36,13 @@ export async function GET(req: NextRequest) {
   const parId = new Map((produits || []).map((x: any) => [x.id, x]));
   return repondre({
     liste: { id: p.id, du: p.calcule_le },
-    lignes: (lignes || []).map((l: any) => {
+    // Priorité : réassort (ruptures, best-sellers) avant croissance, puis tests.
+    lignes: (lignes || []).slice().sort((a: any, b: any) => (ORDRE_ENVELOPPE[a.enveloppe] ?? 9) - (ORDRE_ENVELOPPE[b.enveloppe] ?? 9)).map((l: any) => {
       const x: any = parId.get(l.product_id) || {};
       const habituel = l.cout_minor === null ? null : Math.round(l.cout_minor / 100 * SEK_PAR_EUR_ESTIME * 100) / 100;
       return {
         product_id: l.product_id, nom: x.name_sv || x.name_fr || '—', ean: x.ean || null, image: x.image_url || null, quantite: l.quantite,
+        enveloppe: l.enveloppe,
         prix_habituel_sek: habituel, prix_max_sek: l.prix_max_sek ?? (habituel === null ? null : Math.round(habituel * (1 + TOLERANCE_PRIX) * 100) / 100),
       };
     }),
@@ -74,13 +77,25 @@ export async function POST(req: NextRequest) {
   if (eIds) return repondre({ error: eIds.message }, 500);
   const catalogue = new Set((connus || []).map((p: any) => p.id));
   const inconnus = ids.filter(id => !catalogue.has(id)).length;
-  if (nouvelles.length) {
-    const { error } = await supplyDb().from('saisies_terrain').upsert(nouvelles.map(s => ({
-      cle_client: s.cleClient, boutique_id: a.boutique, acheteur_id: a.charge.acheteur, type: s.type, ean: s.ean,
-      product_id: (s.productId && catalogue.has(s.productId) ? s.productId : null) || (s.ean ? produitDe.get(s.ean) || null : null),
-      valeur: s.valeur, unite: s.unite, saisie_le: s.saisieLe,
-    })), { onConflict: 'cle_client', ignoreDuplicates: true });
+  const ligne = (s: Saisie) => ({
+    cle_client: s.cleClient, boutique_id: a.boutique, acheteur_id: a.charge.acheteur, type: s.type, ean: s.ean,
+    // Substitution : product_id reste le produit PRÉVU (catalogue), l'EAN est celui du remplaçant.
+    product_id: (s.productId && catalogue.has(s.productId) ? s.productId : null) || (s.type !== 'substitution' && s.ean ? produitDe.get(s.ean) || null : null),
+    valeur: s.valeur, unite: s.unite, saisie_le: s.saisieLe,
+  });
+  const base = nouvelles.filter(s => !TYPES_313.has(s.type));
+  const neufs = nouvelles.filter(s => TYPES_313.has(s.type));
+  if (base.length) {
+    const { error } = await supplyDb().from('saisies_terrain').upsert(base.map(ligne), { onConflict: 'cle_client', ignoreDuplicates: true });
     if (error) return repondre({ error: error.message }, 500);
   }
-  return repondre({ recues: nouvelles.length, doublons, refusees, cles_acceptees: cles, produits_inconnus: inconnus });
+  let neufsRecus = 0;
+  if (neufs.length) {
+    const { error } = await supplyDb().from('saisies_terrain').upsert(neufs.map(ligne), { onConflict: 'cle_client', ignoreDuplicates: true });
+    // 313 pas encore appliquée : ces saisies restent sur le téléphone (refusées, donc non confirmées).
+    if (error && /check|violates/i.test(error.message)) for (const s of neufs) refusees.push({ cleClient: s.cleClient, erreur: 'type pas encore activé (migration 313)' });
+    else if (error) return repondre({ error: error.message }, 500);
+    else neufsRecus = neufs.length;
+  }
+  return repondre({ recues: base.length + neufsRecus, doublons, refusees, cles_acceptees: cles, produits_inconnus: inconnus });
 }

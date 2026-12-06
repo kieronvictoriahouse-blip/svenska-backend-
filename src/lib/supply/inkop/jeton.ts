@@ -61,7 +61,7 @@ export const empreinte = (jeton: string) => createHash('sha256').update(jeton).d
 
 export type Saisie = {
   cleClient: string;           // générée sur le téléphone, unique : rend la synchronisation idempotente
-  type: 'prix' | 'indisponible' | 'nouveaute' | 'achat' | 'colis' | 'kilometrage' | 'temps';
+  type: 'prix' | 'indisponible' | 'nouveaute' | 'achat' | 'colis' | 'kilometrage' | 'temps' | 'frais' | 'substitution' | 'kvitto';
   ean: string | null;
   productId: string | null;
   valeur: number | null;
@@ -69,7 +69,14 @@ export type Saisie = {
   saisieLe: string;
 };
 
-const TYPES = new Set(['prix', 'indisponible', 'nouveaute', 'achat', 'colis', 'kilometrage', 'temps']);
+/**
+ * Types ouverts par la migration 313 (préparée, non appliquée) : frais du
+ * déplacement (kr), substitution (produit prévu → EAN remplaçant, prix kr),
+ * ticket photographié (total kr). Tant que 313 n'est pas appliquée, la
+ * base les refuse : le serveur les rend « refusés » et le téléphone les garde.
+ */
+export const TYPES_313 = new Set(['frais', 'substitution', 'kvitto']);
+const TYPES = new Set(['prix', 'indisponible', 'nouveaute', 'achat', 'colis', 'kilometrage', 'temps', ...Array.from(TYPES_313)]);
 const UNITES = new Set(['sek', 'kg', 'km', 'minutes', 'unites']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -83,6 +90,8 @@ export function validerSaisie(s: any): { ok: true; saisie: Saisie } | { ok: fals
   // Mêmes listes que les contraintes de supply.saisies_terrain : une saisie refusée en base bloquerait tout le lot.
   if (s.unite != null && !UNITES.has(s.unite)) return { ok: false, erreur: 'unité inconnue' };
   if (s.productId != null && !UUID.test(String(s.productId))) return { ok: false, erreur: 'produit invalide' };
+  if (s.type === 'substitution' && (!s.productId || !s.ean)) return { ok: false, erreur: 'substitution : produit prévu et EAN remplaçant requis' };
+  if (['frais', 'kvitto', 'achat', 'colis', 'kilometrage', 'temps'].includes(s.type) && s.valeur == null) return { ok: false, erreur: 'valeur requise' };
   return { ok: true, saisie: {
     cleClient: String(s.cleClient), type: s.type, ean: s.ean ? String(s.ean) : null,
     productId: s.productId ? String(s.productId) : null,
