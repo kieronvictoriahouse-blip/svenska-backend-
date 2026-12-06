@@ -105,7 +105,7 @@ test('socle growth : schéma privé, garanties et données initiales', async t =
     const m = await valeur(db, `SELECT count(*)::int AS n FROM growth.engines`);
     assert.equal(m.n, 11);
     await fichier(db, resolve(migrations, '106_growth_jobs_supply.sql'));
-    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE engine = 'SUP'`)).n, 9);
+    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE engine = 'SUP'`)).n, 10);
     assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE engine = 'SUP' AND enabled`)).n, 0);
   });
 });

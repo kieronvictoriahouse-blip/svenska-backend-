@@ -1,7 +1,7 @@
 -- ═══════════════════════════════════════════════════════════════
 -- Supply & Financial Engine dans l'orchestrateur Growth (moteur SUP)
 --
--- Déclare le moteur SUP et ses 9 tâches (lignesJobsGrowth() de
+-- Déclare le moteur SUP et ses 10 tâches (lignesJobsGrowth() de
 -- lib/supply/interfaces/orchestrateur.ts), TOUT DÉSACTIVÉ :
 -- · moteur SUP : enabled = false, simulation = true ;
 -- · tâches : enabled = false.
@@ -27,6 +27,7 @@ INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority, enabled) 
   ('sc', 'supply.prix_fournisseurs',   'SUP', 'daily',    405, false),
   ('sc', 'supply.disponibilite',       'SUP', 'daily',    410, false),
   ('sc', 'supply.scenarios_demande',   'SUP', 'daily',    420, false),
+  ('sc', 'supply.economie_lignes',     'SUP', 'daily',    425, false),
   ('sc', 'supply.faits_et_anomalies',  'SUP', 'daily',    430, false),
   ('sc', 'supply.rapprochement_compta', 'SUP', 'daily',   435, false),
   ('sc', 'supply.tresorerie',          'SUP', 'daily',    440, false),

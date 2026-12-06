@@ -15,7 +15,7 @@ const ana = chargerTs('src/lib/growth/moteurs/pie/analyse.ts', doublures);
 const cal = chargerTs('src/lib/supply/stock/calcul.ts', doublures);
 const lire = (f) => fs.readFileSync(path.join(racine, f), 'utf8');
 
-test('migration 106 : moteur SUP coupé, en simulation, et les 9 tâches de Supply coupées', () => {
+test('migration 106 : moteur SUP coupé, en simulation, et les 10 tâches de Supply coupées', () => {
   const sql = lire('supabase/migrations/106_growth_jobs_supply.sql');
   const moteur = sql.match(/INSERT INTO growth\.engines[\s\S]*?VALUES\s*\(([^;]*?)\)\s*ON CONFLICT/);
   assert.ok(moteur, 'ligne moteur');
@@ -24,7 +24,7 @@ test('migration 106 : moteur SUP coupé, en simulation, et les 9 tâches de Supp
   const lignes = Array.from(sql.matchAll(/\('sc', '(supply\.[a-z_]+)',\s*'([A-Z]{3})',\s*'([^']+)',\s*(\d+),\s*(true|false)\)/g))
     .map(([, code, engine, cadence, priority, enabled]) => ({ code, engine, cadence, priority: Number(priority), enabled: enabled === 'true' }));
   const attendues = orc.lignesJobsGrowth('sc');
-  assert.equal(attendues.length, 9);
+  assert.equal(attendues.length, 10);
   assert.equal(lignes.length, attendues.length);
   for (const a of attendues) {
     const l = lignes.find(x => x.code === a.code);
