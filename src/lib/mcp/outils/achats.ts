@@ -1,5 +1,6 @@
 import { GET as routeAchatsLire } from '@/app/api/supply/achats/route';
 import { choixLisibles, simulerAchat, statutErreur } from '@/lib/supply/lecture';
+import { lireParametres } from '@/lib/supply/db';
 import { GET as routeOpportunites } from '@/app/api/supply/opportunites/route';
 import { GET as routePrix } from '@/app/api/supply/prix/route';
 import { NIVEAUX, simuler, type Hypotheses } from '@/lib/supply/simulation/niveaux';
@@ -155,9 +156,12 @@ export const outilsAchats: Outil[] = [
         ] : ['Sans la portée finance : liste sans prix d’achat, sans sommes ni budget (produits, EAN et quantités seulement).']),
       ];
       if (prop.exclus.length) avert.push(`${prop.exclus.length} produit(s) écarté(s) (motif par ligne dans « exclus », par ex. coût d’achat inconnu).`);
-      if (prop.statut === 'attendre') avert.push(fin
-        ? `Statut « attendre » : panier sous le minimum de tournée (${sim.minimum} €). Ce minimum est une hypothèse du moteur Supply, pas encore validée par le titulaire.`
-        : 'Statut « attendre » : panier sous le minimum de tournée. Ce minimum est une hypothèse du moteur Supply, pas encore validée par le titulaire.');
+      if (prop.statut === 'attendre') {
+        // N8 de Supply : « hypothèse non validée » seulement si le réglage achats.minimum_tournee_eur est vide (valeur par défaut du moteur).
+        const params = await lireParametres('sc');
+        const regle = params['achats.minimum_tournee_eur'] != null && params['achats.minimum_tournee_eur'] !== '';
+        avert.push(`Statut « attendre » : panier sous le minimum de tournée${fin ? ` (${sim.minimum} €)` : ''}. ${regle ? 'Ce minimum est celui réglé par le titulaire (Supply → Paramètres).' : 'Ce minimum est la valeur par défaut du moteur Supply, pas encore validée par le titulaire.'}`);
+      }
       if (prop.statut === 'budget_inconnu') avert.push('Budget inconnu : aucune liste chiffrée (jamais de budget inventé).');
       return {
         donnees: {
