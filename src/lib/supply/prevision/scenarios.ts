@@ -10,9 +10,13 @@ import { quantile } from '@/lib/growth/moteurs/pie/prevision';
      borné à [0,5 ; 2] (neutre sans signal) ;
    · donne trois scénarios, quantiles de la loi PIE (Poisson ou
      binomiale négative) : prudent q25, central q50, optimiste q90 ;
-   · qualifie la confiance ;
-   · rétrécit le taux d'un produit peu observé vers sa catégorie ;
+   · qualifie la confiance (un produit peu observé est en confiance
+     basse) ;
    · mesure l'erreur (WAPE, biais) quand le réel arrive.
+   tauxRetreci (vers la catégorie) est écrit et testé mais N'EST PAS
+   branché (contre-revue Growth du 7/12) : le taux reste celui de PIE,
+   seule source. Le brancher changerait la prévision de PIE ; à décider
+   avec Growth, sur la mesure WAPE, pas par défaut.
    ═══════════════════════════════════════════════════════════════ */
 
 export const HORIZONS = [7, 14, 30, 60, 90] as const;

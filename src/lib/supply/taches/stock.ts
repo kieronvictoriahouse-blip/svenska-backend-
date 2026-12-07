@@ -186,9 +186,11 @@ const erreursPrevision: Tache = async (ctx): Promise<ResultatTache> => {
       mesurees += Math.min(500, lignes.length - i);
     }
   }
-  const mesures = verifier(await supplyDb().from('erreurs_prevision').select('prevu, reel')
-    .eq('boutique_id', ctx.boutique).not('reel', 'is', null).gte('semaine', ajouterJours(semaine, -56)), 'erreurs') as any[];
-  const e = erreurs((mesures || []).map(m => ({ prevu: Number(m.prevu), reel: Number(m.reel) })));
+  // Paginé et trié (contre-revue Growth du 7/12) : au-delà de 1 000 paires, une lecture simple n'en rendait qu'une partie.
+  const mesures = await toutLire((de, a) => supplyDb().from('erreurs_prevision').select('prevu, reel')
+    .eq('boutique_id', ctx.boutique).eq('horizon_j', HORIZON_ERREUR).not('reel', 'is', null).gte('semaine', ajouterJours(semaine, -56))
+    .order('semaine').order('product_id').range(de, a), 'erreurs');
+  const e = erreurs(mesures.map((m: any) => ({ prevu: Number(m.prevu), reel: Number(m.reel) })));
   if (e.wape !== null) {
     await ecrireFaits(ctx.boutique, [
       mesure('stock', 'prevision.wape_8s', Math.round(e.wape * 1000) / 1000, 'S02 erreurs', 'B', { biais: e.biais, n: e.n }, auj),

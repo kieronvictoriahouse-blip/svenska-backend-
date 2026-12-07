@@ -19,6 +19,9 @@ export type Intention =
   | 'provision_urssaf' | 'remunerer_acheteuse' | 'se_verser' | 'objectif_25k'
   | 'transport' | 'banque_compta' | 'stock_immobilise' | 'inconnue';
 
+/* L'ordre compte : la première règle qui reconnaît la question l'emporte.
+   Rémunérations avant stock (contre-revue Growth du 7/12) : « me verser
+   sans toucher au stock » parle de rémunération, pas du stock. */
 const REGLES: Array<[Intention, RegExp]> = [
   ['provision_urssaf', /urssaf|cotisation/],
   ['transport', /transport|colis|[ée]tiquette|frais de port/],
@@ -26,10 +29,10 @@ const REGLES: Array<[Intention, RegExp]> = [
   ['tresorerie_baisse', /tr[ée]sorerie.*(baisse|diminue)|pourquoi.*tr[ée]sorerie/],
   ['banque_compta', /banque|compta|justificatif|rapproch|odoo|relev[ée] bancaire/],
   ['investir', /investir|budget d.achat|d[ée]penser cette semaine/],
-  ['stock_immobilise', /stock|immobilis|dormant|p[ée]rim|dluo/],
-  ['produits_a_arreter', /arr[êe]ter|retirer|d[ée]r[ée]f[ée]renc|moins rentable/],
   ['remunerer_acheteuse', /r[ée]mun[ée]rer|payer ma belle|belle-m[èe]re|acheteuse/],
   ['se_verser', /me verser|me payer|salaire|r[ée]mun[ée]ration du dirigeant/],
+  ['stock_immobilise', /stock|immobilis|dormant|p[ée]rim|dluo/],
+  ['produits_a_arreter', /arr[êe]ter|retirer|d[ée]r[ée]f[ée]renc|moins rentable/],
   ['objectif_25k', /25\s?000|25k|objectif/],
   ['gain_reel', /gagn[ée]|b[ée]n[ée]fice|r[ée]sultat|marge/],
 ];
@@ -68,6 +71,20 @@ export const faitCite = (f: { id: number | string; cle: string; montant_minor: u
   minor: f.montant_minor === null || f.montant_minor === undefined ? null : Number(f.montant_minor),
   quantite: f.quantite === null || f.quantite === undefined ? null : Number(f.quantite),
 });
+
+/**
+ * Fraîcheur (contre-revue Growth du 7/12). Les faits cités sont écrits
+ * par des tâches quotidiennes : un fait de plus de 36 heures veut dire
+ * que sa tâche a échoué ou n'a pas tourné. Sa dernière valeur n'est
+ * alors plus présentée comme celle du jour : elle devient « manquant
+ * (périmé) ». Une date illisible compte comme périmée.
+ */
+export const FRAICHEUR_MAX_HEURES = 36;
+
+export function estPerime(f: Pick<FaitCite, 'maj_le'>, maintenant: Date): boolean {
+  const t = Date.parse(f.maj_le);
+  return !Number.isFinite(t) || maintenant.getTime() - t > FRAICHEUR_MAX_HEURES * 3_600_000;
+}
 
 /** Ce que le fait vaut, en clair : montant, mesure avec son unité, ou « inconnu ». */
 export function valeurLisible(f: FaitCite): string {
@@ -139,16 +156,34 @@ function calculs(intention: Exclude<Intention, 'inconnue'>, parCle: Map<string, 
   return [];
 }
 
-export function repondre(intention: Intention, faits: FaitCite[]): Reponse {
+/**
+ * Réponse calculée. Avec `maintenant`, un fait de plus de 36 heures n'est
+ * pas utilisé : il est signalé « périmé » et compté parmi les manquants.
+ */
+export function repondre(intention: Intention, faits: FaitCite[], maintenant?: Date): Reponse {
   if (intention === 'inconnue') {
     return { intention, texte: 'Question non reconnue. Exemples : « Combien ai-je réellement gagné ? », « Combien dois-je provisionner pour l’URSSAF ? », « Combien d’argent dort dans le stock ? ».', faits: [], manquants: [] };
   }
   const requis = FAITS_REQUIS[intention];
-  const parCle = new Map(faits.map(f => [f.cle, f]));
-  const utilises = requis.map(c => parCle.get(c)).filter((f): f is FaitCite => !!f);
-  const manquants = requis.filter(c => !parCle.has(c) || parCle.get(c)!.statut === 'manquant');
-  const lignes = utilises.map(f => `· ${f.cle} : ${valeurLisible(f)} (${f.statut}, source ${f.source}, mis à jour ${f.maj_le.slice(0, 10)})`);
-  const texte = [ENTETE[intention] + ' :', ...lignes, ...calculs(intention, parCle),
+  const perime = (f: FaitCite) => !!maintenant && f.statut !== 'manquant' && estPerime(f, maintenant);
+  const tous = new Map(faits.map(f => [f.cle, f]));
+  const frais = new Map(Array.from(tous).filter(([, f]) => !perime(f)));
+  const lignes: string[] = [];
+  const utilises: FaitCite[] = [];
+  const manquants: string[] = [];
+  for (const c of requis) {
+    const f = tous.get(c);
+    if (!f) { manquants.push(c); continue; }
+    if (perime(f)) {
+      lignes.push(`· ${c} : périmé (dernier calcul le ${f.maj_le.slice(0, 10)}, valeur non reprise)`);
+      manquants.push(`${c} (périmé)`);
+      continue;
+    }
+    utilises.push(f);
+    lignes.push(`· ${c} : ${valeurLisible(f)} (${f.statut}, source ${f.source}, mis à jour ${f.maj_le.slice(0, 10)})`);
+    if (f.statut === 'manquant') manquants.push(c);
+  }
+  const texte = [ENTETE[intention] + ' :', ...lignes, ...calculs(intention, frais),
     ...(manquants.length ? [`Données manquantes : ${manquants.join(', ')}. Réponse incomplète.`] : [])].join('\n');
   return { intention, texte, faits: utilises.map(f => f.id), manquants };
 }
@@ -161,10 +196,14 @@ export type BlocMatin = {
   disponiblePrudentMinor: number | null;
   provisionUrssafMinor: number | null;
   budgetAchatMinor: number | null;
-  rupturesImminentes: number;
-  stocksDormants: number;
+  /** null si le fait est absent ou périmé (7/12 : avant, 0 par défaut, contre la règle « jamais 0 »). */
+  rupturesImminentes: number | null;
+  stocksDormants: number | null;
   anomaliesOuvertes: { haute: number; moyenne: number };
+  /** Clés sans valeur utilisable : absentes, « manquant », ou périmées (voir `perimes`). */
   manquants: string[];
+  /** Clés dont le dernier calcul a plus de 36 heures (additif, 7/12) : aussi dans `manquants`. */
+  perimes?: string[];
   /* Champs ajoutés le 7/12/2026 (additifs, contrat v1 inchangé) : S01, S05, S06, S10. */
   capitalStockMinor?: number | null;
   stockDormantMinor?: number | null;
@@ -179,20 +218,24 @@ export type BlocMatin = {
 };
 
 /** Bloc fourni à Growth pour le rapport unique du matin : agrégats seulement, aucune donnée personnelle. */
-export function blocMatin(jour: string, faits: Map<string, FaitCite>, compteurs: { ruptures: number; dormants: number; anomaliesHautes: number; anomaliesMoyennes: number }): BlocMatin {
-  const ok = (c: string) => { const f = faits.get(c); return f && f.statut !== 'manquant' ? f : null; };
+export function blocMatin(jour: string, faits: Map<string, FaitCite>, compteurs: { anomaliesHautes: number; anomaliesMoyennes: number }, maintenant: Date): BlocMatin {
+  const perime = (f: FaitCite) => f.statut !== 'manquant' && estPerime(f, maintenant);
+  const ok = (c: string) => { const f = faits.get(c); return f && f.statut !== 'manquant' && !perime(f) ? f : null; };
   const v = (c: string) => ok(c)?.minor ?? null;
   const q = (c: string) => { const x = ok(c)?.quantite; return x == null ? null : Number(x); };
   const cles = ['ventes.ca.veille', 'ventes.ca.mois', 'resultat.contribution.mois', 'tresorerie.disponible_prudent', 'cotisations.provision', 'achats.budget'];
   const montants = ['stock.capital_par_age', 'stock.valeur_dormante_60j', 'stock.valeur_risque_peremption', 'tresorerie.banque_releve', 'compta.resultat_odoo'];
   const mesures = ['stock.lancements_epuises', 'rentabilite.couverture_commandes', 'transport.entrant.taux_port_reel'];
+  // Comptes de produits lus dans les faits, comme le reste : absent ou périmé → null, jamais 0.
+  const comptes = ['stock.ruptures_imminentes', 'stock.dormants_60j'];
   return {
     jour,
     caVeilleMinor: v(cles[0]), caMoisMinor: v(cles[1]), contributionMoisMinor: v(cles[2]),
     disponiblePrudentMinor: v(cles[3]), provisionUrssafMinor: v(cles[4]), budgetAchatMinor: v(cles[5]),
-    rupturesImminentes: compteurs.ruptures, stocksDormants: compteurs.dormants,
+    rupturesImminentes: q(comptes[0]), stocksDormants: q(comptes[1]),
     anomaliesOuvertes: { haute: compteurs.anomaliesHautes, moyenne: compteurs.anomaliesMoyennes },
-    manquants: [...cles, ...montants].filter(c => v(c) === null).concat(mesures.filter(c => q(c) === null)),
+    manquants: [...cles, ...montants].filter(c => v(c) === null).concat([...mesures, ...comptes].filter(c => q(c) === null)),
+    perimes: [...cles, ...montants, ...mesures, ...comptes].filter(c => { const f = faits.get(c); return !!f && perime(f); }),
     capitalStockMinor: v(montants[0]), stockDormantMinor: v(montants[1]), risquePeremptionMinor: v(montants[2]),
     soldeBanqueMinor: v(montants[3]), resultatOdooMinor: v(montants[4]),
     lancementsEpuises: q(mesures[0]), couvertureContributionPct: q(mesures[1]), tauxPortEntrantPct: q(mesures[2]),

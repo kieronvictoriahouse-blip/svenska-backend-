@@ -173,6 +173,11 @@ test('S01 : intervalles sans chevauchement, publication inconnue, cas « Kaviar 
   const e = dis.ecoulement([{ ref: 'L1', jour: '2026-11-20', quantite: 4 }], [{ jour: '2026-11-20', quantite: 4 }], dispo);
   assert.equal(e[0].censure, true);
   assert.equal(e[0].tauxBorneBasseJour, 4);
+  // Lot de 2 unités parti le jour même : trop petit pour conclure (seuil 3, contre-revue Growth du 7/12).
+  const petit = dis.ecoulement([{ ref: 'L2', jour: '2026-11-20', quantite: 2 }], [{ jour: '2026-11-20', quantite: 2 }], dispo);
+  assert.equal(petit[0].censure, false);
+  assert.equal(petit[0].tauxBorneBasseJour, null);
+  assert.equal(dis.ecoulement([{ ref: 'L3', jour: '2026-11-20', quantite: 3 }], [{ jour: '2026-11-20', quantite: 3 }], dispo)[0].censure, true);
   // Écoulement normal sur deux lots, premier entré premier sorti.
   const dispo2 = new Set(['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-05', '2026-11-08']);
   const e2 = dis.ecoulement(
@@ -360,7 +365,7 @@ test('S13 : intention reconnue, réponse citant ses faits, manque déclaré ; bl
   const r2 = dir.repondre('investir', faits);
   assert.deepEqual(r2.manquants, ['tresorerie.disponible_prudent', 'achats.budget']);
   assert.match(r2.texte, /incomplète/);
-  const b = dir.blocMatin('2026-12-07', new Map(faits.map(f => [f.cle, f])), { ruptures: 3, dormants: 5, anomaliesHautes: 4, anomaliesMoyennes: 6 });
+  const b = dir.blocMatin('2026-12-07', new Map(faits.map(f => [f.cle, f])), { anomaliesHautes: 4, anomaliesMoyennes: 6 }, new Date('2026-12-07T05:00:00Z'));
   assert.equal(b.provisionUrssafMinor, 31868);
   assert.equal(b.caVeilleMinor, null);
   assert.ok(b.manquants.includes('ventes.ca.veille'));

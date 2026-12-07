@@ -112,8 +112,8 @@ function Synthese({ d }: { d: any }) {
             <div>CA du mois<br /><b>{eurMinor(bloc.caMoisMinor)}</b></div>
             <div>Provision URSSAF<br /><b>{eurMinor(bloc.provisionUrssafMinor)}</b></div>
             <div>Budget d’achat<br /><b>{eurMinor(bloc.budgetAchatMinor)}</b></div>
-            <div>Ruptures imminentes<br /><b>{bloc.rupturesImminentes}</b></div>
-            <div>Stocks dormants (60 j)<br /><b>{bloc.stocksDormants}</b></div>
+            <div>Ruptures imminentes<br /><b>{bloc.rupturesImminentes == null ? 'manquant' : bloc.rupturesImminentes}</b></div>
+            <div>Stocks dormants (60 j)<br /><b>{bloc.stocksDormants == null ? 'manquant' : bloc.stocksDormants}</b></div>
             <div>Anomalies hautes / moyennes<br /><b>{bloc.anomaliesOuvertes?.haute} / {bloc.anomaliesOuvertes?.moyenne}</b></div>
             {'capitalStockMinor' in bloc && <>
               <div>Capital en stock<br /><b>{eurMinor(bloc.capitalStockMinor)}</b> <Badge tone="amber">estimé</Badge></div>
@@ -125,6 +125,7 @@ function Synthese({ d }: { d: any }) {
             </>}
           </div>
           {bloc.manquants?.length > 0 && <p style={{ fontSize: 12, color: T.text3 }}>Manquants : {bloc.manquants.join(', ')}</p>}
+          {bloc.perimes?.length > 0 && <p style={{ fontSize: 12, color: T.text3, margin: '0 0 6px' }}>Périmés (dernier calcul de plus de 36 h, tâche à vérifier) : {bloc.perimes.join(', ')}</p>}
           {bloc.estimes?.length > 0 && <p style={{ fontSize: 12, color: T.text3, margin: 0 }}>Estimations (pas de la comptabilité) : {bloc.estimes.join(', ')}</p>}
         </Carte>
       )}

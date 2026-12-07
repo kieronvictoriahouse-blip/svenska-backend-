@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { estReponse, garde, reponse } from '@/lib/supply/api';
+import { REGLE_VERSION } from '@/lib/supply/commun';
 import { supplyDb, toutLire, verifier } from '@/lib/supply/db';
 import { TACHES_SUPPLY, validerTaches } from '@/lib/supply/interfaces/orchestrateur';
 import { verifierRegistre } from '@/lib/supply/taches';
@@ -16,7 +17,8 @@ export async function GET(req: NextRequest) {
     const [sources, parametres, faits, anomalies, tresorerie, dispo, scenarios, propositions, hypotheses, rapport] = await Promise.all([
       supplyDb().from('sources').select('code, systeme, etat, fiabilite_defaut').eq('boutique_id', b).order('code'),
       supplyDb().from('parametres').select('cle, valeur').eq('boutique_id', b).order('cle'),
-      supplyDb().from('faits').select('id, domaine, cle, montant_minor, quantite, statut, fiabilite, source, periode_debut, periode_fin, detail, maj_le').eq('boutique_id', b).order('domaine').order('cle'),
+      supplyDb().from('faits').select('id, domaine, cle, montant_minor, quantite, statut, fiabilite, source, periode_debut, periode_fin, detail, maj_le')
+        .eq('boutique_id', b).eq('regle_version', REGLE_VERSION).order('domaine').order('cle'),
       supplyDb().from('anomalies').select('id, cle, type, gravite, objet, montant_minor, preuve, etat, explication, vue_premiere, vue_derniere')
         .eq('boutique_id', b).in('etat', ['ouverte', 'expliquee']).order('vue_derniere', { ascending: false }).limit(200),
       supplyDb().from('tresorerie_instantanes').select('*').eq('boutique_id', b).order('au', { ascending: false }).limit(1),
