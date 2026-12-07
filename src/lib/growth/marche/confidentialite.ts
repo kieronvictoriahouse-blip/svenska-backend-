@@ -15,8 +15,9 @@
        carte. Un code-barres aussi : perte acceptée.
    Un nom de personne ne se reconnaît pas ainsi : le formulaire ne
    demande qu'un nom de produit. La règle reste plus stricte que celle
-   de la passerelle IA (Growth, `src/lib/ia/confidentialite.ts`), qui
-   laisse passer un numéro sans séparateur ni indicatif.
+   de la passerelle IA (Growth, `src/lib/ia/confidentialite.ts`) : celle-ci
+   laisse passer, par exemple, un numéro international écrit sans « + »
+   ni « 00 » (46701234567) ou un IBAN en minuscules (vérifié le 7/12).
    ═══════════════════════════════════════════════════════════════ */
 
 /** Vrai si le texte peut être gardé tel quel ; faux s'il faut écarter la ligne. */
