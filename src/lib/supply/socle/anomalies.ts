@@ -127,7 +127,9 @@ export function soldeBancaire(livreMinor: number, releveMinor: number, auJour: s
 
 export type ProduitControle = {
   id: string; sku: string | null; ean: string | null; actif: boolean;
-  coutEur: number | null; poidsTexte: string | null;
+  coutEur: number | null;
+  /** Poids logistique calculé par la base (products.poids_brut_g, lu par poidsBrutGrammes) ; null s'il n'y en a pas. */
+  poidsBrutG: number | null;
 };
 
 const enGrammes = (n: number, unite: string) => {
@@ -135,7 +137,10 @@ const enGrammes = (n: number, unite: string) => {
   return u === 'kg' || u === 'l' ? n * 1000 : u === 'cl' ? n * 10 : n;
 };
 
-/** Poids net en grammes depuis le texte du catalogue (« 155 g », « 1,2 kg », « 33 cl »),
+/** Repli seulement : le poids d'un produit est products.poids_brut_g, calculé par la base
+ *  (migration 20261207200000, une seule méthode, décision du titulaire du 07/12/2026).
+ *  Lecture d'un texte de poids gardée pour une ligne qui n'a que ce texte (tournée, poidsPanier).
+ *  Poids net en grammes depuis le texte du catalogue (« 155 g », « 1,2 kg », « 33 cl »),
  *  lots compris (« 16x22g », « 16 st × 22 g », « 3 × 6 × 40 g », « 22 g × 16 » : poids du lot entier).
  *  Null si illisible, ou si un nombre de pièces précède le poids sans multiplicateur lisible
  *  (« 16 sachets de 22 g », « 6-pack 40 g ») : mieux vaut « à vérifier » que le poids d'une unité
@@ -168,7 +173,8 @@ export function produitsIncomplets(produits: ProduitControle[]): Anomalie[] {
   const actifs = produits.filter(p => p.actif);
   const groupes: Array<[string, string, ProduitControle[], 'haute' | 'moyenne' | 'basse']> = [
     ['produit_sans_cout', 'Produits actifs sans coût d’achat : leur marge est inconnue', actifs.filter(p => !(p.coutEur && p.coutEur > 0)), 'haute'],
-    ['produit_sans_poids', 'Produits actifs sans poids lisible : transport non calculable', actifs.filter(p => poidsNetGrammes(p.poidsTexte) === null), 'moyenne'],
+    // Sans poids logistique de la base (fiche illisible, ambiguë ou vide) : colis et tournées au poids de repli, à corriger.
+    ['produit_sans_poids', 'Produits actifs sans poids logistique lisible : transport estimé au poids de repli', actifs.filter(p => !(p.poidsBrutG && p.poidsBrutG > 0)), 'moyenne'],
     ['produit_sans_ean', 'Produits actifs sans EAN : scan et prix fournisseurs impossibles', actifs.filter(p => !p.ean), 'basse'],
     ['produit_sans_sku', 'Produits actifs sans référence interne', actifs.filter(p => !p.sku), 'basse'],
   ];

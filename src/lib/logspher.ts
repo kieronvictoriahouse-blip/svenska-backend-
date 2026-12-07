@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabase';
 import { round2, tauxBce, contreValeurEur, versMinor } from '@/lib/devise';
 import { origineTransportOffresRecette } from '@/lib/conversion/catalogue-offres';
+import { poidsBrutGrammes } from '@/lib/quantites';
 
 const API_URL = process.env.LOGSPHER_API_URL || 'https://upelgo.com';
 
@@ -166,12 +167,26 @@ export interface LogspherLabelResult {
 
    On declare desormais le poids reel du catalogue. Sous-declarer serait
    pire que sur-declarer — le transporteur repese et facture un
-   ajustement — d'ou la tare d'emballage et l'arrondi au dessus. */
+   ajustement — d'ou la tare d'emballage et l'arrondi au dessus.
+
+   Poids d'un produit : le poids logistique calculé par la base
+   (products.poids_brut_g, migration 20261207200000 : une seule méthode
+   pour la fiche, Merchant, Supply et Conversion, décision du titulaire du
+   07/12/2026). Un lot y vaut son poids entier (« 16x22g » = 352 g, un
+   pack sans poids = somme de ses composants). Seulement quand la base n'en
+   donne pas (fiche illisible, ambiguë ou sans poids, signalée par
+   l'anomalie Supply « produit_sans_poids ») : l'ancienne lecture du texte,
+   puis 150 g. Jamais 0. */
 // Carton + calage. Réglable (LOGSPHER_TARE_G) une fois un carton type pesé.
 const TARE_EMBALLAGE_G = Number(process.env.LOGSPHER_TARE_G) || 200;
 const POIDS_INCONNU_G  = 150;   // produit sans poids renseigne
 
-/** « 78g », « 150 g », « 16x22g » → grammes. 0 si illisible. */
+/** Poids d'un produit pour le colis, en grammes : poids_brut_g de la base, sinon repli (ancienne lecture, puis 150 g). */
+export function poidsProduitColis(p: { weight?: string | null; poids_brut_g?: number | string | null } | null | undefined): number {
+  return poidsBrutGrammes(p) ?? (poidsEnGrammes(p?.weight) || POIDS_INCONNU_G);
+}
+
+/** Repli seulement (voir poidsProduitColis). « 78g », « 150 g » → grammes ; « 16x22g » → 22 (poids d'une unité). 0 si illisible. */
 export function poidsEnGrammes(brut: string | null | undefined): number {
   const t = String(brut || '').trim().toLowerCase().replace(/^\d+\s*[x×]\s*/, '');
   const m = t.match(/([\d.,]+)\s*(kg|g)?/);
@@ -186,8 +201,8 @@ async function poidsDuColis(lines: Array<{ qty?: number; [k: string]: any }>): P
   const ids = Array.from(new Set((lines || []).map(l => l.product_id || l.id).filter(Boolean)));
   const poidsParId: Record<string, number> = {};
   if (ids.length) {
-    const { data } = await supabaseAdmin.from('products').select('id,weight').in('id', ids);
-    for (const p of (data || [])) poidsParId[p.id] = poidsEnGrammes(p.weight);
+    const { data } = await supabaseAdmin.from('products').select('id,weight,poids_brut_g').in('id', ids);
+    for (const p of (data || [])) poidsParId[p.id] = poidsProduitColis(p);
   }
   let total = 0;
   for (const l of (lines || [])) {

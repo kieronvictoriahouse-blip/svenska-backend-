@@ -3,6 +3,7 @@ import { jourDe } from '@/lib/growth/moteurs/pie/commun';
 import type { ContexteTache, Tache } from '@/lib/growth/types';
 import { categoriser } from '@/lib/mouvements';
 import { lireMouvementsStripe, soldeStripeAu } from '@/lib/odoo/stripe-mouvements';
+import { poidsBrutGrammes } from '@/lib/quantites';
 import { netEurCommande } from '@/lib/seuil-ue';
 import { supabaseAdmin } from '@/lib/supabase';
 import { type Anomalie, ajouterJours, cleAnomalie, ecartJours, estime, manquant, reel, REGLE_VERSION, type Valeur, versMinor } from '../commun';
@@ -162,7 +163,7 @@ const faitsEtAnomalies: Tache = async (ctx) => {
   const anomalies: Anomalie[] = [];
   anomalies.push(...produitsIncomplets(produits.map((p: any) => ({
     id: p.id, sku: p.sku || null, ean: p.ean || null, actif: !!p.is_active,
-    coutEur: Number(p.cost_price) > 0 ? Number(p.cost_price) : null, poidsTexte: p.weight ?? null,
+    coutEur: Number(p.cost_price) > 0 ? Number(p.cost_price) : null, poidsBrutG: poidsBrutGrammes(p),
   }))));
   const cout = new Map<string, number | null>(produits.map((p: any) => [p.id, Number(p.cost_price) > 0 ? Number(p.cost_price) : null]));
   const mvts: MouvementStock[] = mouvements.filter((m: any) => m.product_id).map((m: any) => ({

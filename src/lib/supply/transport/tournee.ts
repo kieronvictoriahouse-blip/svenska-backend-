@@ -11,9 +11,12 @@ import { poidsNetGrammes } from '../socle/anomalies';
      (grille FedEx/UBT : 31,70 € par colis de 29 kg) ;
    · emballage par colis.
 
-   Poids : poids NET du catalogue (« 155 g ») × coefficient d'emballage,
-   statut « estimé » tant que rien n'a été pesé. Sans poids lisible, on
-   retombe sur un ratio kg par euro de marchandise, statut « hypothèse ».
+   Poids : poids logistique de la base (products.poids_brut_g, une seule
+   méthode, décision du titulaire du 07/12/2026) × coefficient
+   d'emballage, statut « estimé » tant que rien n'a été pesé. Une ligne qui
+   n'a que son texte de poids est lue par poidsNetGrammes (repli). Sans
+   poids lisible, on retombe sur un ratio kg par euro de marchandise,
+   statut « hypothèse ».
    Palette : calculée seulement si un tarif palette existe ; sinon
    « manquant », jamais inventée.
    ═══════════════════════════════════════════════════════════════ */
@@ -39,18 +42,19 @@ export const PARAMS_DEFAUT: ParamsTournee = {
   tarifColisEur: 31.7,      // grille FedEx/UBT, audit approvisionnement
   kgMaxColis: 29,
   emballageParColisEur: 2,  // hypothèse : carton + calage, à remplacer par le réel
-  coefEmballage: 1.15,      // hypothèse : poids emballé = 115 % du poids net
+  coefEmballage: 1.15,      // hypothèse : poids emballé = 115 % du poids de la fiche (poids_brut_g : poids indiqué, sans le carton d'expédition)
   kgParEurRepli: 0.12,      // modèle Excel h_KgParEur
   tarifPalette: null,       // aucun devis palette : manquant
 };
 
-export type LignePanier = { quantite: number; poidsTexte: string | null; valeurEur: number };
+/** poidsBrutG : products.poids_brut_g (poidsBrutGrammes) ; poidsTexte : lu seulement s'il n'y en a pas. */
+export type LignePanier = { quantite: number; poidsBrutG?: number | null; poidsTexte: string | null; valeurEur: number };
 
 /** Poids expédié estimé d'un panier, avec la part pesée par règle et la part au ratio de repli. */
 export function poidsPanier(lignes: LignePanier[], p: ParamsTournee = PARAMS_DEFAUT) {
   let kg = 0, kgRepli = 0, valeurRepli = 0;
   for (const l of lignes) {
-    const g = poidsNetGrammes(l.poidsTexte);
+    const g = l.poidsBrutG && l.poidsBrutG > 0 ? l.poidsBrutG : poidsNetGrammes(l.poidsTexte);
     if (g !== null) kg += l.quantite * g * p.coefEmballage / 1000;
     else { valeurRepli += l.valeurEur; kgRepli += l.valeurEur * p.kgParEurRepli; }
   }

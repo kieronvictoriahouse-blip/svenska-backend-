@@ -90,12 +90,14 @@ test('S00 : poids net lisible, produits incomplets, stock sans pièce valorisé 
   assert.equal(ano.poidsNetGrammes('6-pack 40 g'), null);
   assert.equal(ano.poidsNetGrammes('1 st 150 g'), 150, 'une seule pièce : son poids');
   const inc = ano.produitsIncomplets([
-    { id: '1', sku: 'A', ean: '7300000000001', actif: true, coutEur: 1, poidsTexte: '100 g' },
-    { id: '2', sku: null, ean: null, actif: true, coutEur: null, poidsTexte: 'paquet' },
-    { id: '3', sku: null, ean: null, actif: false, coutEur: null, poidsTexte: null },
+    { id: '1', sku: 'A', ean: '7300000000001', actif: true, coutEur: 1, poidsBrutG: 100 },
+    { id: '2', sku: null, ean: null, actif: true, coutEur: null, poidsBrutG: null },
+    { id: '3', sku: null, ean: null, actif: false, coutEur: null, poidsBrutG: null },
   ]);
   assert.deepEqual(inc.map(a => [a.type, a.preuve.nombre]).sort(),
     [['produit_sans_cout', 1], ['produit_sans_ean', 1], ['produit_sans_poids', 1], ['produit_sans_sku', 1]]);
+  // Le poids logistique vient de la base (poids_brut_g) : 0 compte comme absent.
+  assert.equal(ano.produitsIncomplets([{ id: '4', sku: 'B', ean: '7300000000002', actif: true, coutEur: 1, poidsBrutG: 0 }])[0].type, 'produit_sans_poids');
   const sp = ano.mouvementsSansPiece([
     { id: 'm1', productId: 'p1', jour: '2026-11-25', delta: 2, categorie: 'autre', reference: null },
     { id: 'm2', productId: 'p2', jour: '2026-11-26', delta: -3, categorie: 'inventaire', reference: null },
@@ -331,6 +333,10 @@ test('S04 et S05 : change réalisé, coût rendu, tournée de 750 €', () => {
   const pp = tou.poidsPanier([{ quantite: 10, poidsTexte: '200 g', valeurEur: 20 }, { quantite: 1, poidsTexte: null, valeurEur: 50 }]);
   assert.ok(Math.abs(pp.kgRegle - 2.3) < 1e-9);
   assert.equal(pp.statut, 'hypothese');
+  // Poids de la base d'abord (« 16x22g » = 352 g), le texte seulement sans lui.
+  const pb = tou.poidsPanier([{ quantite: 2, poidsBrutG: 352, poidsTexte: '22 g', valeurEur: 6 }, { quantite: 1, poidsBrutG: null, poidsTexte: '200 g', valeurEur: 3 }]);
+  assert.ok(Math.abs(pb.kgRegle - (2 * 352 + 200) * 1.15 / 1000) < 1e-9);
+  assert.equal(pb.statut, 'estime');
   const pal = tou.coutTournee(2500, 300, { ...tou.PARAMS_DEFAUT, tarifPalette: { eur: 180, kgMax: 500 } });
   assert.equal(pal.palette.moinsCher, 'palette');
 });
