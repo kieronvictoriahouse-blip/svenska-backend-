@@ -129,6 +129,15 @@ export function controleReformulation(calcule: string, reformule: string): strin
 export type Reformulation = { texte: string; ia: boolean; coutUsd: number; motif?: string };
 
 /**
+ * Type d'une exception, jamais son message : le motif sort en ia_motif, et un
+ * message pourrait citer une clé ou une donnée (remarque Growth et Conversion du 7/12).
+ */
+export function typeErreur(e: unknown): string {
+  const nom = e instanceof Error ? e.name : typeof e;
+  return /^[A-Za-z]{1,40}$/.test(nom) ? nom : 'Error';
+}
+
+/**
  * Reformule une réponse déjà calculée. Sans passerelle, sur refus, délai,
  * erreur ou contrôle manqué : le texte calculé, tel quel. Le coût d'une
  * reformulation refusée au contrôle reste compté (l'appel a eu lieu).
@@ -162,7 +171,7 @@ export async function reformuler(p: PasserelleIA, texteCalcule: string, donnees:
     const refus = controleReformulation(source, rep.texte);
     if (refus) return calcule(`contrôle : ${refus}`, rep.coutUsd);
     return { texte: rep.texte.trim(), ia: true, coutUsd: rep.coutUsd };
-  } catch (e: any) {
-    return calcule(`erreur : ${String(e?.message || e).slice(0, 120)}`);
+  } catch (e) {
+    return calcule(`erreur : ${typeErreur(e)}`);
   }
 }
