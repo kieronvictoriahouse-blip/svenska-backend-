@@ -5,10 +5,13 @@ import { TACHES_PIE } from './pie';
 import { TACHES_RET } from './ret';
 import { TACHES_PANIERS } from './paniers';
 import { TACHES_MIE } from '../marche/taches';
+import { TACHES_VEILLE } from '../marche/veille/taches';
 
 /* Registre des tâches de l'orchestrateur, par code (growth.jobs.code).
    Chaque moteur ajoute UNE ligne d'import et UNE ligne d'étalement ;
-   la ligne correspondante de growth.jobs vient de sa migration. */
+   la ligne correspondante de growth.jobs vient de sa migration.
+   MIE : deux lignes, car la veille (mie.veille, mie.veille_rapport) importe
+   marche/taches ; marche/taches ne doit donc pas l'importer en retour. */
 export const TACHES: Record<string, Tache> = {
   ...TACHES_ORC,
   ...TACHES_SOURCES,
@@ -16,4 +19,5 @@ export const TACHES: Record<string, Tache> = {
   ...TACHES_RET,
   ...TACHES_PANIERS,
   ...TACHES_MIE,
+  ...TACHES_VEILLE,
 };
