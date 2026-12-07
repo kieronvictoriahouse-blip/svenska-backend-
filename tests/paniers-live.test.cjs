@@ -27,13 +27,14 @@ const op = (o = {}) => ({
 });
 const fiche = () => ({ nom: 'Daim', photo: '/img/daim.jpg' });
 
-test('états : mêmes seuils que l’ancien écran, puis en sommeil et abandonné', () => {
+test('états : libellés et seuils de l’ancien écran (c08fe6a), à l’identique', () => {
   const p = (min, extra = {}) => ({ ...lib.depuisOperationnel(op({ modifie_le: il_y_a(min) }), fiche), ...extra });
   assert.equal(lib.etat(p(2), T0).label, 'Actif maintenant');
   assert.equal(lib.etat(p(2), T0).vivant, true);
   assert.equal(lib.etat(p(30), T0).label, 'Actif récemment');
-  assert.equal(lib.etat(p(180), T0).label, 'En sommeil');
-  assert.equal(lib.etat(p(25 * 60), T0).label, 'Abandonné');
+  assert.equal(lib.etat(p(180), T0).label, 'Inactif', 'consigne du 7/12 : plus de « En sommeil »');
+  assert.equal(lib.etat(p(25 * 60), T0).label, 'Inactif', 'ni d’« Abandonné » pour un panier ouvert');
+  assert.equal(lib.etat(p(25 * 60), T0).tone, 'gray');
   assert.equal(lib.etat(p(10, { statut: 'paiement' }), T0).label, 'Au paiement');
   assert.equal(lib.etat(p(90, { statut: 'paiement' }), T0).label, 'Paiement abandonné');
   const c = (status) => lib.depuisCommande(commandeWeb({ status }));
@@ -221,6 +222,36 @@ test('route : mode « accord » → seulement la base accord ; période bornée 
   const r7 = await (await mod.GET(requete(168))).json();
   assert.equal(r7.heures, 168);
   delete process.env.PANIERS_OP_MODE;
+});
+
+test('carte : « Visiteur » + 6 caractères ; numéro de commande seulement une fois payée', () => {
+  const accord = lib.depuisOperationnel(op(), fiche);
+  assert.equal(accord.visiteur, 'abcdef', 'fragment de l’identifiant aléatoire du panier, comme avant');
+  const enAttente = lib.depuisCommande(commandeWeb({ status: 'pending' }));
+  const payee = lib.depuisCommande(commandeWeb({ status: 'paid' }));
+  assert.match(enAttente.visiteur, /^[0-9a-f]{6}$/);
+  assert.equal(enAttente.visiteur, payee.visiteur, 'empreinte stable d’une même commande');
+  const a = lib.empreinte('paniers-live|SD-0400'); const b = lib.empreinte('paniers-live|SD-0401');
+  assert.notEqual(a, b);
+  assert.notEqual(a.slice(2), b.slice(2), 'deux numéros qui se suivent : empreintes sans partie commune visible');
+  assert.ok(!enAttente.visiteur.includes('0400'));
+  assert.ok(!lib.etat(enAttente, T0).label.includes('SD-0400'), 'paiement non terminé : aucun numéro');
+  assert.ok(lib.etat(payee, T0).label.includes('SD-0400'), 'payée : numéro sur la pastille, comme avant');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const page = fs.readFileSync(path.join(__dirname, '..', 'src/app/admin/paniers-live/page.tsx'), 'utf8');
+  assert.doesNotMatch(page, /order_number/, 'l’écran n’affiche un numéro que par la pastille');
+  assert.match(page, /Visiteur \{p\.visiteur\}/);
+  assert.doesNotMatch(page, /pc-mvts|className="pu"/, 'ni ligne d’ajouts ni prix unitaire visibles : info-bulles seulement');
+});
+
+test('ajouts et retraits : résumés pour l’info-bulle, 12 au plus', () => {
+  const h = (iso) => iso.slice(11, 16);
+  const mv = Array.from({ length: 15 }, (_, i) => ({ t: `2026-12-07T10:${String(i).padStart(2, '0')}:00Z`, nom: 'Daim', d: i % 2 ? -1 : 1 }));
+  const r = lib.resumeMouvements(mv, h);
+  assert.ok(r.startsWith('Ajouts et retraits : 10:03 −1 Daim'));
+  assert.equal(r.split(', ').length, 12);
+  assert.equal(lib.resumeMouvements(null, h), '');
 });
 
 test('écran : n’écrit rien et ne parle à aucun moteur', () => {

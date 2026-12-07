@@ -2,14 +2,22 @@
 import { useCallback, useEffect, useState } from 'react';
 import { adminFetch } from '@/lib/auth-client';
 import { T, BADGE, eur } from '@/lib/admin-theme';
-import { etat, type PanierLive } from '@/lib/paniers-live';
+import { etat, resumeMouvements, type PanierLive } from '@/lib/paniers-live';
 
 /* ═══════════════════════════════════════════════════════════════
    PANIERS LIVE  ·  /admin/paniers-live
 
-   L'ancien écran « Paniers en cours » (c08fe6a), restauré : même
-   présentation, mêmes chiffres en tête, mêmes filtres, même affichage
-   sur téléphone, rafraîchi toutes les 15 s.
+   L'ancien écran « Paniers en cours » (c08fe6a), à l'identique (consigne
+   du titulaire du 7/12, 14 h 38) : même présentation, mêmes chiffres en
+   tête, mêmes filtres, mêmes libellés, même carte (« Visiteur » + 6
+   caractères, articles en pastilles, prix à l'unité au survol), même
+   affichage sur téléphone, rafraîchi toutes les 15 s.
+
+   Écarts imposés par la loi, et eux seuls : ni appareil ni page consultée
+   (jamais collectés), et le numéro d'une commande n'apparaît qu'une fois
+   payée, comme avant. Les ajouts et retraits restent lisibles au survol
+   de l'heure. Une ligne sous les chiffres compte, sans détail, les
+   paniers des visiteurs sans accord.
 
    Panier par panier : les visiteurs qui ont donné leur accord, et tout
    panier arrivé à « Payer » (sa commande). Les autres visiteurs ne sont
@@ -38,7 +46,7 @@ function ilYa(iso: string, maintenant: number) {
   if (m < 60) return `il y a ${m} min`;
   const h = Math.floor(m / 60);
   if (h < 24) return `il y a ${h} h ${String(m % 60).padStart(2, '0')}`;
-  return new Date(iso).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return new Date(iso).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
 const heure = (iso: string) => new Date(iso).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -56,13 +64,9 @@ const CSS = `
   .pc-vivant .pc-point { animation: pc-pulse 1.6s ease-in-out infinite; }
   @keyframes pc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
   .pc-articles { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-  .pc-art { display: flex; align-items: center; gap: 8px; background: ${T.surfaceAlt}; border: 1px solid ${T.borderFaint2}; border-radius: 8px; padding: 4px 10px 4px 4px; font-size: 13px; max-width: 320px; }
+  .pc-art { display: flex; align-items: center; gap: 8px; background: ${T.surfaceAlt}; border: 1px solid ${T.borderFaint2}; border-radius: 8px; padding: 4px 10px 4px 4px; font-size: 13px; max-width: 280px; }
   .pc-art img, .pc-art .ph { width: 32px; height: 32px; object-fit: contain; border-radius: 6px; background: #F1EADC; flex-shrink: 0; }
   .pc-art span.n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .pc-art span.pu { color: ${T.text3}; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .pc-mvts { display: flex; gap: 6px 12px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: ${T.text3}; }
-  .pc-mvts .plus { color: ${BADGE.green.fg}; font-weight: 600; }
-  .pc-mvts .moins { color: ${BADGE.red.fg}; font-weight: 600; }
   .pc-total { font-size: 22px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
   .pc-filtres { display: flex; gap: 6px; }
   .pc-filtres button[aria-pressed="true"] { background: ${T.ink}; color: #fff; border-color: ${T.ink}; }
@@ -151,7 +155,7 @@ export default function PaniersLive() {
         {paniers.map(p => {
           const e = etat(p, maintenant);
           const ton = BADGE[e.tone];
-          const mvts = (p.mouvements || []).slice(-8);
+          const mvts = resumeMouvements(p.mouvements, heure);
           return (
             <div key={`${p.source}-${p.ref}`} className="sc-card pc-carte">
               <div style={{ minWidth: 0 }}>
@@ -159,32 +163,19 @@ export default function PaniersLive() {
                   <span className={`pc-pastille${e.vivant ? ' pc-vivant' : ''}`} style={{ background: ton.bg, color: ton.fg }}>
                     <span className="pc-point" aria-hidden="true" />{e.label}
                   </span>
-                  <span style={{ fontWeight: 600, color: T.ink }}>
-                    {p.commande ? `Commande ${p.commande.order_number}` : `Visiteur ${p.ref}`}
-                  </span>
+                  <span style={{ fontWeight: 600, color: T.ink }}>Visiteur {p.visiteur}</span>
                   {p.lang && p.lang !== 'fr' && <span>{p.lang.toUpperCase()}</span>}
-                  <span>· {p.commande ? `paiement commencé ${ilYa(p.created_at, maintenant)}` : ilYa(p.updated_at, maintenant)}</span>
-                  {!p.commande && (
-                    <span style={{ color: T.muted }}>· panier commencé {ilYa(p.created_at, maintenant)} ({heure(p.created_at)})</span>
-                  )}
+                  <span title={mvts || undefined}>· {ilYa(p.updated_at, maintenant)}</span>
+                  {!p.commande && <span style={{ color: T.muted }}>· panier commencé {ilYa(p.created_at, maintenant)}</span>}
                 </div>
                 <div className="pc-articles">
                   {p.items.map(a => (
-                    <div key={a.id} className="pc-art" title={`${a.qty} × ${a.name} — ${eur(a.price)} l’unité`}>
+                    <div key={a.id} className="pc-art" title={`${a.qty} × ${a.name} — ${eur(a.price)}`}>
                       {photo(a.photo) ? <img src={photo(a.photo)!} alt="" loading="lazy" /> : <span className="ph" />}
-                      <b>{a.qty}×</b><span className="n">{a.name}</span><span className="pu">{eur(a.price)}</span>
+                      <b>{a.qty}×</b><span className="n">{a.name}</span>
                     </div>
                   ))}
                 </div>
-                {mvts.length > 0 && (
-                  <div className="pc-mvts" aria-label="Ajouts et retraits">
-                    {mvts.map((m, i) => (
-                      <span key={`${m.t}-${i}`}>
-                        <span className={m.d > 0 ? 'plus' : 'moins'}>{m.d > 0 ? `+${m.d}` : m.d}</span> {m.nom || 'produit'} · {heure(m.t)}
-                      </span>
-                    ))}
-                  </div>
-                )}
               </div>
               <div>
                 <div className="pc-total">{eur(p.total)}</div>

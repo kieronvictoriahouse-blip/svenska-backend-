@@ -21,6 +21,10 @@ export type Mouvement = { t: string; nom: string | null; d: number };
 export type Commande = { order_number: string; status: string; total: number };
 export type PanierLive = {
   ref: string;
+  /** Ce que l'écran affiche après « Visiteur », comme l'ancien écran : 6 caractères
+   *  de l'identifiant aléatoire du panier, ou, pour une commande, une empreinte
+   *  de son numéro (jamais le numéro lui-même tant qu'elle n'est pas payée). */
+  visiteur: string;
   source: 'accord' | 'commande';
   items: Article[];
   nb: number;
@@ -50,8 +54,11 @@ const CAISSE = /^\[CAISSE\] (QR code|Carte sans contact \(Tap to Pay\))( · |$)/
 const nombre = (v: unknown) => Number(v) || 0;
 const arrondi = (n: number) => Math.round(n * 100) / 100;
 
-/** État affiché sur la pastille. Mêmes seuils que l'ancien écran pour
- *  « actif maintenant » (5 min) et « actif récemment » (1 h). */
+/** État affiché sur la pastille : libellés et seuils de l'ancien écran
+ *  (c08fe6a), à l'identique (consigne du titulaire du 7/12, 14 h 38) :
+ *  actif maintenant (5 min), actif récemment (1 h), puis inactif. Seul
+ *  ajout : « Remboursé », que l'ancien écran affichait à tort comme
+ *  « Paiement abandonné ». */
 export function etat(p: PanierLive, maintenant: number): { label: string; tone: Ton; vivant: boolean } {
   const min = (maintenant - Date.parse(p.updated_at)) / MIN;
   if (p.commande) {
@@ -66,8 +73,31 @@ export function etat(p: PanierLive, maintenant: number): { label: string; tone: 
   }
   if (min < 5) return { label: 'Actif maintenant', tone: 'green', vivant: true };
   if (min < 60) return { label: 'Actif récemment', tone: 'amber', vivant: false };
-  if (min < 24 * 60) return { label: 'En sommeil', tone: 'gray', vivant: false };
-  return { label: 'Abandonné', tone: 'red', vivant: false };
+  return { label: 'Inactif', tone: 'gray', vivant: false };
+}
+
+/** Empreinte courte et stable d'un numéro de commande (FNV-1a 32 bits), pour
+ *  l'afficher comme l'ancien écran affichait un fragment d'identifiant.
+ *  Ce n'est pas une protection : le numéro reste dans Commandes. Elle évite
+ *  seulement d'afficher ici le numéro d'un paiement non terminé. */
+export function empreinte(texte: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < texte.length; i++) {
+    h ^= texte.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  // Brassage final (murmur3) : deux numéros qui se suivent ne donnent pas deux empreintes voisines.
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return (h >>> 0).toString(16).padStart(8, '0').slice(0, 6);
+}
+
+/** Ajouts et retraits d'un panier sous accord, en une ligne (info-bulle de l'écran). */
+export function resumeMouvements(mouvements: Mouvement[] | null, heure: (iso: string) => string): string {
+  const m = (mouvements || []).slice(-12);
+  if (!m.length) return '';
+  return 'Ajouts et retraits : ' + m.map(x => `${heure(x.t)} ${x.d > 0 ? `+${x.d}` : `−${-x.d}`} ${x.nom || 'produit'}`).join(', ');
 }
 
 export type Fiche = { nom: string | null; photo: string | null };
@@ -81,6 +111,7 @@ export function depuisOperationnel(o: any, fiche: (id: string) => Fiche): Panier
   }).filter(a => a.qty > 0).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   return {
     ref: String(o?.panier_id ?? '').slice(0, 6),
+    visiteur: String(o?.panier_id ?? '').slice(0, 6),
     source: 'accord',
     items,
     nb: nombre(o?.nb),
@@ -129,6 +160,7 @@ export function depuisCommande(o: any): PanierLive | null {
   const total = o.currency && o.currency !== 'EUR' && o.total_eur != null ? nombre(o.total_eur) : nombre(o.total);
   return {
     ref: String(o.order_number || ''),
+    visiteur: empreinte('paniers-live|' + String(o.order_number || '')),
     source: 'commande',
     items,
     nb: items.reduce((s, a) => s + a.qty, 0),
