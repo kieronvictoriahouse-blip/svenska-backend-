@@ -7,14 +7,18 @@
 --
 -- Les positions calculées avec une marge C06 estimée perdent cette marge
 -- (origine « inconnue », montants vidés) plutôt que d'être présentées
--- comme « réelles ». Comme l'ancien code ne propose rien sans marge
--- connue, leur recommandation et ce qui en découle sont aussi remis à
--- zéro. Les opportunités déjà créées restent : elles portent leur
--- origine de marge.
+-- comme « réelles ». Comme l'ancien code sans marge connue : une baisse
+-- n'est plus proposée (« maintenir », prix proposé et effet vidés) ; une
+-- hausse reste proposée, sans seuil de volume ; « différenciation » et
+-- « à documenter » ne dépendent pas de la marge et restent. Chaque CASE
+-- lit l'ancienne valeur de la ligne. Les opportunités déjà créées
+-- restent : elles portent leur origine de marge.
 BEGIN;
 UPDATE growth.concurrence_positions
-   SET marge_source = 'inconnue', marge_unitaire_eur = NULL, marge_pct = NULL,
-       recommandation = 'maintenir', prix_propose_eur = NULL, seuil_volume_pct = NULL, effet_90j_eur = NULL,
+   SET marge_source = 'inconnue', marge_unitaire_eur = NULL, marge_pct = NULL, seuil_volume_pct = NULL,
+       recommandation   = CASE WHEN recommandation = 'baisse_possible' THEN 'maintenir' ELSE recommandation END,
+       prix_propose_eur = CASE WHEN recommandation = 'baisse_possible' THEN NULL ELSE prix_propose_eur END,
+       effet_90j_eur    = CASE WHEN recommandation = 'baisse_possible' THEN NULL ELSE effet_90j_eur END,
        details = details - 'marge_apres_eur' - 'taux_contribution'
  WHERE marge_source = 'estimee_c06';
 ALTER TABLE growth.concurrence_positions DROP CONSTRAINT IF EXISTS concurrence_positions_marge_source_check;

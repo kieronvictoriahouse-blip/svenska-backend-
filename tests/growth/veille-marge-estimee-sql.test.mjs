@@ -33,6 +33,10 @@ test('122 : « estimee_c06 » accepté, valeurs inconnues refusées, une seule c
   assert.equal(await contraintes(), 1, 'l’ancienne contrainte de 118 est remplacée, pas doublée');
   await position('2026-12-05', 'estimee_c06', 1.32, 'baisse_possible');
   await position('2026-12-06', 'reelle_c06', 1.32, 'baisse_possible');
+  // Recommandations qui ne dépendent pas (ou pas toutes) de la marge.
+  await position('2026-12-01', 'estimee_c06', 1.32, 'hausse_possible');
+  await position('2026-12-02', 'estimee_c06', 1.32, 'differenciation');
+  await position('2026-12-03', 'estimee_c06', 1.32, 'a_documenter');
   await assert.rejects(position('2026-12-07', 'devinee', 1), /check constraint/);
 });
 
@@ -51,10 +55,16 @@ test('122 : retour arrière (estimées → inconnue, proposition retirée), puis
   const lignes = (await db.query(`SELECT jour::text AS j, marge_source AS s, marge_unitaire_eur AS m, marge_pct AS p, recommandation AS r,
                                          prix_propose_eur AS pp, seuil_volume_pct AS sv, effet_90j_eur AS e, details AS d
                                     FROM growth.concurrence_positions WHERE product_id = $1 ORDER BY jour`, [produit])).rows;
-  const [est, reel] = lignes;
-  assert.deepEqual([est.j, est.s, est.m, est.p, est.r, est.pp, est.sv, est.e], ['2026-12-05', 'inconnue', null, null, 'maintenir', null, null, null],
-    'une marge estimée ne devient jamais « réelle », et rien n’est proposé sans marge connue');
+  const jour = j => lignes.find(l => l.j === j);
+  const [est, reel] = [jour('2026-12-05'), jour('2026-12-06')];
+  assert.deepEqual([est.s, est.m, est.p, est.r, est.pp, est.sv, est.e], ['inconnue', null, null, 'maintenir', null, null, null],
+    'une marge estimée ne devient jamais « réelle », et aucune baisse n’est proposée sans marge connue');
   assert.deepEqual(est.d, { motifs: [], median: 4 }, 'marge après et taux retirés, le reste des détails gardé');
+  // Comme l'ancien code : la hausse reste proposée (prix et effet), sans seuil de volume ; les autres ne bougent pas.
+  const hausse = jour('2026-12-01');
+  assert.deepEqual([hausse.s, hausse.m, hausse.r, Number(hausse.pp), hausse.sv, Number(hausse.e)], ['inconnue', null, 'hausse_possible', 3.9, null, -15]);
+  assert.deepEqual([jour('2026-12-02').r, jour('2026-12-03').r], ['differenciation', 'a_documenter'], 'indépendantes de la marge : gardées');
+  assert.ok(lignes.every(l => l.s !== 'estimee_c06'));
   assert.deepEqual([reel.j, reel.s, reel.r, reel.m === null, reel.d.marge_apres_eur], ['2026-12-06', 'reelle_c06', 'baisse_possible', false, 0.82], 'la réelle est intacte');
   await assert.rejects(position('2026-12-07', 'estimee_c06', 1), /check constraint/, 'contrainte de 118 rétablie');
   assert.equal(await contraintes(), 1);
