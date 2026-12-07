@@ -69,8 +69,12 @@ export type Ecoulement = { lot: string; recu: string; quantite: number; vendu: n
  * « available » entre la réception et le jalon (jour du jalon compris).
  * Un lot vendu à 100 % en un jour d'exposition ou moins est « censuré » :
  * la demande réelle était au moins quantité ÷ jours, et on ne sait pas de
- * combien elle dépassait ce plancher.
+ * combien elle dépassait ce plancher. Un lot de 1 ou 2 unités vendu le
+ * jour même ne dit presque rien de la demande : il n'est pas censuré
+ * (seuil de 3 unités, contre-revue Growth du 7/12 ; réglable ici).
  */
+export const CENSURE_MIN_UNITES = 3;
+
 export function ecoulement(lots: Lot[], ventes: Array<{ jour: string; quantite: number }>, joursDisponibles: Set<string>): Ecoulement[] {
   const ordre = [...lots].filter(l => l.quantite > 0).sort((a, b) => a.jour.localeCompare(b.jour) || a.ref.localeCompare(b.ref));
   const restes = ordre.map(l => ({ l, reste: l.quantite, vendu: 0, jalons: new Map<number, string>() }));
@@ -97,7 +101,7 @@ export function ecoulement(lots: Lot[], ventes: Array<{ jour: string; quantite: 
       return { pct, jour: j, joursCalendaires: j ? ecartJours(r.l.jour, j) : null, joursExposes: j ? exposes(r.l.jour, j) : null };
     });
     const fini = jalons[3];
-    const censure = fini.jour !== null && (fini.joursExposes ?? 99) <= 1;
+    const censure = fini.jour !== null && (fini.joursExposes ?? 99) <= 1 && r.l.quantite >= CENSURE_MIN_UNITES;
     return {
       lot: r.l.ref, recu: r.l.jour, quantite: r.l.quantite, vendu: r.vendu, jalons, censure,
       tauxBorneBasseJour: censure ? r.l.quantite / Math.max(1, fini.joursExposes || 1) : null,

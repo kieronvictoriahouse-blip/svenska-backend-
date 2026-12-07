@@ -266,7 +266,8 @@ test('assistant d’achat : file hors connexion idempotente, saisies conformes a
 
 test('registre : chaque tâche déclarée a sa fonction, au type Tache de Growth', () => {
   const stripeFactice = { getStripe: () => ({}) };
-  const idx = chargerTs('src/lib/supply/taches/index.ts', { ...doublures, '@/lib/stripe': stripeFactice });
+  // './supabase' : system-events.ts importe le client en relatif ; sans cette doublure, le test exigeait les variables Supabase (contre-revue Growth du 7/12).
+  const idx = chargerTs('src/lib/supply/taches/index.ts', { ...doublures, './supabase': doublures['@/lib/supabase'], '@/lib/stripe': stripeFactice });
   assert.deepEqual(idx.verifierRegistre(), []);
   for (const f of Object.values(idx.TACHES_SUPPLY_EXEC)) assert.equal(typeof f, 'function');
   assert.ok(idx.TACHES_SUPPLY_EXEC['supply.prix_fournisseurs'], 'S04 branché');

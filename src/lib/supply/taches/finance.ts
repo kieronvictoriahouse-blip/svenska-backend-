@@ -5,7 +5,7 @@ import { categoriser } from '@/lib/mouvements';
 import { lireMouvementsStripe, soldeStripeAu } from '@/lib/odoo/stripe-mouvements';
 import { netEurCommande } from '@/lib/seuil-ue';
 import { supabaseAdmin } from '@/lib/supabase';
-import { type Anomalie, ajouterJours, cleAnomalie, ecartJours, estime, manquant, reel, type Valeur, versMinor } from '../commun';
+import { type Anomalie, ajouterJours, cleAnomalie, ecartJours, estime, manquant, reel, REGLE_VERSION, type Valeur, versMinor } from '../commun';
 import { blocMatin, faitCite, type FaitCite } from '../direction/questions';
 import { budgetAchat } from '../achats/budget';
 import { ecrireAnomalies, ecrireFaits, type FaitNouveau, lireParametres, mesure, supplyDb, toutLire, verifier } from '../db';
@@ -352,16 +352,17 @@ const tresorerie: Tache = async (ctx) => {
 
 const blocRapportMatin: Tache = async (ctx) => {
   const auj = jourDe(ctx.maintenant);
+  // Faits de la version de règle courante seulement : une ancienne version ne doit pas se mêler au bloc (contre-revue Growth du 7/12).
   const [faits, anomalies] = await Promise.all([
-    toutLire((de, a) => supplyDb().from('faits').select('id, cle, montant_minor, quantite, statut, source, maj_le').eq('boutique_id', ctx.boutique).order('id').range(de, a), 'faits'),
+    toutLire((de, a) => supplyDb().from('faits').select('id, cle, montant_minor, quantite, statut, source, maj_le').eq('boutique_id', ctx.boutique)
+      .eq('regle_version', REGLE_VERSION).order('id').range(de, a), 'faits'),
     toutLire((de, a) => supplyDb().from('anomalies').select('gravite').eq('boutique_id', ctx.boutique).eq('etat', 'ouverte').order('id').range(de, a), 'anomalies'),
   ]);
   const parCle = new Map<string, FaitCite>(faits.map((f: any) => [f.cle, faitCite(f)]));
-  const quantite = (c: string) => Number(faits.find((f: any) => f.cle === c)?.quantite) || 0;
+  // Ruptures et dormants sont lus dans les faits par blocMatin : absents ou périmés → null, jamais 0.
   const bloc = blocMatin(auj, parCle, {
-    ruptures: quantite('stock.ruptures_imminentes'), dormants: quantite('stock.dormants_60j'),
     anomaliesHautes: anomalies.filter((a: any) => a.gravite === 'haute').length, anomaliesMoyennes: anomalies.filter((a: any) => a.gravite === 'moyenne').length,
-  });
+  }, ctx.maintenant);
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs: { manquants: bloc.manquants.length } };
   verifier(await supplyDb().from('rapports').upsert({ boutique_id: ctx.boutique, jour: auj, bloc, calcule_le: new Date().toISOString() }, { onConflict: 'boutique_id,jour' }), 'bloc du matin');
   return { statut: 'ok', compteurs: { manquants: bloc.manquants.length } };

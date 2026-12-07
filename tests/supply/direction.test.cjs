@@ -105,7 +105,7 @@ test('S13 : bloc du matin, champs additifs S01/S05/S06/S10, estimations signalé
     fait(5, 'rentabilite.couverture_commandes', null, 'reel', 0), fait(6, 'transport.entrant.taux_port_reel', null, 'reel', 14.9),
     fait(7, 'compta.resultat_odoo', -12000),
   ];
-  const b = dir.blocMatin('2026-12-07', new Map(faits.map(f => [f.cle, f])), { ruptures: 2, dormants: 40, anomaliesHautes: 1, anomaliesMoyennes: 0 });
+  const b = dir.blocMatin('2026-12-07', new Map(faits.map(f => [f.cle, f])), { anomaliesHautes: 1, anomaliesMoyennes: 0 }, new Date('2026-12-07T06:00:00Z'));
   assert.equal(b.capitalStockMinor, 412300);
   assert.equal(b.stockDormantMinor, 51000);
   assert.equal(b.soldeBanqueMinor, null, 'relevé non importé : inconnu, pas 0');
@@ -120,6 +120,57 @@ test('S13 : bloc du matin, champs additifs S01/S05/S06/S10, estimations signalé
   // Champs du contrat v1 toujours présents.
   for (const k of ['jour', 'caVeilleMinor', 'caMoisMinor', 'contributionMoisMinor', 'disponiblePrudentMinor', 'provisionUrssafMinor', 'budgetAchatMinor', 'rupturesImminentes', 'stocksDormants', 'anomaliesOuvertes', 'manquants']) assert.ok(k in b, k);
   assert.deepEqual(dir.faitCite({ id: 9, cle: 'x', montant_minor: '120', quantite: null, statut: 'reel', source: 's', maj_le: 'm' }).minor, 120);
+  // Ruptures et dormants absents : inconnus, jamais 0 (contre-revue Growth du 7/12).
+  assert.equal(b.rupturesImminentes, null);
+  assert.equal(b.stocksDormants, null);
+  assert.ok(b.manquants.includes('stock.ruptures_imminentes') && b.manquants.includes('stock.dormants_60j'));
+  assert.deepEqual(b.perimes, []);
+});
+
+test('S13 : fraîcheur, un fait de plus de 36 h devient « manquant (périmé) » (contre-revue Growth du 7/12)', () => {
+  const avec = (id, cle, minor, maj_le, quantite = null) => ({ ...fait(id, cle, minor, 'reel', quantite), maj_le });
+  const faits = [
+    avec(1, 'ventes.ca.mois', 312000, '2026-12-07T05:00:00Z'),
+    avec(2, 'tresorerie.disponible_prudent', 87600, '2026-12-05T05:00:00Z'), // 49 h : tâche en échec depuis deux jours
+    avec(3, 'cotisations.provision', 31868, '2026-12-05T19:00:00Z'), // 35 h : encore frais
+    avec(4, 'achats.budget', 20000, 'pas une date'),
+    avec(5, 'stock.ruptures_imminentes', null, '2026-12-07T05:00:00Z', 0),
+    avec(6, 'stock.dormants_60j', null, '2026-12-04T05:00:00Z', 12),
+    { ...fait(7, 'ventes.ca.veille', null, 'manquant'), maj_le: '2026-12-01T05:00:00Z' },
+  ];
+  const b = dir.blocMatin('2026-12-07', new Map(faits.map(f => [f.cle, f])), { anomaliesHautes: 0, anomaliesMoyennes: 0 }, new Date('2026-12-07T06:00:00Z'));
+  assert.equal(b.caMoisMinor, 312000);
+  assert.equal(b.disponiblePrudentMinor, null, 'dernière valeur non présentée comme celle du jour');
+  assert.equal(b.provisionUrssafMinor, 31868);
+  assert.equal(b.budgetAchatMinor, null, 'date illisible : périmé');
+  assert.equal(b.rupturesImminentes, 0, 'un compte à 0 reste 0');
+  assert.equal(b.stocksDormants, null);
+  assert.deepEqual(b.perimes, ['tresorerie.disponible_prudent', 'achats.budget', 'stock.dormants_60j']);
+  for (const c of b.perimes) assert.ok(b.manquants.includes(c), c);
+  assert.ok(b.manquants.includes('ventes.ca.veille') && !b.perimes.includes('ventes.ca.veille'), 'un manquant n’est pas « périmé »');
+  assert.ok(dir.estPerime({ maj_le: '2026-12-05T17:59:59Z' }, new Date('2026-12-07T06:00:00Z')));
+  assert.ok(!dir.estPerime({ maj_le: '2026-12-05T18:00:00Z' }, new Date('2026-12-07T06:00:00Z')), '36 h pile : encore frais');
+
+  // Réponses : même règle quand l'heure est donnée ; sans heure, comportement inchangé.
+  const r = dir.repondre('investir', faits, new Date('2026-12-07T06:00:00Z'));
+  assert.deepEqual(r.manquants, ['tresorerie.disponible_prudent (périmé)', 'achats.budget (périmé)']);
+  assert.deepEqual(r.faits, []);
+  assert.match(r.texte, /disponible_prudent : périmé \(dernier calcul le 2026-12-05, valeur non reprise\)/);
+  assert.doesNotMatch(r.texte, /876/);
+  const sansHeure = dir.repondre('investir', faits);
+  assert.deepEqual(sansHeure.faits, [2, 4]);
+  const u = dir.repondre('provision_urssaf', faits, new Date('2026-12-07T06:00:00Z'));
+  assert.deepEqual(u.faits, [3]);
+  assert.match(u.texte, /318,68/);
+});
+
+test('S13 : intention, « me verser » l’emporte sur « stock » (contre-revue Growth du 7/12)', () => {
+  assert.equal(dir.reconnaitre('Combien puis-je me verser sans toucher au stock ?'), 'se_verser');
+  assert.equal(dir.reconnaitre('Combien d’argent dort dans le stock ?'), 'stock_immobilise');
+  assert.equal(dir.reconnaitre('Quels produits arrêter parmi les stocks dormants ?'), 'stock_immobilise');
+  assert.equal(dir.reconnaitre('Puis-je rémunérer ma belle-mère ?'), 'remunerer_acheteuse');
+  assert.equal(dir.reconnaitre('Quel salaire puis-je me payer ?'), 'se_verser');
+  assert.equal(dir.reconnaitre('Que dois-je acheter chez Gekås ?'), 'achats_gekas');
 });
 
 test('S12 : port entrant et coût fixe des tournées comptés, ou déclarés « non modélisés »', () => {

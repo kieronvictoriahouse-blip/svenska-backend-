@@ -6,8 +6,9 @@ import { chargerDonneesPie } from '@/lib/growth/moteurs/pie/donnees';
 import { proposer, REPARTITION_DEFAUT, validerRepartition } from '@/lib/supply/achats/budget';
 import { candidatsSupply } from '@/lib/supply/achats/candidats';
 import { corpsJson, estReponse, garde, reponse } from '@/lib/supply/api';
-import { versMinor } from '@/lib/supply/commun';
-import { lireParametres, supplyDb, verifier } from '@/lib/supply/db';
+import { REGLE_VERSION, versMinor } from '@/lib/supply/commun';
+import { lireParametres, supplyDb } from '@/lib/supply/db';
+import { estPerime } from '@/lib/supply/direction/questions';
 import { joursDeVente90, mouvementsParProduit } from '@/lib/supply/stock/calcul';
 
 export const dynamic = 'force-dynamic';
@@ -42,18 +43,24 @@ export async function POST(req: NextRequest) {
     if (!Number.isFinite(b) || b < 0 || b > 50_000) return reponse({ error: 'budget invalide' }, 400);
     budget = b;
   } else {
-    const { data } = await supplyDb().from('faits').select('montant_minor, statut').eq('boutique_id', g.boutique).eq('cle', 'achats.budget').maybeSingle();
-    budget = data && data.statut !== 'manquant' && data.montant_minor !== null ? Number(data.montant_minor) / 100 : null;
-    origine = 'S07';
+    // Version de règle courante (une ligne par version) ; erreur de lecture rendue, pas confondue avec « inconnu » (contre-revue Growth du 7/12).
+    const { data, error: eb } = await supplyDb().from('faits').select('montant_minor, statut, maj_le')
+      .eq('boutique_id', g.boutique).eq('cle', 'achats.budget').eq('regle_version', REGLE_VERSION).maybeSingle();
+    if (eb) return reponse({ error: eb.message }, 500);
+    // Un budget calculé il y a plus de 36 heures n'est pas repris : budget inconnu, la proposition le dit.
+    budget = data && data.statut !== 'manquant' && data.montant_minor !== null && !estPerime(data, new Date()) ? Number(data.montant_minor) / 100 : null;
+    origine = data && estPerime(data, new Date()) ? 'S07 (périmé)' : 'S07';
   }
   const repartition = validerRepartition(c?.repartition ?? params['achats.repartition'] ?? REPARTITION_DEFAUT);
   const minimum = Number(c?.minimum_tournee_eur ?? params['achats.minimum_tournee_eur'] ?? 575);
+  // Même borne que le réglage (parametres.ts) ; avant le 7/12, une valeur négative passait.
+  if (!Number.isFinite(minimum) || minimum < 0 || minimum > 20_000) return reponse({ error: 'minimum de tournée invalide (0 à 20 000 €)' }, 400);
 
   const r = reglagesPie(await lireReglages(g.boutique));
   const d = await chargerDonneesPie(g.boutique, new Date());
   const res = analyser(d, r, { budget: null });
   const joursVente = joursDeVente90(mouvementsParProduit(d), res.aujourdhui);
-  const prop = proposer(candidatsSupply(res.produits, res.aujourdhui, joursVente), budget, repartition, Number.isFinite(minimum) ? minimum : 575);
+  const prop = proposer(candidatsSupply(res.produits, res.aujourdhui, joursVente), budget, repartition, minimum);
 
   const { data: cree, error } = await supplyDb().from('propositions_achat').insert({
     boutique_id: g.boutique, statut: prop.statut,
@@ -63,10 +70,17 @@ export async function POST(req: NextRequest) {
   }).select('id').single();
   if (error) return reponse({ error: error.message }, 500);
   if (prop.choix.length) {
-    verifier(await supplyDb().from('proposition_lignes').insert(prop.choix.map(x => ({
+    const { error: el } = await supplyDb().from('proposition_lignes').insert(prop.choix.map(x => ({
       proposition_id: cree.id, product_id: x.id, enveloppe: x.enveloppe, quantite: x.quantite,
       cout_minor: x.cout === null ? null : versMinor(x.cout), marge_attendue_minor: x.margeAttendue === null ? null : versMinor(x.margeAttendue),
-    }))), 'lignes de proposition');
+    })));
+    if (el) {
+      // Pas de transaction possible ici, et aucun droit de suppression (307) : la proposition sans lignes
+      // est close « abandonnee » avec la raison, pour ne jamais rester à valider vide.
+      await supplyDb().from('propositions_achat').update({ statut: 'abandonnee', decide_par: 'moteur', decide_le: new Date().toISOString(),
+        motif: ('Lignes non enregistrées : ' + el.message).slice(0, 300) }).eq('id', cree.id);
+      return reponse({ error: 'lignes de proposition : ' + el.message, id: cree.id, statut: 'abandonnee' }, 500);
+    }
   }
   const noms: Record<string, string> = {};
   for (const a of res.produits) noms[a.id] = a.nom;
