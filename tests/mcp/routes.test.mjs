@@ -94,6 +94,7 @@ test('routes importées par le MCP : liste et méthodes figées', () => {
     'POST pages',
     'POST products',
     'POST stock/movement',
+    'POST supply/achats',
     'POST supply/opportunites',
     'PUT marketing',
     'PUT products/[id]',
@@ -132,7 +133,7 @@ test('une route d’écriture n’est appelée que dans l’exécuteur d’une a
       ecritures++;
     }
   }
-  assert.equal(ecritures, 14);
+  assert.equal(ecritures, 15);
 });
 
 test('anomalies Supply : jamais la colonne preuve, jamais de lignes bancaires brutes', () => {
