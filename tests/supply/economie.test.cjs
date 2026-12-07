@@ -55,10 +55,14 @@ test('S06 : un coût manquant laisse la contribution NULL (jamais 0), postes cit
   assert.equal(ls[0].etat, 'missing');
   for (const p of ['marchandises', 'transport', 'preparation', 'autresVariables']) assert.ok(ls[0].postes_manquants.includes(p), p);
   assert.ok(!ls[0].postes_manquants.includes('acquisition'));
-  // Une box (lot) reste manquante, comme chez Conversion.
-  const box = commande({ lignes: [{ productId: ID(4), quantite: 1, prixUnitaireMinor: 1800 }] });
-  const lb = eco.lignesEconomie(box, conv.calculerContribution(eco.entreeCommande(box, null, produits, complets)), produits);
-  assert.ok(lb[0].postes_manquants.includes('marchandises'));
+  // Une box sans coût catalogue reste manquante ; avec son coût (règle des box), elle est estimée (§ 3, 7/12).
+  const boxes = new Map([...produits, [ID(5), { cout: null, lot: true, categorieId: null, fournisseurId: null, coutTicket: 4 }]]);
+  const box = commande({ lignes: [{ productId: ID(5), quantite: 1, prixUnitaireMinor: 1800 }] });
+  const lb = eco.lignesEconomie(box, conv.calculerContribution(eco.entreeCommande(box, null, boxes, complets)), boxes);
+  assert.ok(lb[0].postes_manquants.includes('marchandises'), 'un ticket ne vaut pas pour une box');
+  const boxCoutee = commande({ lignes: [{ productId: ID(4), quantite: 1, prixUnitaireMinor: 1800 }] });
+  const mb = conv.calculerContribution(eco.entreeCommande(boxCoutee, null, produits, complets)).couts.marchandises;
+  assert.deepEqual([mb.etat, mb.minor, mb.source], ['estimated', 900, 'cout_catalogue_box']);
   // Résumé : la commande manquante n'entre pas dans la somme.
   const ok = commande({ id: 'o2' });
   const tout = [...ls, ...eco.lignesEconomie(ok, conv.calculerContribution(eco.entreeCommande(ok, null, produits, complets)), produits)];
@@ -111,6 +115,80 @@ test('S06 : parité avec le calcul de Conversion sur une commande avec instantan
   assert.equal(s06.contributionMinor, 2290 - 740 - 492 - 60 - 57 - 284 - 50 - 100);
   // Le PMP figé de l'instantané l'emporte sur le coût catalogue.
   assert.equal(s06.couts.marchandises.source, 'pmp_fige_au_paiement');
+});
+
+test('§ 3 : postes tirés de la comptabilité, avant le forfait, puis hypothèses, sinon manquant', () => {
+  const sansReglage = { tauxCotisations: 0.124, preparationMinor: null, autresVariablesMinor: null, emballageCaisseMinor: null, emballageWebMinor: null };
+  const c = commande({ emballageMinor: null });
+  const brut = conv.calculerContribution(eco.entreeCommande(c, null, produits, sansReglage));
+  for (const p of ['emballage', 'preparation', 'autresVariables']) assert.equal(brut.couts[p].etat, 'missing', p);
+  // Hypothèses seules : préparation et autres à 0 signalés ; l'emballage d'un envoi reste manquant.
+  const hyp = conv.calculerContribution(eco.entreeCommande(c, null, produits, { ...sansReglage, hypotheseTempsTitulaire: true, hypotheseAucunAutreVariable: true }));
+  assert.deepEqual([hyp.couts.preparation.minor, hyp.couts.preparation.source, hyp.couts.preparation.etat], [0, 'hypothese_temps_titulaire_non_compte', 'estimated']);
+  assert.equal(hyp.couts.autresVariables.source, 'hypothese_aucun_autre_cout_variable');
+  assert.equal(hyp.couts.emballage.etat, 'missing');
+  // Comptabilité : sans forfait saisi, elle passe avant les hypothèses ; la pièce de la commande passe avant tout.
+  const compta = { ...sansReglage, hypotheseTempsTitulaire: true,
+    emballageCompta: { minor: 31, source: 'odoo_emballages_par_commande_tous_canaux:2026-05→2026-12' },
+    preparationCompta: { minor: 0, source: 'odoo_aucune_charge_de_personnel:2026-05→2026-12' },
+    autresCompta: { minor: 0, source: 'odoo_aucun_autre_compte_variable:2026-05→2026-12' } };
+  const cc = conv.calculerContribution(eco.entreeCommande(c, null, produits, compta));
+  assert.deepEqual([cc.couts.emballage.minor, cc.couts.emballage.etat], [31, 'estimated']);
+  assert.equal(cc.couts.preparation.source, 'odoo_aucune_charge_de_personnel:2026-05→2026-12');
+  assert.notEqual(cc.contributionAvantAcquisitionMinor, null);
+  assert.equal(eco.lignesEconomie(c, cc, produits)[0].etat, 'estimated', 'une répartition reste une estimation');
+  const avecPiece = conv.calculerContribution(eco.entreeCommande(commande(), null, produits, compta)).couts.emballage;
+  assert.deepEqual([avecPiece.minor, avecPiece.etat, avecPiece.source], [60, 'realized', 'emballage_commande']);
+  // Un forfait saisi par le titulaire passe avant la répartition des comptes.
+  const forfaits = conv.calculerContribution(eco.entreeCommande(c, null, produits, { ...compta, preparationMinor: 50, emballageWebMinor: 80 })).couts;
+  assert.deepEqual([forfaits.emballage.source, forfaits.preparation.minor], ['forfait_emballage_saisi', 50]);
+  // Transport : médiane du même mode (5 envois au moins), jamais pour un autre mode.
+  const sansEtiquette = commande({ transportMinor: null, livraison: 'mondial_relay' });
+  const med = { mondial_relay: { minor: 397, envois: 30 }, domicile_frais: { minor: 1200, envois: 2 } };
+  const t1 = conv.calculerContribution(eco.entreeCommande(sansEtiquette, null, produits, { ...compta, transportMedian: med })).couts.transport;
+  assert.deepEqual([t1.minor, t1.etat, t1.source], [397, 'estimated', 'mediane_etiquettes:mondial_relay:30']);
+  const frais = commande({ transportMinor: null, livraison: 'domicile_frais' });
+  assert.equal(conv.calculerContribution(eco.entreeCommande(frais, null, produits, { ...compta, transportMedian: med })).couts.transport.etat, 'missing', 'moins de 5 envois');
+  // Produit sans coût catalogue : dernier ticket (hors port), estimé.
+  const tick = new Map([...produits, [ID(3), { cout: null, lot: false, categorieId: null, fournisseurId: null, coutTicket: 1.85 }]]);
+  const mt = conv.calculerContribution(eco.entreeCommande(commande({ lignes: [{ productId: ID(3), quantite: 2, prixUnitaireMinor: 900 }] }), null, tick, compta)).couts.marchandises;
+  assert.deepEqual([mt.minor, mt.source], [370, 'dernier_ticket_hors_port']);
+});
+
+test('§ 3 : répartition comptable, médianes, derniers tickets, 12 mois, réglage des hypothèses', () => {
+  const src = chargerTs('src/lib/supply/finance/sources.ts', doublures);
+  const tache = chargerTs('src/lib/supply/taches/economie.ts', { ...doublures, '@/lib/growth/db': { growthDb: () => ({}) }, '../db': {}, './compta': { lireAgregatsOdoo: async () => [] } });
+  const A = (cle, eur, recu = '2026-12-07T14:00:00Z') => ({ cle, montant_minor: Math.round(eur * 100), au: '2026-12-07', libelle: null, recu_le: recu });
+  // Montants fictifs : aucun chiffre réel dans le dépôt (public).
+  const agregats = [A('charges:2026-08:606800', 2.1), A('charges:2026-12:606800', 37.9), A('charges:2026-12:606400', 12),
+    A('charges:2026-11:607000', 500), A('charges:2026-11:627800', 40), A('charges:2025-11:606800', 99)];
+  const mois = tache.douzeMois('2026-12-07');
+  assert.equal(mois.length, 12);
+  assert.deepEqual([mois[0], mois[11]], ['2026-01', '2026-12']);
+  const r = src.postesComptables(agregats, { '2026-08': 10, '2026-11': 40, '2026-12': 9, '2026-10': 30 }, mois);
+  assert.deepEqual(r.detail.mois, ['2026-08', '2026-11', '2026-12'], 'mois couverts par Odoo, hors fenêtre exclus');
+  assert.equal(r.detail.commandes, 59, 'octobre sans agrégat Odoo : non compté');
+  assert.equal(r.emballage.minor, Math.round(4000 / 59), '606800 seul : 606400 est une fourniture fixe');
+  assert.equal(r.emballage.source, 'odoo_emballages_par_commande_tous_canaux:2026-08→2026-12', 'hypothèse de répartition écrite dans la source');
+  assert.equal(r.preparation.minor, 0);
+  assert.match(r.preparation.source, /^odoo_aucune_charge_de_personnel/);
+  assert.equal(src.postesComptables([], { '2026-12': 9 }, mois).emballage, null, 'sans Odoo : rien de déduit');
+  // Familles : fournitures testées avant achats, emballages à part.
+  assert.deepEqual(['606400', '606800', '607000', '602600', '641100', '646000'].map(src.familleCompte),
+    ['fournitures', 'emballages', 'achats', 'emballages', 'remuneration', 'cotisations']);
+  assert.deepEqual(tache.medianesTransport([{ mode: 'relay', minor: 397 }, { mode: 'relay', minor: 436 }, { mode: 'relay', minor: 397 }, { mode: 'pickup', minor: 100 }, { mode: 'relay', minor: null }]),
+    { relay: { minor: 397, envois: 3 } });
+  const t = tache.derniersPrixTicket([
+    { product_id: 'p', releve_le: '2026-11-01', prix_sek: 20, change_estime: 10.8, source: 'ticket' },
+    { product_id: 'p', releve_le: '2026-12-01', prix_sek: 21.6, change_estime: 10.8, source: 'ticket' },
+    { product_id: 'q', releve_le: '2026-12-01', prix_sek: 30, change_estime: 10.8, source: 'assistant' },
+  ]);
+  assert.deepEqual(Array.from(t.entries()), [['p', 2]]);
+  const reg = tache.reglagesEconomie({});
+  assert.deepEqual([reg.hypotheseTempsTitulaire, reg.hypotheseAucunAutreVariable], [true, true]);
+  assert.equal(tache.reglagesEconomie({ 'economie.hypotheses': { temps_titulaire_non_compte: false } }).hypotheseTempsTitulaire, false);
+  assert.deepEqual(par.validerParametre('economie.hypotheses', { temps_titulaire_non_compte: false }, '2026-12-07'), { ok: true, valeur: { temps_titulaire_non_compte: false } });
+  assert.equal(par.validerParametre('economie.hypotheses', { temps_titulaire_non_compte: 'non' }, '2026-12-07').ok, false);
 });
 
 test('S06 : réglage des forfaits par commande, agrégat produit avant acquisition', () => {

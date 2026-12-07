@@ -58,6 +58,7 @@ const nb = (n: number) => n.toLocaleString('fr-FR', { maximumFractionDigits: 1 }
 const UNITES: Record<string, string> = {
   'transport.entrant.taux_port_reel': '% des marchandises',
   'rentabilite.couverture_commandes': '% des commandes',
+  'rentabilite.couverture_web_90j': '% des lignes web (90 jours)',
   'rentabilite.produits_sous_rentables': 'produit(s)',
   'stock.lancements_epuises': 'lancement(s)',
   'stock.ruptures_imminentes': 'produit(s)',

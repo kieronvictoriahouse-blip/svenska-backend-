@@ -82,6 +82,18 @@ export function validerParametre(cle: string, valeur: any, aujourdhui: string): 
       }
       return { ok: true, valeur: out };
     }
+    case 'economie.hypotheses': {
+      // Hypothèses provisoires de S06 (§ 3, 7/12), dernier recours avant « manquant ». Absent = les deux appliquées ;
+      // false = le poste redevient manquant faute de comptabilité ou de forfait.
+      if (!valeur || typeof valeur !== 'object' || Array.isArray(valeur)) return { ok: false, erreur: 'objet { temps_titulaire_non_compte, aucun_autre_cout_variable } attendu' };
+      const out: Record<string, boolean> = {};
+      for (const k of ['temps_titulaire_non_compte', 'aucun_autre_cout_variable']) {
+        if (valeur[k] === undefined) continue;
+        if (typeof valeur[k] !== 'boolean') return { ok: false, erreur: 'vrai ou faux attendu pour ' + k };
+        out[k] = valeur[k];
+      }
+      return { ok: true, valeur: out };
+    }
     case 'fiscal.franchise_tva':
       return typeof valeur === 'boolean' ? { ok: true, valeur } : { ok: false, erreur: 'vrai ou faux attendu' };
     case 'stripe.ecarts_expliques': {

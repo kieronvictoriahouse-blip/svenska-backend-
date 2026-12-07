@@ -191,7 +191,11 @@ export function construireDirection(e: EntreeDirection) {
   if (aLettrer > 0) actions.push({ priorite: 'moyenne', texte: `Lettrer ${aLettrer} pièce(s) d’achat dans Odoo (non soldées depuis plus de 30 jours)`, ou: 'Odoo › Achats' });
   if (transport?.statut === 'manquant' && transport.detail?.sans_cout > 0) actions.push({ priorite: 'info', texte: `${transport.detail.sans_cout} expédition(s) du mois sans coût réel d’étiquette`, ou: 'Commandes' });
   if (perimes.length) actions.push({ priorite: 'moyenne', texte: `${perimes.length} chiffre(s) de plus de 36 h : tâches du moteur à vérifier`, ou: 'Supply › Tâches' });
+  // Charges Odoo absentes, ou lues une seule fois (7/12, à la main, hors dépôt) sans envoi quotidien depuis : l'action reste visible.
+  const odooAu = typeof odoo?.detail?.au === 'string' ? odoo.detail.au.slice(0, 10) : null;
+  const odooAge = odooAu ? Math.round((Date.parse(e.auj) - Date.parse(odooAu)) / 86_400_000) : null;
   if (!odoo || odoo.statut === 'manquant') actions.push({ priorite: 'info', texte: 'Charges Odoo pas encore remontées (accord attendu pour étendre la tâche du connecteur)', ou: 'Demande unique de Growth' });
+  else if (odooAge !== null && odooAge > 3) actions.push({ priorite: 'info', texte: `Charges Odoo arrêtées au ${odooAu.split('-').reverse().join('/')} : la tâche quotidienne ne les remonte pas encore (accord attendu)`, ou: 'Demande unique de Growth' });
   const couverture = q('rentabilite.couverture_commandes');
   if (couverture !== null && couverture < 80) actions.push({ priorite: 'info', texte: `Coûts complets connus pour ${couverture.toLocaleString('fr-FR')} % des commandes : contribution partielle`, ou: 'Supply › Rentabilité' });
 

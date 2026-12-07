@@ -576,16 +576,30 @@ function Reglages({ d, recharger, dire }: { d: any; recharger: () => void; dire:
     for (const [k] of CHAMPS_FORFAITS) if (forfaits[k].trim() !== '') v[k] = Number(forfaits[k].replace(',', '.'));
     enregistrer('economie.couts_par_commande', v);
   }
+  const hyp = p['economie.hypotheses'] || {};
+  const HYPOTHESES: Array<[string, string]> = [
+    ['temps_titulaire_non_compte', 'Préparation : votre temps n’est pas compté (aucun salarié), comme dans tout le moteur'],
+    ['aucun_autre_cout_variable', 'Autres coûts variables : aucun en dehors des postes nommés'],
+  ];
   return (
     <>
-      <Carte titre="Coûts par commande (rentabilité S06)">
-        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>En euros, par commande. Un champ vide reste « manquant » : la commande n’a alors pas de contribution calculée (jamais 0 €). Prend effet au prochain calcul de « supply.economie_lignes ».</p>
+      <Carte titre="Coûts par commande (rentabilité S06) · facultatif">
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Rien à ressaisir : sans valeur ici, le moteur prend la comptabilité Odoo (emballages répartis sur toutes les commandes, retrait et marché compris, à confirmer ; charges de personnel) répartie par commande, puis les hypothèses provisoires ci-dessous. Une valeur saisie passe avant la comptabilité. Sans aucune des trois, le poste reste « manquant » (jamais 0 €). Prend effet au prochain calcul de « supply.economie_lignes ».</p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 6 }}>
           {CHAMPS_FORFAITS.map(([k, l]) => <label key={k} style={{ fontSize: 12 }}>{l}<br />
             <input style={{ ...champ, width: '100%' }} inputMode="decimal" placeholder="manquant" value={forfaits[k]} onChange={e => setForfaits({ ...forfaits, [k]: e.target.value })} /></label>)}
         </div>
         <button style={{ ...boutonPlein, marginTop: 8 }} onClick={enregistrerForfaits}>Enregistrer</button>
-        <div style={{ fontSize: 12, marginTop: 6 }}>Actuels : {CHAMPS_FORFAITS.map(([k, l]) => `${l.toLowerCase()} ${forfaitsActuels[k] != null ? eur(forfaitsActuels[k]) : 'manquant'}`).join(' · ')}</div>
+        <div style={{ fontSize: 12, marginTop: 6 }}>Saisis : {CHAMPS_FORFAITS.map(([k, l]) => `${l.toLowerCase()} ${forfaitsActuels[k] != null ? eur(forfaitsActuels[k]) : 'comptabilité ou hypothèse'}`).join(' · ')}</div>
+        <div style={{ marginTop: 10, fontSize: 12.5 }}>
+          <strong>Hypothèses provisoires</strong> (réversibles ; marquées « estimé » sur chaque commande)
+          {HYPOTHESES.map(([k, l]) => (
+            <label key={k} style={{ display: 'flex', gap: 8, alignItems: 'center', minHeight: 44 }}>
+              <input type="checkbox" checked={hyp[k] !== false} onChange={e => enregistrer('economie.hypotheses', { ...hyp, [k]: e.target.checked })} />
+              <span>{l} <span style={{ color: T.text3 }}>· {hyp[k] === true ? 'confirmée' : hyp[k] === false ? 'désactivée' : 'provisoire, appliquée par défaut, à confirmer'}</span></span>
+            </label>
+          ))}
+        </div>
       </Carte>
       <Carte titre="Solde bancaire (relevé)">
         <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Solde du relevé saisi à la main. Un relevé importé plus récent (onglet Banque & compta) l’emporte. Au-delà de 7 jours, le solde ne compte plus comme réel.</p>

@@ -5,9 +5,10 @@ import { calculerContribution, type MontantJustifie, type PosteContribution } fr
 import { supabaseAdmin } from '@/lib/supabase';
 import { ajouterJours, estime, manquant, reel, versMinor } from '../commun';
 import { ecrireFaits, type FaitNouveau, lireParametres, mesure, remplacerDerivee, supplyDb, toutLire } from '../db';
-import { transportSortant } from '../finance/sources';
+import { postesComptables, transportSortant } from '../finance/sources';
 import { agreger, type LigneVente, sousRentables } from '../rentabilite/agregats';
 import { type CommandeEco, entreeCommande, type InstantaneConversion, type LigneEconomie, lignesEconomie, type ProduitEco, type ReglagesEco, resumeEconomie } from '../rentabilite/economie';
+import { lireAgregatsOdoo } from './compta';
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHE S06 · ÉCONOMIE PAR LIGNE (supply.economie_lignes)
@@ -36,20 +37,60 @@ export function reglagesEconomie(params: Record<string, any>): ReglagesEco {
   const t = taux && typeof taux === 'object' ? (Number(taux.urssaf) || 0) + (Number(taux.cfp) || 0) : null;
   const f = params['economie.couts_par_commande'] || {};
   const eur = (k: string) => (typeof f[k] === 'number' && f[k] >= 0 ? versMinor(f[k]) : null);
+  // Hypothèses provisoires (§ 3, 7/12) : appliquées sauf refus explicite du titulaire (false).
+  const h = params['economie.hypotheses'] && typeof params['economie.hypotheses'] === 'object' ? params['economie.hypotheses'] : {};
   return { tauxCotisations: t && t > 0 && t < 1 ? t : null, preparationMinor: eur('preparation_eur'), autresVariablesMinor: eur('autres_variables_eur'),
-    emballageCaisseMinor: eur('emballage_caisse_eur'), emballageWebMinor: eur('emballage_web_eur') };
+    emballageCaisseMinor: eur('emballage_caisse_eur'), emballageWebMinor: eur('emballage_web_eur'),
+    hypotheseTempsTitulaire: h.temps_titulaire_non_compte !== false, hypotheseAucunAutreVariable: h.aucun_autre_cout_variable !== false };
+}
+
+/** Les 12 mois (AAAA-MM) qui finissent au mois du jour donné. */
+export function douzeMois(auj: string): string[] {
+  const [a, m] = auj.split('-').map(Number);
+  return Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(a, m - 1 - i, 1)).toISOString().slice(0, 7)).reverse();
+}
+
+/** Médiane des coûts réels d'étiquette par mode de livraison (expéditions web, coût > 0). */
+export function medianesTransport(envois: Array<{ mode: string | null; minor: number | null }>): Record<string, { minor: number; envois: number }> {
+  const par = new Map<string, number[]>();
+  for (const e of envois) if (e.mode && e.mode !== 'pickup' && e.minor !== null && e.minor > 0) par.set(e.mode, [...(par.get(e.mode) || []), e.minor]);
+  const out: Record<string, { minor: number; envois: number }> = {};
+  for (const [mode, v] of Array.from(par.entries())) {
+    const s = [...v].sort((x, y) => x - y);
+    const mid = Math.floor(s.length / 2);
+    out[mode] = { minor: s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2), envois: s.length };
+  }
+  return out;
+}
+
+/** Dernier prix de ticket validé par produit, en € (prix en couronnes ÷ change du ticket), hors port d'approche. */
+export function derniersPrixTicket(lignes: Array<{ product_id: string; releve_le: string; prix_sek: number | string; change_estime: number | string; source: string }>): Map<string, number> {
+  const dernier = new Map<string, { jour: string; eur: number }>();
+  for (const l of lignes) {
+    const eur = Number(l.prix_sek) / Number(l.change_estime);
+    if (l.source !== 'ticket' || !(eur > 0) || !Number.isFinite(eur)) continue;
+    const jour = String(l.releve_le).slice(0, 10);
+    const d = dernier.get(l.product_id);
+    if (!d || jour > d.jour) dernier.set(l.product_id, { jour, eur: Math.round(eur * 10000) / 10000 });
+  }
+  return new Map(Array.from(dernier.entries()).map(([k, v]) => [k, v.eur]));
 }
 
 const economieLignes: Tache = async (ctx: ContexteTache): Promise<ResultatTache> => {
   const debut = new Date();
   const auj = jourDe(ctx.maintenant);
   const depuis = ajouterJours(auj, -FENETRE_JOURS);
-  const [payees, params, produitsBruts, habituels] = await Promise.all([
+  const [payees, params, produitsBruts, habituels, agregats, prixTickets] = await Promise.all([
     toutLire((de, a) => growthDb().from('v_paid_orders').select('id, order_number, jour, status, lines, shipping, total, currency, canal')
       .eq('boutique_id', ctx.boutique).gte('jour', depuis).lte('jour', auj).order('id').range(de, a), 'commandes payées'),
     lireParametres(ctx.boutique),
     toutLire((de, a) => supabaseAdmin.from('products').select('id, cost_price, bundle_items, category_id').eq('boutique_id', ctx.boutique).order('id').range(de, a), 'produits'),
     toutLire((de, a) => supabaseAdmin.from('product_suppliers').select('product_id, supplier_id').eq('is_preferred', true).order('product_id').range(de, a), 'fournisseurs habituels'),
+    // Comptabilité (§ 3) : charges mensuelles par compte, remontées d'Odoo (314), sommes seulement.
+    lireAgregatsOdoo(ctx.boutique),
+    toutLire((de, a) => supplyDb().from('prix_fournisseurs').select('product_id, releve_le, prix_sek, change_estime, source, magasin, source_ref')
+      .eq('boutique_id', ctx.boutique).eq('source', 'ticket').order('product_id').order('releve_le').order('magasin').order('source_ref').range(de, a), 'prix des tickets')
+      .catch(e => { if (tableAbsente(e)) return []; throw e; }),
   ]);
   const ids = payees.map((o: any) => String(o.id));
   const [couts, instantanes, factures, frais] = await Promise.all([
@@ -75,14 +116,29 @@ const economieLignes: Tache = async (ctx: ContexteTache): Promise<ResultatTache>
       .catch(e => { if (tableAbsente(e)) return []; throw e; }),
   ]);
 
-  const reglages = reglagesEconomie(params);
   const franchise = params['fiscal.franchise_tva'] !== false;
   const fournisseur = new Map(habituels.map((h: any) => [String(h.product_id), String(h.supplier_id)]));
+  const tickets = derniersPrixTicket(prixTickets as any[]);
   const produits = new Map<string, ProduitEco>(produitsBruts.map((p: any) => [String(p.id), {
     cout: nombre(p.cost_price), lot: Array.isArray(p.bundle_items) && p.bundle_items.length > 0,
     categorieId: p.category_id || null, fournisseurId: fournisseur.get(String(p.id)) || null,
+    coutTicket: tickets.get(String(p.id)) ?? null,
   }]));
   const coutsPar = new Map(couts.map((c: any) => [String(c.id), c]));
+
+  // Postes répartis depuis la comptabilité (12 mois), et médiane des étiquettes réelles par mode de livraison.
+  const fenetre = douzeMois(auj);
+  const commandesParMois: Record<string, number> = {};
+  for (const o of payees) { const m = String(o.jour).slice(0, 7); commandesParMois[m] = (commandesParMois[m] || 0) + 1; }
+  const compta = postesComptables(agregats, commandesParMois, fenetre);
+  const reglages: ReglagesEco = {
+    ...reglagesEconomie(params),
+    emballageCompta: compta.emballage, preparationCompta: compta.preparation, autresCompta: compta.autres,
+    transportMedian: medianesTransport(payees.filter((o: any) => o.canal !== 'caisse').map((o: any) => {
+      const k = coutsPar.get(String(o.id)) || {};
+      return { mode: k.delivery_mode ?? null, minor: minorOuNull(k.transport_cost_real) };
+    })),
+  };
   const instPar = new Map<string, InstantaneConversion>(instantanes.filter((s: any) => s.currency === 'EUR').map((s: any) => [String(s.order_id), {
     pmpMarchandisesMinor: nombre(s.pmp_marchandises_minor), pmpCadeauxMinor: nombre(s.pmp_cadeaux_minor),
     coutsJustifies: (s.couts_justifies && typeof s.couts_justifies === 'object' ? s.couts_justifies : {}) as Partial<Record<PosteContribution, MontantJustifie>>,
@@ -130,6 +186,22 @@ const economieLignes: Tache = async (ctx: ContexteTache): Promise<ResultatTache>
     }
   }
 
+  // § 3 (7/12) : lignes web des 90 derniers jours, celles que lit la veille MIE, et source de chaque poste.
+  const depuis90 = ajouterJours(auj, -90);
+  const web90 = lignes.filter(l => l.canal === 'web' && l.jour >= depuis90);
+  const resumeWeb = resumeEconomie(web90);
+  const sources: Record<string, Record<string, number>> = {};
+  for (const id of Array.from(new Set(web90.map(l => l.order_id)))) {
+    const c = contributions.get(id);
+    if (!c) continue;
+    for (const [poste, m] of Object.entries(c.couts)) {
+      if (poste === 'acquisition') continue;
+      const s = m.etat === 'missing' ? 'manquant' : String(m.source || '').split(':')[0];
+      const p = sources[poste] || (sources[poste] = {});
+      p[s] = (p[s] || 0) + 1;
+    }
+  }
+
   const mois = auj.slice(0, 7);
   const duMois = resumeEconomie(lignes.filter(l => l.jour.startsWith(mois)));
   const tout = resumeEconomie(lignes);
@@ -150,6 +222,16 @@ const economieLignes: Tache = async (ctx: ContexteTache): Promise<ResultatTache>
       detail: { ...duMois, partiel_minor: duMois.contributionMinor, avant_acquisition: true } },
     mesure('rentabilite', 'rentabilite.couverture_commandes', tout.commandes ? Math.round((tout.couvertes / tout.commandes) * 1000) / 10 : 0, 'S06 economie_lignes', 'B',
       { commandes: tout.commandes, couvertes: tout.couvertes, manquantes: tout.manquantes, postes_manquants: tout.postesManquants, fenetre_jours: FENETRE_JOURS }, auj),
+    mesure('rentabilite', 'rentabilite.couverture_web_90j', web90.length ? Math.round((web90.filter(l => l.contribution_minor !== null).length / web90.length) * 1000) / 10 : 0,
+      'S06 economie_lignes (web, 90 jours)', 'B', {
+        lignes: web90.length, lignes_calculables: web90.filter(l => l.contribution_minor !== null).length,
+        lignes_realisees: web90.filter(l => l.etat === 'realized').length,
+        commandes: resumeWeb.commandes, couvertes: resumeWeb.couvertes, manquantes: resumeWeb.manquantes,
+        postes_manquants: resumeWeb.postesManquants, sources_par_poste: sources,
+        comptabilite: compta.detail,
+        hypotheses: { temps_titulaire_non_compte: reglages.hypotheseTempsTitulaire, aucun_autre_cout_variable: reglages.hypotheseAucunAutreVariable },
+        note: 'realized exige une pièce pour chaque poste ; la marge calculable est la contribution non nulle (realized ou estimated)',
+      }, auj),
     mesure('rentabilite', 'rentabilite.produits_sous_rentables', faibles.length, 'S06 agrégat produit', 'C',
       { seuil_taux: 0.15, produits: faibles.slice(0, 20).map(a => ({ product_id: a.cle, taux: a.tauxContribution, recette_minor: a.recetteCouverteMinor })) }, auj),
   ];

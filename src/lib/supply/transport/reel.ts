@@ -6,8 +6,8 @@ import { coutTournee, PARAMS_DEFAUT, type ParamsTournee } from './tournee';
    Entrant (Suède → France) : aucune facture de transporteur dans Odoo au
    6/12 ; le seul coût réel est le port saisi sur les bons d'achat
    (public.purchase_orders.shipping, réparti au prorata des magasins
-   d'une même tournée, règle du 11/11). Montants des bons en euros (le
-   bon Gekås du 1/11 vaut 397,90 € pour une facture Odoo de 398,22 €).
+   d'une même tournée, règle du 11/11). Montants des bons en euros (un
+   bon et sa facture Odoo diffèrent de quelques centimes).
    Une tournée = bons saisis à moins de `ecartJours` les uns des autres.
 
    Sortant (France → clients) : étiquettes payées lues en banque (famille

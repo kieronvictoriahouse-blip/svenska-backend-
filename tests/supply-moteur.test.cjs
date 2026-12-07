@@ -26,8 +26,8 @@ const jet = S('inkop/jeton.ts');
 
 test('commun : centimes exacts, et un manquant n’est jamais 0', () => {
   assert.equal(com.versMinor(0.1 + 0.2), 30);
-  assert.equal(com.versMinor(4952.63), 495263);
-  assert.equal(com.versMinor(-52.4), -5240);
+  assert.equal(com.versMinor(4321.09), 432109);
+  assert.equal(com.versMinor(-60.3), -6030);
   const s = com.additionner([
     { valeur: com.reel(10000, 'banque') },
     { valeur: com.estime(500, 'regle', 'C') },
@@ -45,16 +45,16 @@ test('commun : centimes exacts, et un manquant n’est jamais 0', () => {
 });
 
 test('S00 : TVA déductible en franchise, doublon facture + banque, compte d’attente', () => {
-  const tva = ano.tvaEnFranchise([{ compte: '445660', soldeMinor: 1714 }, { compte: '607000', soldeMinor: 99 }], true);
+  const tva = ano.tvaEnFranchise([{ compte: '445660', soldeMinor: 1530 }, { compte: '607000', soldeMinor: 99 }], true);
   assert.equal(tva.length, 1);
-  assert.equal(tva[0].montantMinor, 1714);
-  assert.equal(ano.tvaEnFranchise([{ compte: '445660', soldeMinor: 1714 }], false).length, 0, 'hors franchise : pas d’anomalie');
+  assert.equal(tva[0].montantMinor, 1530);
+  assert.equal(ano.tvaEnFranchise([{ compte: '445660', soldeMinor: 1530 }], false).length, 0, 'hors franchise : pas d’anomalie');
 
   const d = ano.doublonsFactureBanque(
-    [{ ref: 'BILL/1', fournisseur: 'Épicerie Fictive Valence', montantMinor: 5240, date: '2026-12-01', payee: false },
+    [{ ref: 'BILL/1', fournisseur: 'Épicerie Fictive Valence', montantMinor: 6030, date: '2026-12-01', payee: false },
      { ref: 'BILL/2', fournisseur: 'Autre', montantMinor: 9999, date: '2026-12-01', payee: true }],
-    [{ ref: 'BNK/9', contrepartie: 'EPICERIE FICTIVE', montantMinor: -5305, date: '2026-12-05', comptes: ['606800', '445660'] },
-     { ref: 'BNK/10', contrepartie: 'Inconnu', montantMinor: -5240, date: '2026-12-05', comptes: ['606800'] }]);
+    [{ ref: 'BNK/9', contrepartie: 'EPICERIE FICTIVE', montantMinor: -6120, date: '2026-12-05', comptes: ['606800', '445660'] },
+     { ref: 'BNK/10', contrepartie: 'Inconnu', montantMinor: -6030, date: '2026-12-05', comptes: ['606800'] }]);
   assert.equal(d.length, 1);
   assert.equal(d[0].preuve.ligne_banque, 'BNK/9', 'même tiers, montant à 2 % ou 1 € près');
   assert.match(d[0].cle, /^doublon_facture_banque:/);
@@ -65,9 +65,9 @@ test('S00 : TVA déductible en franchise, doublon facture + banque, compte d’a
     { ref: 'c', date: '2026-12-01', montantMinor: 500, famille: 'urssaf' },
   ], '2026-12-06');
   assert.deepEqual(att.map(a => [a.preuve.famille, a.preuve.lignes, a.gravite]).sort(), [['urssaf', 1, 'haute'], ['versement_stripe', 1, 'haute']]);
-  assert.equal(ano.soldeBancaire(84489, 105249, '2026-12-05')[0].montantMinor, 20760);
+  assert.equal(ano.soldeBancaire(71230, 89580, '2026-12-05')[0].montantMinor, 18350);
   assert.equal(ano.ecartSources('ca', { source: 'odoo', minor: 100 }, { source: 'supabase', minor: 150 }).length, 0, 'sous la tolérance');
-  assert.equal(ano.ecartSources('ca', { source: 'odoo', minor: 495263 }, { source: 'supabase', minor: 502124 })[0].montantMinor, 6861);
+  assert.equal(ano.ecartSources('ca', { source: 'odoo', minor: 432109 }, { source: 'supabase', minor: 438000 })[0].montantMinor, 5891);
 });
 
 test('S00 : poids net lisible, produits incomplets, stock sans pièce valorisé sans inventer', () => {
@@ -307,9 +307,9 @@ test('S03 : budget sous contrainte, enveloppes PIE, jamais au-delà, « attendre
 });
 
 test('S04 et S05 : change réalisé, coût rendu, tournée de 750 €', () => {
-  const realise = prx.changeRealise(4301.3, 384.64);
-  assert.ok(Math.abs(realise - 11.1827) < 1e-3);
-  const r = prx.relevesPrix([{ ref: 'T1', magasin: 'Gekås', date: '2026-11-01', totalSek: 4301.3, debitEur: 384.64,
+  const realise = prx.changeRealise(3800, 345.2);
+  assert.ok(Math.abs(realise - 11.0081) < 1e-3);
+  const r = prx.relevesPrix([{ ref: 'T1', magasin: 'Gekås', date: '2026-11-01', totalSek: 3800, debitEur: 345.2,
     lignes: [{ productId: 'p1', quantite: 2, prixUnitaireSek: 21.6 }, { productId: null, quantite: 1, prixUnitaireSek: 9 }, { productId: 'p2', quantite: 1, prixUnitaireSek: 5, ignoree: true }] }]);
   assert.equal(r.length, 1);
   assert.equal(r[0].coutEurEstime, 2);

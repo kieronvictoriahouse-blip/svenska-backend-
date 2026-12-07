@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
@@ -434,7 +435,32 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     await assert.rejects(ins('achat_reste:PO-2026-032', -1), /odoo_agregats_reste_positif/);
     await assert.rejects(ins('charges:2026-12:627', 1, '2026-12-06', 'x'.repeat(81)), /check constraint/);
     await assert.rejects(ins('banque.solde', 100000000000), /check constraint/);
-    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM supply.odoo_agregats`)).n, 4);
+    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM supply.odoo_agregats WHERE recu_le <> '2026-12-07 14:00:00+00'`)).n, 4);
+  });
+  await t.test('charges Odoo du 7/12 (données hors dépôt) : retour arrière ciblé, jamais un envoi du connecteur', async () => {
+    // Les vraies sommes sont hors dépôt (dépôt public, R1 du 7/12) : ici, des montants fictifs au même recu_le.
+    const SEED = `recu_le = '2026-12-07 14:00:00+00'`;
+    const graine = (cle, minor, libelle) => db.query(`INSERT INTO supply.odoo_agregats (boutique_id, cle, montant_minor, au, libelle, recu_le)
+      VALUES ('sc', $1, $2, '2026-12-07', $3, '2026-12-07 14:00:00+00') ON CONFLICT (boutique_id, cle) DO NOTHING`, [cle, minor, libelle]);
+    await graine('charges:2026-10:627800', 100, 'Autres frais et commissions sur prestations de services');
+    await graine('charges:2026-10:607000', 2000, 'Marchandises');
+    await graine('charges:2026-12:606800', 300, 'Autres matériaux et fournitures');
+    await graine('charges:2026-12:606400', 120, 'Fournitures administratives');
+    await graine('charges:2026-12:624200', 450, 'Transport en vente');
+    await graine('charges:2026-10:646000', 700, 'Cotisations exploitant');
+    // Le connecteur renvoie décembre : sa valeur reste, même rejouée ; le retour arrière ne la touche pas.
+    await db.query(`UPDATE supply.odoo_agregats SET montant_minor = 500, recu_le = now() WHERE cle = 'charges:2026-12:606800'`);
+    await graine('charges:2026-12:606800', 300, 'Autres matériaux et fournitures');
+    assert.equal((await valeur(db, `SELECT montant_minor::int AS m FROM supply.odoo_agregats WHERE cle = 'charges:2026-12:606800'`)).m, 500);
+    await fichier(db, rollback('315_supply_odoo_charges_0712_down.sql'));
+    assert.deepEqual(await valeur(db, `SELECT count(*)::int AS n, min(cle) AS cle FROM supply.odoo_agregats WHERE ${SEED}`),
+      { n: 1, cle: 'charges:2026-10:646000' }, 'un autre compte au même recu_le reste');
+    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM supply.odoo_agregats WHERE cle = 'charges:2026-12:606800'`)).n, 1);
+    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM supply.odoo_agregats WHERE cle = 'banque.solde'`)).n, 1, 'hors charges : intact');
+    // Aucun montant réel dans le dépôt : ni migration de données, ni nombre dans le retour arrière.
+    assert.ok(!MIGRATIONS.some(f => /odoo_charges/.test(f)));
+    const texte = readFileSync(rollback('315_supply_odoo_charges_0712_down.sql'), 'utf8');
+    assert.ok(!/\d{3,}/.test(texte.replace(/2026-12-07 14:00:00\+00|2026|315|0712/g, '')), 'aucun montant dans le retour arrière');
   });
   await t.test('rejouables, puis retour arrière propre qui laisse products intact', async () => {
     // Base passée par une version antérieure de 309 (contre-audit N6) et une règle corrigée plus tard par le titulaire.
@@ -454,6 +480,7 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     await assert.rejects(fichier(db, rollback('300_supply_socle_down.sql')), /301/, '300 refuse de partir avant 301');
     await assert.rejects(fichier(db, rollback('302_supply_disponibilite_down.sql')), /303/);
     // Les historiques bloquent le retour arrière tant qu'ils ne sont pas exportés.
+    await fichier(db, rollback('315_supply_odoo_charges_0712_down.sql'));
     await fichier(db, rollback('314_supply_odoo_agregats_down.sql'));
     await assert.rejects(fichier(db, rollback('313_supply_inkop_kvitton_down.sql')), /exporter/);
     await db.exec("DELETE FROM supply.saisies_terrain WHERE type IN ('frais', 'substitution', 'kvitto')");

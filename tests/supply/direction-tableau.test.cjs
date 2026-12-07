@@ -74,6 +74,11 @@ test('§ 9 : bénéfice = contribution − charges fixes connues, estimé ; fami
   assert.equal(avec.depenses.total.source, 'Odoo (toutes charges du mois)');
   assert.deepEqual(avec.benefice.exclus, ['rémunération du titulaire']);
   assert.ok(!avec.actions.some(a => /Charges Odoo/.test(a.texte)));
+  // Charges lues une seule fois (à la main, hors dépôt) et jamais renvoyées depuis : l'action reste, datée. Montants fictifs.
+  const figees = t.construireDirection(entree([
+    fait('charges.odoo.mois', 12000, { detail: { par_famille_minor: { fournitures: 1500 }, au: '2026-12-01' } }),
+  ]));
+  assert.ok(figees.actions.some(a => /Charges Odoo arrêtées au 01\/12\/2026/.test(a.texte)), JSON.stringify(figees.actions.map(a => a.texte)));
 });
 
 test('§ 9 : un fait de plus de 36 h est périmé, signalé, et rend la somme estimée', () => {

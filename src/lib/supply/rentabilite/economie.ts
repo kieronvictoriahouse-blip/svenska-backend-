@@ -17,14 +17,27 @@ import { ventiler } from './agregats';
    (moteur-calcul) compare les deux sur la même commande.
 
    Ajouts Supply, chacun avec sa source, jamais à 0 par défaut :
-   · historique sans instantané : coût catalogue courant (estimé) ;
+   · historique sans instantané : coût catalogue courant (estimé) ; une
+     box prend son coût catalogue (somme des articles + emballage, règle
+     des box) ; un produit sans coût, le prix de son dernier ticket
+     d'achat validé (hors port d'approche) ;
    · frais Stripe lus par S10 (supply.mouvements_stripe) ;
    · cotisations : taux du réglage cotisations.taux × encaissement net ;
-   · préparation, autres coûts variables, emballage (vente de caisse ou
-     commande expédiée sans coût enregistré) : forfaits saisis par le
-     titulaire (economie.couts_par_commande), sinon le poste reste
-     manquant ;
+   · transport d'une expédition sans coût d'étiquette : médiane des
+     étiquettes réelles du même mode de livraison (5 envois au moins) ;
+   · emballage, préparation, autres coûts variables (§ 3 du 7/12 : rien
+     à ressaisir de ce que la comptabilité contient déjà), dans l'ordre :
+     pièce de la commande → forfait saisi par le titulaire, s'il en a
+     saisi un (economie.couts_par_commande) → comptabilité Odoo répartie
+     par commande → hypothèse provisoire signalée (economie.hypotheses : temps du
+     titulaire non compté, comme partout dans le moteur ; aucun autre
+     coût variable) → manquant ;
    · acquisition : jamais fournie ici (axe campagne seulement).
+
+   « realized » n'est atteint que si chaque poste est une pièce : un PMP,
+   un taux de cotisations ou une répartition restent des estimations.
+   La marge CALCULABLE est la contribution non nulle (realized ou
+   estimated), chaque poste gardant sa source.
    ═══════════════════════════════════════════════════════════════ */
 
 export type LigneCommandeEco = { productId: string | null; quantite: number; prixUnitaireMinor: number };
@@ -54,7 +67,13 @@ export type InstantaneConversion = {
   coutsJustifies: Partial<Record<PosteContribution, MontantJustifie>>;
 };
 
-export type ProduitEco = { cout: number | null; lot: boolean; categorieId: string | null; fournisseurId: string | null };
+export type ProduitEco = {
+  cout: number | null; lot: boolean; categorieId: string | null; fournisseurId: string | null;
+  /** Prix unitaire du dernier ticket d'achat validé, en €, hors port d'approche (supply.prix_fournisseurs). */
+  coutTicket?: number | null;
+};
+
+export type PosteDeduit = { minor: number; source: string };
 
 export type ReglagesEco = {
   tauxCotisations: number | null;
@@ -63,24 +82,45 @@ export type ReglagesEco = {
   emballageCaisseMinor: number | null;
   /** Carton, calage, scotch d'une commande expédiée sans coût d'emballage enregistré. */
   emballageWebMinor: number | null;
+  /** Postes répartis depuis la comptabilité (agrégats Odoo), avant les forfaits saisis. */
+  emballageCompta?: PosteDeduit | null;
+  preparationCompta?: PosteDeduit | null;
+  autresCompta?: PosteDeduit | null;
+  /** Hypothèses provisoires, dernier recours avant « manquant » (paramètre economie.hypotheses). */
+  hypotheseTempsTitulaire?: boolean;
+  hypotheseAucunAutreVariable?: boolean;
+  /** Médiane du coût réel d'étiquette par mode de livraison (5 envois au moins). */
+  transportMedian?: Record<string, { minor: number; envois: number }>;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const manque = (): MontantJustifie => ({ etat: 'missing', minor: null });
 const vaut = (minor: number, source: string, etat: 'realized' | 'estimated' = 'realized'): MontantJustifie => ({ etat, minor, source });
 
-/** Coût catalogue des lignes payantes (ou offertes) : manquant dès qu'une ligne n'a pas de coût. Un lot (box) reste manquant, comme chez Conversion. */
+/**
+ * Coût catalogue des lignes payantes (ou offertes) : manquant dès qu'une ligne n'a aucun coût.
+ * Une box (lot) prend son coût catalogue (règle des box : somme des articles + 2,50 € d'emballage) ;
+ * un produit sans coût catalogue, le prix de son dernier ticket validé (hors port d'approche).
+ */
 function coutCatalogue(lignes: LigneCommandeEco[], produits: Map<string, ProduitEco>, offertes: boolean): MontantJustifie {
   const visees = lignes.filter(l => (l.prixUnitaireMinor === 0) === offertes);
   if (!visees.length) return offertes ? vaut(0, 'aucune_ligne_offerte') : manque();
   let total = 0;
+  const sources = new Set<string>();
   for (const l of visees) {
     const p = l.productId ? produits.get(l.productId) : undefined;
-    if (!p || p.lot || !(p.cout && p.cout > 0) || !(l.quantite > 0)) return manque();
-    total += l.quantite * p.cout;
+    if (!p || !(l.quantite > 0)) return manque();
+    if (p.cout && p.cout > 0) { total += l.quantite * p.cout; sources.add(p.lot ? 'cout_catalogue_box' : 'cout_catalogue_courant'); continue; }
+    if (!p.lot && p.coutTicket && p.coutTicket > 0) { total += l.quantite * p.coutTicket; sources.add('dernier_ticket_hors_port'); continue; }
+    return manque();
   }
-  return vaut(Math.round(total * 100), 'cout_catalogue_courant', 'estimated');
+  return vaut(Math.round(total * 100), Array.from(sources).sort().join('+'), 'estimated');
 }
+
+/** Premier poste disponible dans l'ordre donné, sinon manquant. */
+const premier = (...choix: Array<MontantJustifie | null | false | undefined>): MontantJustifie =>
+  choix.find((x): x is MontantJustifie => !!x) || manque();
+const deduit = (d: PosteDeduit | null | undefined) => (d && Number.isFinite(d.minor) && d.minor >= 0 ? vaut(d.minor, d.source, 'estimated') : null);
 
 export function entreeCommande(c: CommandeEco, inst: InstantaneConversion | null, produits: Map<string, ProduitEco>, r: ReglagesEco): EntreeContribution {
   const eur = c.devise === 'EUR';
@@ -93,15 +133,30 @@ export function entreeCommande(c: CommandeEco, inst: InstantaneConversion | null
     couts.marchandises = inst && inst.pmpMarchandisesMinor !== null ? vaut(inst.pmpMarchandisesMinor, 'pmp_fige_au_paiement', 'estimated') : coutCatalogue(c.lignes, produits, false);
     couts.cadeaux = inst && inst.pmpCadeauxMinor !== null ? vaut(inst.pmpCadeauxMinor, 'pmp_fige_au_paiement', 'estimated') : coutCatalogue(c.lignes, produits, true);
     // Comme Conversion : un transport à 0 n'est pas une preuve, sauf retrait ou vente de caisse (aucun envoi).
+    // Expédition sans coût d'étiquette : médiane des étiquettes réelles du même mode (estimée).
+    const mediane = c.livraison ? r.transportMedian?.[c.livraison] : undefined;
     couts.transport = c.transportMinor ? vaut(c.transportMinor, 'transport_commande')
-      : c.livraison === 'pickup' || c.canal === 'caisse' ? vaut(0, 'sans_expedition') : manque();
+      : c.livraison === 'pickup' || c.canal === 'caisse' ? vaut(0, 'sans_expedition')
+        : mediane && mediane.envois >= 5 ? vaut(mediane.minor, `mediane_etiquettes:${c.livraison}:${mediane.envois}`, 'estimated') : manque();
     const forfaitEmballage = c.canal === 'caisse' ? r.emballageCaisseMinor : r.emballageWebMinor;
-    couts.emballage = c.emballageMinor ? vaut(c.emballageMinor, 'emballage_commande')
-      : forfaitEmballage !== null ? vaut(forfaitEmballage, c.canal === 'caisse' ? 'forfait_caisse_saisi' : 'forfait_emballage_saisi', 'estimated') : manque();
+    // Un forfait saisi exprime ce que le titulaire sait mieux qu'une répartition des comptes : il passe avant elle.
+    couts.emballage = premier(
+      c.emballageMinor ? vaut(c.emballageMinor, 'emballage_commande') : null,
+      forfaitEmballage !== null ? vaut(forfaitEmballage, c.canal === 'caisse' ? 'forfait_caisse_saisi' : 'forfait_emballage_saisi', 'estimated') : null,
+      deduit(r.emballageCompta),
+    );
     couts.fraisPaiement = c.frais ? vaut(c.frais.minor, c.frais.source) : manque();
     couts.cotisations = r.tauxCotisations !== null && net >= 0 ? vaut(Math.round(net * r.tauxCotisations), 'taux_cotisations_parametre', 'estimated') : manque();
-    couts.preparation = r.preparationMinor !== null ? vaut(r.preparationMinor, 'forfait_preparation_saisi', 'estimated') : manque();
-    couts.autresVariables = r.autresVariablesMinor !== null ? vaut(r.autresVariablesMinor, 'forfait_autres_saisi', 'estimated') : manque();
+    couts.preparation = premier(
+      r.preparationMinor !== null ? vaut(r.preparationMinor, 'forfait_preparation_saisi', 'estimated') : null,
+      deduit(r.preparationCompta),
+      r.hypotheseTempsTitulaire ? vaut(0, 'hypothese_temps_titulaire_non_compte', 'estimated') : null,
+    );
+    couts.autresVariables = premier(
+      r.autresVariablesMinor !== null ? vaut(r.autresVariablesMinor, 'forfait_autres_saisi', 'estimated') : null,
+      deduit(r.autresCompta),
+      r.hypotheseAucunAutreVariable ? vaut(0, 'hypothese_aucun_autre_cout_variable', 'estimated') : null,
+    );
   }
   Object.assign(couts, inst?.coutsJustifies || {});
   return {

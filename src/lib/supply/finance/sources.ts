@@ -76,11 +76,19 @@ export function soldeBanqueLePlusRecent(sources: Array<{ libelle: string; minor:
     .sort((a, b) => (a.au < b.au ? 1 : a.au > b.au ? -1 : 0))[0] ?? null;
 }
 
-/** Familles de charges par compte du plan comptable (Odoo), pour la lecture du tableau de bord. */
+/**
+ * Familles de charges par compte du plan comptable (Odoo), pour la lecture du tableau de bord.
+ * Variables (dans la contribution des commandes) : achats, emballages, transport, banque_paiement,
+ * cotisations, remuneration. Fixes (déduites après la contribution) : les autres familles.
+ * Les fournitures se testent AVANT les achats : 6064 tombait sinon dans « achats » (§ 3, 7/12).
+ */
 export function familleCompte(compte: string): string {
+  // 6026 emballages ; 6068 « autres matières et fournitures » : les consommables d'expédition
+  // (carton, calage, adhésif) y sont passés dans ce grand livre (lecture Odoo du 7/12).
+  if (/^6026|^6068/.test(compte)) return 'emballages';
+  if (/^6061|^6063|^6064/.test(compte)) return 'fournitures';
   if (/^60[1-8]/.test(compte)) return 'achats';
-  if (/^6241|^6242|^624/.test(compte)) return 'transport';
-  if (/^6064|^6063|^6061/.test(compte)) return 'fournitures';
+  if (/^624/.test(compte)) return 'transport';
   if (/^651|^6156|^613/.test(compte)) return 'abonnements';
   if (/^623/.test(compte)) return 'publicite';
   if (/^625/.test(compte)) return 'deplacements';
@@ -119,6 +127,43 @@ export function chargesOdooDuMois(agregats: AgregatOdoo[], mois: string): { tota
     parFamille[f] = (parFamille[f] || 0) + a.montant_minor;
   }
   return { totalMinor: du.reduce((s, a) => s + a.montant_minor, 0), parFamille, comptes: du.length, au: du.map(a => a.au).sort().pop() || null };
+}
+
+export type PosteDeduit = { minor: number; source: string };
+
+/**
+ * Postes par commande tirés de la comptabilité (§ 3, 7/12 : « je ne souhaite pas ressaisir des
+ * informations déjà présentes dans la comptabilité ») : sur les mois que le dernier envoi Odoo
+ * couvre dans la fenêtre, coût des emballages et de la main-d'œuvre salariée par commande payée
+ * (tous canaux : hypothèse écrite dans la source, les fournitures d'emballage servent aussi au
+ * retrait et au marché ; si le titulaire dit qu'elles ne servent qu'aux envois, le dénominateur
+ * devient les commandes expédiées et le coût par colis monte), et absence d'autre coût variable
+ * (contre-audit Growth du 7/12, N2) (chaque compte 6xx du plan est soit un poste
+ * variable nommé, soit une charge fixe déduite après la contribution). Un forfait saisi par le
+ * titulaire passe avant. Aucun mois couvert, ou aucune commande sur ces mois → null : hypothèse
+ * provisoire signalée s'il y en a une, sinon le poste reste manquant.
+ * Des estimations : une répartition, pas une pièce par commande.
+ */
+export function postesComptables(agregats: AgregatOdoo[], commandesParMois: Record<string, number>, moisFenetre: string[]): {
+  emballage: PosteDeduit | null; preparation: PosteDeduit | null; autres: PosteDeduit | null;
+  detail: { mois: string[]; commandes: number; emballages_minor: number; remuneration_minor: number; au: string | null };
+} {
+  const fenetre = new Set(moisFenetre);
+  const lignes = agregatsCourants(agregats).filter(a => a.cle.startsWith('charges:') && fenetre.has(a.cle.split(':')[1]));
+  const mois = Array.from(new Set(lignes.map(a => a.cle.split(':')[1]))).sort();
+  const commandes = mois.reduce((s, m) => s + (commandesParMois[m] || 0), 0);
+  const somme = (famille: string) => lignes.filter(a => familleCompte(a.cle.split(':')[2]) === famille).reduce((s, a) => s + a.montant_minor, 0);
+  const emballages = Math.max(0, somme('emballages'));
+  const remuneration = Math.max(0, somme('remuneration'));
+  const detail = { mois, commandes, emballages_minor: emballages, remuneration_minor: remuneration, au: lignes.map(a => a.au).sort().pop() || null };
+  if (!mois.length || !(commandes > 0)) return { emballage: null, preparation: null, autres: null, detail };
+  const periode = `${mois[0]}→${mois[mois.length - 1]}`;
+  return {
+    emballage: { minor: Math.round(emballages / commandes), source: `odoo_emballages_par_commande_tous_canaux:${periode}` },
+    preparation: { minor: Math.round(remuneration / commandes), source: remuneration ? `odoo_personnel_par_commande:${periode}` : `odoo_aucune_charge_de_personnel:${periode}` },
+    autres: { minor: 0, source: `odoo_aucun_autre_compte_variable:${periode}` },
+    detail,
+  };
 }
 
 /**

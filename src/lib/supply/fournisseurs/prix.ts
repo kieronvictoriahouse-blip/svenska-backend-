@@ -7,8 +7,8 @@
    · « réalisé » : ce qui a vraiment été débité en euros pour le ticket,
      quand le relevé est connu. Le coût réel utilise le réalisé.
 
-   Exemple vérifié (6/12/2026) : ticket Gekås de novembre, 4 301,30 kr,
-   compté 398,22 € à 10,80, remboursé 384,64 € (≈ 11,18 kr/€).
+   Exemple vérifié (6/12/2026) : un ticket Gekås de novembre, compté à
+   10,80 et remboursé au change bancaire, ressort à ≈ 11,18 kr/€.
    ═══════════════════════════════════════════════════════════════ */
 
 export const SEK_PAR_EUR_ESTIME = 10.8;
