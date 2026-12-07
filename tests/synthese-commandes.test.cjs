@@ -15,13 +15,14 @@ let failRead = false;
 let reads = [];
 let donneesCohorte = [];
 let lecturesCohorte = [];
+let erreurCohorte = null;
 
 const fakeSupabase = {
   rpc(name, params) {
     lecturesCohorte.push({ name, params });
     const query = {
       order() { return query; },
-      range(from, to) { return Promise.resolve({ data: donneesCohorte.slice(from, to + 1) }); },
+      range(from, to) { return Promise.resolve(erreurCohorte ? { error: erreurCohorte } : { data: donneesCohorte.slice(from, to + 1) }); },
     };
     return query;
   },
@@ -58,6 +59,7 @@ Module._load = function (name, parent, isMain) {
 };
 const { lirePeriodeSynthese, synthetiserCommandes } = require('../src/lib/conversion/synthese-commandes.ts');
 const { GET } = require('../src/app/api/admin/conversion-intelligence/route.ts');
+const { lireSyntheseConversion, PeriodeTropVolumineuse } = require('../src/lib/conversion/synthese-lecture.ts');
 Module._load = originalLoad;
 if (compileBefore) require.extensions['.ts'] = compileBefore;
 else delete require.extensions['.ts'];
@@ -219,6 +221,136 @@ test('route protégée, lecture paginée stable et filtrée sur boutique et coho
       ['order', 'created_at', { ascending: true }], ['order', 'id', { ascending: true }],
     ]);
   }
+});
+
+test('lecture partagée (écran admin et MCP) : même synthèse que la route, aucune donnée de panier ni de client', async () => {
+  const params = new URLSearchParams('from=2026-11-01&to=2026-12-01');
+  const maintenant = new Date('2026-12-07T12:00:00Z');
+  const periode = lirePeriodeSynthese(params, maintenant);
+  data = [commande({ notes: 'détail confidentiel' }), commande({ status: 'pending', total: '5.00' })];
+  donneesCohorte = [{ cart_id: 'panier-fixture-prive', cart_created_at: '2026-11-02T10:00:00Z' }];
+  reads = [];
+  lecturesCohorte = [];
+  const direct = await lireSyntheseConversion('fc', periode, maintenant);
+  const viaRoute = await (await GET(req('?boutique=fc&from=2026-11-01&to=2026-12-01'))).json();
+  assert.deepEqual(direct, viaRoute, 'la route ne fait que contrôler l’accès puis appeler la lecture partagée');
+  assert.equal(direct.global.commandes, 2);
+  assert.equal(direct.cohorte.paniersCrees, 1);
+  assert.doesNotMatch(JSON.stringify(direct), /détail confidentiel|panier-fixture-prive|notes|email/i);
+  assert.equal(direct.isTest, false);
+  assert.equal('experience' in direct, false, 'aucune expérience hors recette');
+  assert.deepEqual(reads[0].filtres.slice(0, 3), [['eq', 'boutique_id', 'fc'], ['eq', 'is_test', false], ['eq', 'exclude_from_stats', false]]);
+  assert.equal(lecturesCohorte[0].params.p_is_test, false);
+
+  // Mode test : lu dans process.env, jamais fourni par l'appelant.
+  const ancienMode = process.env.CONVERSION_CART_REGISTRATION_MODE;
+  process.env.CONVERSION_CART_REGISTRATION_MODE = 'test';
+  let enTest;
+  try {
+    enTest = await lireSyntheseConversion('fc', periode, maintenant);
+  } finally {
+    if (ancienMode == null) delete process.env.CONVERSION_CART_REGISTRATION_MODE;
+    else process.env.CONVERSION_CART_REGISTRATION_MODE = ancienMode;
+  }
+  assert.equal(enTest.isTest, true);
+  assert.deepEqual(reads.at(-1).filtres[1], ['eq', 'is_test', true]);
+  data = [];
+  donneesCohorte = [];
+});
+
+test('lecture partagée : boutique mal formée refusée avant toute lecture, jamais la boutique par défaut', async () => {
+  const maintenant = new Date('2026-12-07T12:00:00Z');
+  const periode = lirePeriodeSynthese(new URLSearchParams(), maintenant);
+  reads = [];
+  lecturesCohorte = [];
+  for (const b of ['SC', 'x!', '', 'sc ', 'boutique-trop-longue']) {
+    await assert.rejects(lireSyntheseConversion(b, periode, maintenant), /Boutique invalide/, JSON.stringify(b));
+  }
+  assert.deepEqual(reads, []);
+  assert.deepEqual(lecturesCohorte, []);
+});
+
+test('lecture partagée : période trop volumineuse et panne levées, jamais de totaux partiels', async () => {
+  const maintenant = new Date('2026-12-07T12:00:00Z');
+  const periode = lirePeriodeSynthese(new URLSearchParams(), maintenant);
+  data = Array.from({ length: 10_001 }, () => commande({}));
+  await assert.rejects(lireSyntheseConversion('sc', periode, maintenant), PeriodeTropVolumineuse);
+  data = [];
+  donneesCohorte = Array.from({ length: 10_001 }, (_, i) => ({ cart_id: 'p' + i, cart_created_at: '2026-11-20T10:00:00Z' }));
+  await assert.rejects(lireSyntheseConversion('sc', periode, maintenant), PeriodeTropVolumineuse);
+  donneesCohorte = [];
+  failRead = true;
+  try {
+    await assert.rejects(lireSyntheseConversion('sc', periode, maintenant), /Lecture des commandes indisponible/);
+  } finally { failRead = false; }
+});
+
+/* Contre-audit Supply de 5de6ab8 : quatre mutations survivaient déjà sur la
+   route. Le MCP lisant aussi cette synthèse, elles sont fermées par des tests. */
+const avecEnv = async (valeurs, f) => {
+  const avant = {};
+  for (const k of Object.keys(valeurs)) { avant[k] = process.env[k]; if (valeurs[k] == null) delete process.env[k]; else process.env[k] = valeurs[k]; }
+  try { return await f(); } finally {
+    for (const k of Object.keys(avant)) { if (avant[k] == null) delete process.env[k]; else process.env[k] = avant[k]; }
+  }
+};
+
+test('lecture partagée : aucune mesure d’expérience hors recette, même avec les offres de recette allumées', async () => {
+  const maintenant = new Date('2026-12-07T12:00:00Z');
+  const periode = lirePeriodeSynthese(new URLSearchParams(), maintenant);
+  donneesCohorte = [{ cart_id: 'p1', cart_created_at: '2026-11-20T10:00:00Z' }];
+  try {
+    for (const env of [
+      { CONVERSION_RECIPE_MODE: null, CONVERSION_OFFRES_RECETTE: '1' },
+      { CONVERSION_RECIPE_MODE: '1', CONVERSION_OFFRES_RECETTE: null },
+      { CONVERSION_RECIPE_MODE: '0', CONVERSION_OFFRES_RECETTE: '1' },
+    ]) {
+      const r = await avecEnv(env, () => lireSyntheseConversion('sc', periode, maintenant));
+      assert.equal('experience' in r, false, JSON.stringify(env));
+      assert.notEqual(r.cohorte, null);
+    }
+  } finally { donneesCohorte = []; }
+});
+
+test('lecture partagée : fonction de cohorte absente → null ; toute autre panne → erreur, jamais null', async () => {
+  const maintenant = new Date('2026-12-07T12:00:00Z');
+  const periode = lirePeriodeSynthese(new URLSearchParams(), maintenant);
+  try {
+    for (const code of ['PGRST202', '42883']) {
+      erreurCohorte = { code, message: 'absente' };
+      const r = await lireSyntheseConversion('sc', periode, maintenant);
+      assert.equal(r.cohorte, null, code);
+    }
+    for (const erreur of [{ code: 'XX000', message: 'panne' }, { code: '57014', message: 'délai' }, { message: 'sans code' }]) {
+      erreurCohorte = erreur;
+      await assert.rejects(lireSyntheseConversion('sc', periode, maintenant), /Lecture des paniers indisponible/, JSON.stringify(erreur));
+    }
+  } finally { erreurCohorte = null; }
+});
+
+test('lecture partagée : devise par défaut de la cohorte (sans vente) en EUR pour sc seulement', async () => {
+  const maintenant = new Date('2026-12-07T12:00:00Z');
+  const periode = lirePeriodeSynthese(new URLSearchParams(), maintenant);
+  donneesCohorte = [{ cart_id: 'p1', cart_created_at: '2026-11-20T10:00:00Z' }];
+  try {
+    assert.equal((await lireSyntheseConversion('sc', periode, maintenant)).cohorte.contribution.devise, 'EUR');
+    assert.equal((await lireSyntheseConversion('fc', periode, maintenant)).cohorte.contribution.devise, null);
+  } finally { donneesCohorte = []; }
+});
+
+test('une seule lecture des statistiques : la route ne lit plus la base elle-même', () => {
+  const route = fs.readFileSync(path.join(root, 'app/api/admin/conversion-intelligence/route.ts'), 'utf8');
+  assert.doesNotMatch(route, /supabaseAdmin|conversion_lire_cohorte|from\('orders'\)/);
+  const lecteurs = [];
+  const parcourir = (dossier) => {
+    for (const e of fs.readdirSync(dossier, { withFileTypes: true })) {
+      const p = path.join(dossier, e.name);
+      if (e.isDirectory()) parcourir(p);
+      else if (/\.tsx?$/.test(e.name) && fs.readFileSync(p, 'utf8').includes('conversion_lire_cohorte')) lecteurs.push(path.relative(root, p).replace(/\\/g, '/'));
+    }
+  };
+  parcourir(root);
+  assert.deepEqual(lecteurs, ['lib/conversion/synthese-lecture.ts']);
 });
 
 test('une panne de lecture et une période trop volumineuse ne publient aucun total trompeur', async () => {
