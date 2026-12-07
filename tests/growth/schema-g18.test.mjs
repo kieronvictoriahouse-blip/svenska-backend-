@@ -32,6 +32,9 @@ test('MIE veille concurrentielle : schéma, garde-fous, événements, contrats, 
   const db = await base();
   t.after(() => db.close());
   await revenirA(db, 118);
+  // revenirA ne rejoue que les retours arrière numérotés : la migration datée
+  // de la synthèse MIE (tâche mie.synthese, postérieure à 118) se retire ici.
+  await fichier(db, resolve(racine, 'supabase/rollback/20261207220000_conversion_mie_synthese_down.sql'));
   const produit = async (nom, prix) => (await valeur(db, `INSERT INTO public.products (name_sv, name_fr, name_en, price) VALUES ($1, $1, $1, $2) RETURNING id`, [nom, prix])).id;
   const PA = await produit('Daim 460 g', 6.9);
   const PB = await produit('Kexchoklad', 4.9);
