@@ -13,7 +13,9 @@ export const dynamic = 'force-dynamic';
      mesure?: { mid, action: 'etat' | 'paiement' | 'paye' | 'effacer', lignes?: { <produit>: quantité } },
      panier?: { sid, effacer: true }
             | { sid, statut }
-            | { sid, items: [{ id, qty, name, price, photo }], page_type, lang, mobile, statut }
+            | { sid, items: [{ id, qty, name, price, photo }], page_type, lang, mobile, statut },
+     op?: { pid, base: 'accord' | 'sans_accord', action: 'etat' | 'paiement' | 'paye' | 'effacer',
+            lignes?: { <produit>: quantité } }
    }
 
    - mesure : mesure d'audience exemptée de consentement (CNIL 2020-091,
@@ -23,7 +25,14 @@ export const dynamic = 'force-dynamic';
      les prix sont relus ici au catalogue, jamais repris du navigateur.
      La base n'en tire que des compteurs ; aucun lien avec une commande.
    - panier : détail envoyé seulement avec l'accord du visiteur (live_carts,
-     7 jours). Inchangé depuis la version 2.
+     7 jours). Inchangé depuis la version 2. Remplacé par op quand la voie
+     opérationnelle est ouverte (la vitrine efface alors sa ligne).
+   - op : paniers en direct (PANIERS_OPERATIONNELS_ARCHITECTURE.md). pid est
+     un identifiant aléatoire PROPRE AU PANIER, distinct des deux autres.
+     Quantités seules reçues, prix relus ici. Gardé seulement si la base
+     déclarée est permise par PANIERS_OP_MODE (absent = voie fermée,
+     « accord » = accord seulement, « tous » = accord ou sans accord) ;
+     l'effacement est toujours accepté.
 
    Les pages encore en cache envoient v: 2 (compteurs sans identifiant) :
    ils alimentent les mêmes compteurs, sans valeur, jusqu'à FIN_V2 seulement.
@@ -31,9 +40,9 @@ export const dynamic = 'force-dynamic';
    cette mesure.
 
    Contre le gonflement (l'en-tête Origin se forge hors navigateur) : un
-   corps v3 qui porte à la fois mesure et panier est ignoré (la vitrine
-   les envoie toujours séparément), 200 articles au plus par envoi, et les
-   plafonds horaires sont tenus en base (mesure_paniers_plafonds).
+   corps v3 qui porte plus d'une voie est ignoré (la vitrine les envoie
+   toujours séparément), 200 articles au plus par envoi, et les plafonds
+   horaires sont tenus en base (mesure_paniers_plafonds).
    ═══════════════════════════════════════════════════════════════ */
 
 /** Dernier jour où les pages en cache (format v2) sont encore comptées. */
@@ -140,15 +149,50 @@ async function prixCatalogue(ids: string[]): Promise<Map<string, number>> {
   return prix;
 }
 
+async function lignesAuCatalogue(quantites: Record<string, number>) {
+  const ids = Object.keys(quantites).filter(id => /^[0-9a-f-]{36}$/i.test(id));
+  const prix = await prixCatalogue(ids);
+  return Object.fromEntries(ids.filter(id => prix.has(id)).map(id => [id, { q: quantites[id], p: prix.get(id)! }]));
+}
+
 async function enregistrerMesure(m: Mesure) {
-  let lignes: Record<string, { q: number; p: number }> = {};
-  if (m.action === 'etat' || m.action === 'paiement') {
-    const ids = Object.keys(m.quantites).filter(id => /^[0-9a-f-]{36}$/i.test(id));
-    const prix = await prixCatalogue(ids);
-    lignes = Object.fromEntries(ids.filter(id => prix.has(id)).map(id => [id, { q: m.quantites[id], p: prix.get(id)! }]));
-  }
+  const lignes = m.action === 'etat' || m.action === 'paiement' ? await lignesAuCatalogue(m.quantites) : {};
   await supabaseAdmin.rpc('paniers_mesurer_v1', {
     p_boutique: BOUTIQUE_DEFAUT, p_mid: m.mid, p_action: m.action, p_lignes: lignes,
+  });
+}
+
+/* Bases que le serveur accepte pour la voie opérationnelle. Même règle dans
+   /api/admin/paniers et l'entretien quotidien (orc.paniers_entretien). */
+function basesOperationnelles(): string[] {
+  const mode = String(process.env.PANIERS_OP_MODE || '').trim().toLowerCase();
+  return mode === 'tous' ? ['accord', 'sans_accord'] : mode === 'accord' ? ['accord'] : [];
+}
+
+type Op = { pid: string; base: string | null; action: string; quantites: Record<string, number> };
+
+function lireOp(o: any): Op | null {
+  if (!o || typeof o !== 'object' || typeof o.pid !== 'string' || !MID.test(o.pid) || !ACTIONS.includes(o.action)) return null;
+  const base = o.base === 'accord' || o.base === 'sans_accord' ? o.base : null;
+  const quantites: Record<string, number> = {};
+  if ((o.action === 'etat' || o.action === 'paiement') && o.lignes && typeof o.lignes === 'object' && !Array.isArray(o.lignes)) {
+    for (const [id, q] of Object.entries(o.lignes).slice(0, 60)) {
+      const n = entier(q, 99);
+      if (ID.test(id) && n > 0) quantites[id] = n;
+    }
+  }
+  if (Object.values(quantites).reduce((s, q) => s + q, 0) > ARTICLES_MAX) return null;
+  return { pid: o.pid.toLowerCase(), base, action: o.action, quantites };
+}
+
+async function enregistrerOp(o: Op) {
+  const bases = basesOperationnelles();
+  const garde = (o.action === 'etat' || o.action === 'paiement') && o.base !== null && bases.includes(o.base);
+  // Base refusée ou voie fermée : l'appel part sans lignes (et sans lecture du catalogue) ;
+  // la base efface alors ce panier s'il existe encore.
+  const lignes = garde ? await lignesAuCatalogue(o.quantites) : {};
+  await supabaseAdmin.rpc('paniers_op_enregistrer_v1', {
+    p_boutique: BOUTIQUE_DEFAUT, p_panier: o.pid, p_base: o.base, p_action: o.action, p_lignes: lignes, p_bases: bases,
   });
 }
 
@@ -162,13 +206,15 @@ export async function POST(req: Request) {
     const b = JSON.parse(brut || '{}');
     if (!b || (b.v !== 2 && b.v !== 3)) return ok();
 
-    // Mesure et détail ne voyagent jamais ensemble depuis la vitrine v3 : un tel corps est forgé.
-    if (b.v === 3 && b.mesure != null && b.panier != null) return ok();
+    // Les voies ne voyagent jamais ensemble depuis la vitrine v3 : un tel corps est forgé.
+    if (b.v === 3 && [b.mesure, b.panier, b.op].filter(x => x != null).length > 1) return ok();
 
     const travaux: Promise<unknown>[] = [];
     if (b.v === 3) {
       const mesure = lireMesure(b.mesure);
       if (mesure) travaux.push(enregistrerMesure(mesure));
+      const op = lireOp(b.op);
+      if (op) travaux.push(enregistrerOp(op));
     } else if (Date.now() < FIN_V2) {
       const { demarres, lignes } = lireEvenements(b.evenements);
       if (demarres || lignes.length) {

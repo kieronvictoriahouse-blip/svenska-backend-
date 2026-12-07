@@ -56,7 +56,7 @@ const U2 = 'e1010000-0000-4000-8000-000000000002';
 const U3 = 'e1010000-0000-4000-8000-000000000003';
 const MID = '5c0ffee0-1234-4abc-8def-0123456789ab';
 
-function routeEcriture({ produits = [], catalogueKo = false, DateSimulee } = {}) {
+function routeEcriture({ produits = [], catalogueKo = false, DateSimulee, env = {} } = {}) {
   const appels = [];
   const lectures = [];
   const from = (table) => {
@@ -72,7 +72,7 @@ function routeEcriture({ produits = [], catalogueKo = false, DateSimulee } = {})
     return chaine;
   };
   const rpc = async (nom, args) => { appels.push({ nom, args: JSON.parse(JSON.stringify(args)) }); return { error: null }; };
-  const { POST } = loadRoute('paniers/live', { modules: { '@/lib/supabase': { supabaseAdmin: { rpc, from } } }, DateSimulee });
+  const { POST } = loadRoute('paniers/live', { modules: { '@/lib/supabase': { supabaseAdmin: { rpc, from } } }, DateSimulee, env });
   const envoyer = (corps, origine = 'https://www.swedishcravings.fr') => POST(new Request('http://127.0.0.1/api/paniers/live', {
     method: 'POST', headers: { 'Content-Type': 'text/plain', ...(origine ? { origin: origine } : {}) },
     body: typeof corps === 'string' ? corps : JSON.stringify(corps),
@@ -179,9 +179,59 @@ test('Hors vitrine, sans version connue ou trop gros : rien n’est écrit', asy
   assert.equal(appels.length, 0);
 });
 
+// ─── Voie opérationnelle (paniers en direct) ────────────────────
+
+const PID = '0b0b0b0b-1234-4abc-8def-0123456789ab';
+
+test('Voie op fermée (PANIERS_OP_MODE absent) : aucun prix lu, la base efface ce panier s’il existe', async () => {
+  const { appels, lectures, envoyer } = routeEcriture({ produits: [{ id: U1, price: 3, categories: null }] });
+  await envoyer({ v: 3, op: { pid: PID, base: 'accord', action: 'etat', lignes: { [U1]: 2 } } });
+  assert.deepEqual(appels, [{ nom: 'paniers_op_enregistrer_v1', args: {
+    p_boutique: 'sc', p_panier: PID, p_base: 'accord', p_action: 'etat', p_lignes: {}, p_bases: [] } }]);
+  assert.ok(!lectures.some(l => l.table === 'products'));
+});
+
+test('Mode « accord » : panier sous accord gardé au prix du catalogue ; sans accord refusé sans lecture du catalogue', async () => {
+  const { appels, lectures, envoyer } = routeEcriture({ env: { PANIERS_OP_MODE: 'accord' },
+    produits: [{ id: U1, price: 4.9, discount_type: null, categories: { discount_type: 'percent', discount_value: 10 } }] });
+  await envoyer({ v: 3, op: { pid: PID.toUpperCase(), base: 'accord', action: 'paiement', lignes: { [U1]: 2, 'x y': 1 }, prix: { [U1]: 0.01 } } });
+  assert.deepEqual(appels[0].args, { p_boutique: 'sc', p_panier: PID, p_base: 'accord', p_action: 'paiement',
+    p_lignes: { [U1]: { q: 2, p: 4.41 } }, p_bases: ['accord'] });
+  const lus = lectures.filter(l => l.table === 'products').length;
+  await envoyer({ v: 3, op: { pid: PID, base: 'sans_accord', action: 'etat', lignes: { [U1]: 1 } } });
+  assert.deepEqual(appels[1].args.p_lignes, {});
+  assert.deepEqual(appels[1].args.p_bases, ['accord']);
+  assert.equal(lectures.filter(l => l.table === 'products').length, lus, 'base refusée : catalogue non lu');
+});
+
+test('Mode « tous » : panier sans accord gardé ; payé et effacé partent sans lignes', async () => {
+  const { appels, envoyer } = routeEcriture({ env: { PANIERS_OP_MODE: ' Tous ' }, produits: [{ id: U1, price: 3, categories: null }] });
+  await envoyer({ v: 3, op: { pid: PID, base: 'sans_accord', action: 'etat', lignes: { [U1]: 1 } } });
+  await envoyer({ v: 3, op: { pid: PID, action: 'paye', lignes: { [U1]: 1 } } });
+  await envoyer({ v: 3, op: { pid: PID, action: 'effacer' } });
+  assert.deepEqual(appels.map(a => [a.args.p_base, a.args.p_action, a.args.p_lignes, a.args.p_bases]), [
+    ['sans_accord', 'etat', { [U1]: { q: 1, p: 3 } }, ['accord', 'sans_accord']],
+    [null, 'paye', {}, ['accord', 'sans_accord']],
+    [null, 'effacer', {}, ['accord', 'sans_accord']],
+  ]);
+});
+
+test('Voie op : jamais avec une autre voie dans le même corps ; identifiant non aléatoire, action inconnue ou trop d’articles refusés', async () => {
+  const { appels, envoyer } = routeEcriture({ env: { PANIERS_OP_MODE: 'tous' }, produits: [{ id: U1, price: 3, categories: null }] });
+  const op = { pid: PID, base: 'accord', action: 'etat', lignes: { [U1]: 1 } };
+  await envoyer({ v: 3, op, mesure: { mid: MID, action: 'etat', lignes: { [U1]: 1 } } });
+  await envoyer({ v: 3, op, panier: { sid: 'abcdefgh-1234', items: [{ id: U1, qty: 1 }] } });
+  await envoyer({ v: 3, op: { ...op, pid: MID.replace('-4abc', '-1abc') } });
+  await envoyer({ v: 3, op: { ...op, pid: 'abcdefgh-1234' } });
+  await envoyer({ v: 3, op: { ...op, action: 'supprimer_tout' } });
+  await envoyer({ v: 3, op: { ...op, lignes: { [U1]: 99, [U2]: 99, [U3]: 3 } } });
+  await envoyer({ v: 2, op });
+  assert.equal(appels.length, 0);
+});
+
 // ─── Lecture admin ──────────────────────────────────────────────
 
-function routeAdmin({ rpc = {}, tables = {}, erreurs = {}, auth = true } = {}) {
+function routeAdmin({ rpc = {}, tables = {}, erreurs = {}, auth = true, env = {} } = {}) {
   const lectures = [];
   const appels = [];
   const from = (table) => {
@@ -208,6 +258,7 @@ function routeAdmin({ rpc = {}, tables = {}, erreurs = {}, auth = true } = {}) {
   };
   const { GET } = loadRoute('admin/paniers', {
     modules: { '@/lib/supabase': { supabaseAdmin: { from, rpc: rpcFn } }, '@/lib/auth': { requireAuth: async () => auth } },
+    env,
   });
   return { GET, lectures, appels };
 }
@@ -319,4 +370,67 @@ test('Admin : autre boutique sans détail sous accord ; migration absente signal
 
   const refus = routeAdmin({ auth: false });
   assert.equal((await refus.GET(new Request('http://127.0.0.1/api/admin/paniers'))).status, 401);
+});
+
+const OP = {
+  panier_id: PID, base: 'accord', lignes: { [U2]: { q: 1, p: 8 }, [U1]: { q: 2, p: 4.41 } }, nb: 3, valeur: '16.82',
+  statut: 'paiement', cree_le: '2026-12-07T09:00:00Z', modifie_le: '2026-12-07T09:20:00Z', paiement_le: '2026-12-07T09:20:00Z',
+  mouvements: [{ t: '2026-12-07T09:00:00Z', p: U1, d: 3 }, { t: '2026-12-07T09:05:00Z', p: U1, d: -1 }, { t: '2026-12-07T09:06:00Z', p: U2, d: 1 }],
+};
+
+test('Admin, paniers en direct : voie fermée = rien lu dans la table opérationnelle ; l’ancien détail sous accord reste montré', async () => {
+  const { GET, lectures } = routeAdmin({ rpc: { paniers_mesure_resume_v1: {}, paniers_mesure_periode_v1: {} }, tables: {
+    live_carts: [{ sid: 'abcdefgh-1', statut: 'en_cours', total: '7.00', nb: 2, created_at: '2026-12-07T08:00:00Z', updated_at: '2026-12-07T08:30:00Z',
+      items: [{ id: U1, qty: 2, name: 'Kex', price: 3.5, photo: '/media/kex.webp' }] }],
+    paniers_operationnels: [OP],
+  } });
+  const d = await (await GET(new Request('http://127.0.0.1/api/admin/paniers'))).json();
+  assert.ok(!lectures.some(l => l.table === 'paniers_operationnels'));
+  assert.equal(d.direct.mode, 'off');
+  assert.equal(d.direct.migration, null);
+  assert.deepEqual(d.direct.paniers, [{ ref: 'abcdef', source: 'accord_v1', base: 'accord',
+    lignes: [{ id: U1, nom: 'Kex', photo: '/media/kex.webp', q: 2, p: 3.5 }], nb: 2, valeur: 7, statut: 'ouvert',
+    cree_le: '2026-12-07T08:00:00Z', modifie_le: '2026-12-07T08:30:00Z', paiement_le: null, mouvements: null }]);
+  // Sans page, langue ni appareil dans la nouvelle présentation.
+  assert.ok(!/page_type|lang|mobile/.test(JSON.stringify(d.direct)));
+});
+
+test('Admin, paniers en direct : mode « accord » ; bases filtrées, 7 jours, noms et photos, mouvements, ordre par modification', async () => {
+  const { GET, lectures } = routeAdmin({ env: { PANIERS_OP_MODE: 'accord' }, rpc: {
+    paniers_mesure_resume_v1: {}, paniers_mesure_periode_v1: {},
+    paniers_mesure_imports_v1: [{ import_id: 'x', debut: '2026-11-30T10:00:00Z', fin: '2026-12-06T19:00:00Z', totaux: { demarres: 52, jours: 7 }, lignes: [1] }],
+  }, tables: {
+    live_carts: [{ sid: 'ancien-1', statut: 'paye', total: '5', nb: 1, created_at: '2026-12-06T08:00:00Z', updated_at: '2026-12-06T08:30:00Z', items: [] }],
+    paniers_operationnels: [OP],
+    products: [{ id: U1, name_fr: 'Kex', image_url: null }, { id: U2, name_fr: 'Daim', image_url: '/media/daim.webp' }],
+  } });
+  const d = await (await GET(new Request('http://127.0.0.1/api/admin/paniers?h=720'))).json();
+  const op = lectures.find(l => l.table === 'paniers_operationnels');
+  assert.ok(op.filtres.some(f => f[0] === 'in' && f[1] === 'base' && JSON.stringify(f[2]) === '["accord"]'));
+  assert.ok(op.filtres.some(f => f[0] === 'eq' && f[1] === 'boutique_id' && f[2] === 'sc'));
+  const depuis = op.filtres.find(f => f[0] === 'gte')[2];
+  assert.ok(Math.abs(Date.now() - Date.parse(depuis) - 168 * 3600_000) < 5000, '7 jours, quelle que soit la période des statistiques');
+  assert.ok(!/ip|agent|page|lang|mobile|order|email/.test(op.colonnes));
+  assert.equal(d.direct.mode, 'accord');
+  assert.deepEqual(d.direct.paniers.map(p => [p.source, p.statut]), [['operationnel', 'paiement'], ['accord_v1', 'paye']]);
+  const p = d.direct.paniers[0];
+  assert.equal(p.ref, PID.slice(0, 6));
+  assert.ok(!JSON.stringify(d).includes(PID), 'l’identifiant complet ne sort pas');
+  assert.deepEqual(p.lignes, [{ id: U2, nom: 'Daim', photo: '/media/daim.webp', q: 1, p: 8 }, { id: U1, nom: 'Kex', photo: null, q: 2, p: 4.41 }]);
+  assert.equal(p.valeur, 16.82);
+  assert.deepEqual(p.mouvements.map(m => [m.nom, m.d]), [['Kex', 3], ['Kex', -1], ['Daim', 1]]);
+  assert.deepEqual(d.historique, [{ debut: '2026-11-30T10:00:00Z', fin: '2026-12-06T19:00:00Z', demarres: 52, jours: 7 }]);
+});
+
+test('Admin, paniers en direct : table absente signalée sans casser l’écran ; autre boutique jamais lue', async () => {
+  const absente = routeAdmin({ env: { PANIERS_OP_MODE: 'tous' }, rpc: { paniers_mesure_resume_v1: { actifs: 1 }, paniers_mesure_periode_v1: {} },
+    erreurs: { paniers_operationnels: 'relation does not exist' } });
+  const d = await (await absente.GET(new Request('http://127.0.0.1/api/admin/paniers'))).json();
+  assert.equal(d.direct.migration, '20261207050000_paniers_operationnels');
+  assert.equal(d.direct.mode, 'tous');
+  assert.equal(d.maintenant.actifs, 1);
+  const autre = routeAdmin({ env: { PANIERS_OP_MODE: 'tous' }, rpc: { paniers_mesure_resume_v1: {}, paniers_mesure_periode_v1: {} } });
+  const e = await (await autre.GET(new Request('http://127.0.0.1/api/admin/paniers?boutique=se'))).json();
+  assert.ok(!autre.lectures.some(l => l.table === 'paniers_operationnels' || l.table === 'live_carts'));
+  assert.equal(e.direct.mode, 'off');
 });

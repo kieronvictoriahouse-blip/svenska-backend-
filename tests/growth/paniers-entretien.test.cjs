@@ -7,7 +7,8 @@ const { chargerTs } = require('./charger-ts.cjs');
    silencieuse tant que la migration P1 n'est pas appliquée. Doublures
    seulement : ni base, ni réseau. */
 
-function doublure({ resultat = {}, erreur = null } = {}) {
+// resultat et erreur : réponse de paniers_mesure_entretien_v1 ; purge : réponse de paniers_op_purger_v1.
+function doublure({ resultat = {}, erreur = null, purge = { data: 0, error: null } } = {}) {
   const appels = { rpc: [], alertes: [] };
   const chaine = (table) => {
     const etat = { table, op: 'select', filtres: [] };
@@ -25,7 +26,11 @@ function doublure({ resultat = {}, erreur = null } = {}) {
     return c;
   };
   const supabaseAdmin = {
-    rpc: async (nom, args) => { appels.rpc.push({ nom, args }); return erreur ? { data: null, error: erreur } : { data: resultat, error: null }; },
+    rpc: async (nom, args) => {
+      appels.rpc.push({ nom, args });
+      if (nom === 'paniers_op_purger_v1') return purge;
+      return erreur ? { data: null, error: erreur } : { data: resultat, error: null };
+    },
     schema: (s) => { assert.equal(s, 'growth'); return { from: chaine }; },
   };
   return { appels, doublures: { '@/lib/supabase': { supabaseAdmin } } };
@@ -39,9 +44,12 @@ test('entretien : appelle la base une fois et rend ses compteurs', async () => {
   } });
   const { TACHES_PANIERS } = chargerTs('src/lib/growth/jobs/paniers.ts', doublures);
   const r = await TACHES_PANIERS['orc.paniers_entretien'](contexte);
-  assert.deepEqual(appels.rpc.map(a => a.nom), ['paniers_mesure_entretien_v1']);
+  assert.deepEqual(appels.rpc.map(a => a.nom), ['paniers_mesure_entretien_v1', 'paniers_op_purger_v1']);
+  // Sans PANIERS_OP_MODE, la voie est fermée : tous les paniers en direct sont effacés, toutes boutiques.
+  assert.deepEqual(appels.rpc[1].args, { p_boutique: null, p_bases: [] });
   assert.equal(r.statut, 'ok');
-  assert.deepEqual(r.compteurs, { expires: 3, jours_recalcules: 40, heures_purgees: 0, jours_purges: 0, detail_consentement_purge: 2, heures_anormales: 0 });
+  assert.deepEqual(r.compteurs, { expires: 3, jours_recalcules: 40, heures_purgees: 0, jours_purges: 0, detail_consentement_purge: 2,
+    heures_anormales: 0, paniers_direct_purges: 0 });
   // Sans anomalie : l'alerte éventuelle est résolue, aucune n'est créée.
   assert.ok(appels.alertes.some(a => a.op === 'update' && a.filtres.some(([k, v]) => k === 'dedupe_key' && v === 'paniers_mesure_anomalie')));
   assert.ok(!appels.alertes.some(a => a.op === 'insert'));
@@ -81,6 +89,34 @@ test('entretien : migration absente → ignoré ; autre erreur → échec visibl
     /Entretien des paniers : function public\.paniers_mesure_expirer_v1/);
   const sansMigration = doublure({ erreur: { code: '42883', message: 'function public.paniers_mesure_entretien_v1() does not exist' } });
   assert.equal((await chargerTs('src/lib/growth/jobs/paniers.ts', sansMigration.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte)).statut, 'ignoré');
+});
+
+test('paniers en direct : bases du mode serveur ; voie non installée ignorée ; P1 absente sans effet ; panne visible', async () => {
+  const avant = process.env.PANIERS_OP_MODE;
+  try {
+    for (const [mode, bases] of [['accord', ['accord']], ['tous', ['accord', 'sans_accord']], [' TOUS ', ['accord', 'sans_accord']], ['oui', []]]) {
+      process.env.PANIERS_OP_MODE = mode;
+      const { appels, doublures } = doublure({ purge: { data: 4, error: null } });
+      const r = await chargerTs('src/lib/growth/jobs/paniers.ts', doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
+      assert.deepEqual(appels.rpc[1].args.p_bases, bases, mode);
+      assert.equal(r.compteurs.paniers_direct_purges, 4);
+    }
+  } finally {
+    if (avant === undefined) delete process.env.PANIERS_OP_MODE; else process.env.PANIERS_OP_MODE = avant;
+  }
+  const absente = doublure({ purge: { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.paniers_op_purger_v1' } } });
+  const r = await chargerTs('src/lib/growth/jobs/paniers.ts', absente.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
+  assert.equal(r.statut, 'ok');
+  assert.ok(!('paniers_direct_purges' in r.compteurs), 'voie non installée : pas de compteur');
+  // P1 absente : la durée des paniers en direct s'applique quand même.
+  const p1Absente = doublure({ erreur: { code: 'PGRST202', message: 'Could not find the function public.paniers_mesure_entretien_v1' },
+    purge: { data: 2, error: null } });
+  const ign = await chargerTs('src/lib/growth/jobs/paniers.ts', p1Absente.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
+  assert.equal(ign.statut, 'ignoré');
+  assert.equal(ign.compteurs.paniers_direct_purges, 2);
+  const panne = doublure({ purge: { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } } });
+  await assert.rejects(chargerTs('src/lib/growth/jobs/paniers.ts', panne.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte),
+    /Entretien des paniers en direct : canceling/);
 });
 
 test('registre : la tâche est connue de l’orchestrateur', () => {
