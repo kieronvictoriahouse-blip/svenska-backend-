@@ -19,9 +19,9 @@ const ACCORD = ['accord'];
 const TOUS = ['accord', 'sans_accord'];
 const nombre = async (sql, params) => Number(Object.values(await valeur(db, sql, params))[0]);
 
-const ecrire = async (panier, action, lignes = {}, { base: b = 'accord', bases = TOUS, boutique = 'sc' } = {}) =>
-  (await valeur(db, `select public.paniers_op_enregistrer_v1($1, $2::uuid, $3, $4, $5::jsonb, $6::text[]) r`,
-    [boutique, panier, b, action, JSON.stringify(lignes), bases])).r;
+const ecrire = async (panier, action, lignes = {}, { base: b = 'accord', bases = TOUS, boutique = 'sc', seq = null } = {}) =>
+  (await valeur(db, `select public.paniers_op_enregistrer_v1($1, $2::uuid, $3, $4, $5::jsonb, $6::text[], $7::bigint) r`,
+    [boutique, panier, b, action, JSON.stringify(lignes), bases, seq])).r;
 const lire = async (panier, boutique = 'sc') => (await db.query(
   `select base, lignes, nb, valeur::text, statut, mouvements, cree_le, modifie_le, paiement_le
    from public.paniers_operationnels where boutique_id = $1 and panier_id = $2::uuid`, [boutique, panier])).rows[0];
@@ -45,7 +45,7 @@ test('création : contenu du panier seulement, prix gardés, ajouts tracés, sta
   const colonnes = (await db.query(`select column_name from information_schema.columns
     where table_schema = 'public' and table_name = 'paniers_operationnels' order by ordinal_position`)).rows.map(c => c.column_name);
   assert.deepEqual(colonnes, ['boutique_id', 'panier_id', 'base', 'lignes', 'nb', 'valeur', 'statut', 'mouvements',
-    'cree_le', 'modifie_le', 'paiement_le']);
+    'cree_le', 'modifie_le', 'paiement_le', 'seq']);
 });
 
 test('modifications : ajouts et retraits calculés en base ; état identique sans trace ; 50 mouvements au plus', async () => {
@@ -169,6 +169,62 @@ test('plafonds partagés avec la mesure : articles par envoi, nouveaux paniers p
   assert.deepEqual(await ecrire(pid(26), 'etat', { [P1]: { q: 1, p: 1 } }), { ok: false, raison: 'plafond' }, '3 paniers suivis au plus');
 });
 
+test('numéro d’envoi : un état rejoué ou arrivé en retard est ignoré (contre-audit Conversion, cas A)', async () => {
+  await vider();
+  assert.deepEqual(await ecrire(pid(40), 'etat', { [P1]: { q: 1, p: 3 } }, { seq: 1 }), { ok: true, etat: 'cree' });
+  assert.deepEqual(await ecrire(pid(40), 'etat', { [P1]: { q: 2, p: 3 } }, { seq: 3 }), { ok: true, etat: 'modifie' });
+  // L'envoi n° 2 arrive après le n° 3 : ignoré, sans retrait fictif.
+  assert.deepEqual(await ecrire(pid(40), 'etat', { [P1]: { q: 1, p: 3 } }, { seq: 2 }), { ok: true, etat: 'ancien' });
+  assert.deepEqual(await ecrire(pid(40), 'paiement', { [P1]: { q: 2, p: 3 } }, { seq: 3 }), { ok: true, etat: 'ancien' }, 'rejeu du même numéro');
+  let l = await lire(pid(40));
+  assert.equal(l.nb, 2);
+  assert.equal(l.statut, 'ouvert');
+  assert.deepEqual(l.mouvements.map(m => m.d), [1, 1]);
+  // Un état identique sous un numéro plus grand ne laisse aucune trace, mais avance le numéro.
+  const heure = +l.modifie_le;
+  assert.deepEqual(await ecrire(pid(40), 'etat', { [P1]: { q: 2, p: 3 } }, { seq: 5 }), { ok: true, etat: 'inchange' });
+  assert.equal(+(await lire(pid(40))).modifie_le, heure);
+  assert.deepEqual(await ecrire(pid(40), 'etat', { [P1]: { q: 3, p: 3 } }, { seq: 4 }), { ok: true, etat: 'ancien' });
+  assert.equal(Number((await valeur(db, `select seq from public.paniers_operationnels where panier_id = $1::uuid`, [pid(40)])).seq), 5);
+  // Un panier vidé (état vide) plus ancien n'efface pas l'état gardé.
+  assert.deepEqual(await ecrire(pid(40), 'etat', {}, { seq: 4 }), { ok: true, etat: 'ancien' });
+  assert.ok(await lire(pid(40)));
+  // L'effacement (paiement, retrait de l'accord, vidage) reste toujours accepté.
+  assert.deepEqual(await ecrire(pid(40), 'effacer'), { ok: true, etat: 'efface', efface: 1 });
+  // Sans numéro, ou numéro hors bornes : appliqué tel quel.
+  await ecrire(pid(41), 'etat', { [P1]: { q: 2, p: 3 } }, { seq: 9 });
+  assert.deepEqual(await ecrire(pid(41), 'etat', { [P1]: { q: 1, p: 3 } }), { ok: true, etat: 'modifie' });
+  assert.deepEqual(await ecrire(pid(41), 'etat', { [P1]: { q: 3, p: 3 } }, { seq: -4 }), { ok: true, etat: 'modifie' });
+  l = await lire(pid(41));
+  assert.equal(l.nb, 3);
+  assert.equal(Number((await valeur(db, `select seq from public.paniers_operationnels where panier_id = $1::uuid`, [pid(41)])).seq), 9);
+});
+
+test('refus « plafond » comptés par heure dans system_events, sans bloquer l’écriture (contre-audit Conversion, cas B)', async () => {
+  await vider();
+  await db.exec(`delete from public.system_events where source = 'paniers-op'`);
+  await db.exec(`update public.mesure_paniers_plafonds set articles_par_envoi = 5, nouveaux_par_heure = 1 where boutique_id = 'sc'`);
+  await ecrire(pid(42), 'etat', { [P1]: { q: 1, p: 1 } });
+  assert.deepEqual(await ecrire(pid(43), 'etat', { [P1]: { q: 1, p: 1 } }), { ok: false, raison: 'plafond' });
+  assert.deepEqual(await ecrire(pid(44), 'etat', { [P1]: { q: 1, p: 1 } }), { ok: false, raison: 'plafond' });
+  assert.deepEqual(await ecrire(pid(42), 'etat', { [P1]: { q: 9, p: 1 } }), { ok: false, raison: 'plafond' }, 'articles par envoi');
+  const ev = (await db.query(`select level, message, context, fingerprint from public.system_events where source = 'paniers-op'`)).rows;
+  assert.equal(ev.length, 1, 'une ligne par heure');
+  assert.equal(ev[0].level, 'warn');
+  assert.equal(ev[0].context.refus, 3);
+  assert.equal(ev[0].context.boutique, 'sc');
+  assert.match(ev[0].fingerprint, /^paniers-op-plafond-sc-\d{4}-\d\d-\d\dT\d\d$/);
+  assert.deepEqual(Object.keys(ev[0].context).sort(), ['boutique', 'heure', 'refus'], 'aucun identifiant de panier au journal');
+  // Journal indisponible : l'écriture n'échoue pas pour autant.
+  await db.exec(`alter table public.system_events rename to system_events_cache`);
+  try {
+    assert.deepEqual(await ecrire(pid(45), 'etat', { [P1]: { q: 1, p: 1 } }), { ok: false, raison: 'plafond' });
+  } finally {
+    await db.exec(`alter table public.system_events_cache rename to system_events`);
+  }
+  await db.exec(`update public.mesure_paniers_plafonds set articles_par_envoi = 200, nouveaux_par_heure = 200 where boutique_id = 'sc'`);
+});
+
 test('ne touche ni aux commandes, ni aux paniers sous accord, ni à la mesure anonyme', async () => {
   await vider();
   const compter = async () => [await nombre(`select count(*) from public.orders`), await nombre(`select count(*) from public.live_carts`),
@@ -193,7 +249,8 @@ test('droits : rôle de service seulement, RLS active', async () => {
     for (const droit of ['select', 'insert', 'update', 'delete']) {
       assert.equal((await valeur(db, `select has_table_privilege($1, 'public.paniers_operationnels', $2) ok`, [role, droit])).ok, false, role + ' ' + droit);
     }
-    for (const f of ['public.paniers_op_enregistrer_v1(text, uuid, text, text, jsonb, text[])', 'public.paniers_op_purger_v1(text, text[])']) {
+    for (const f of ['public.paniers_op_enregistrer_v1(text, uuid, text, text, jsonb, text[], bigint)', 'public.paniers_op_purger_v1(text, text[])',
+      'public.paniers_op_noter_plafond_v1(text)']) {
       assert.equal((await valeur(db, `select has_function_privilege($1, $2, 'execute') ok`, [role, f])).ok, false, role + ' ' + f);
     }
   }
@@ -204,11 +261,18 @@ test('retour arrière : objets supprimés, autres tables intactes, migration rej
   await vider();
   await ecrire(pid(29), 'etat', { [P1]: { q: 1, p: 3 } });
   const autres = await nombre(`select count(*) from public.mesure_paniers_plafonds`);
+  assert.equal((await valeur(db, `select to_regprocedure('public.paniers_op_enregistrer_v1(text, uuid, text, text, jsonb, text[])') f`)).f, null,
+    'ancienne signature retirée');
   await fichier(db, resolve(racine, 'supabase/rollback/20261207050000_paniers_operationnels_down.sql'));
   assert.equal((await valeur(db, `select to_regclass('public.paniers_operationnels') t`)).t, null);
   assert.equal((await valeur(db, `select to_regprocedure('public.paniers_op_purger_v1(text, text[])') f`)).f, null);
+  assert.equal((await valeur(db, `select to_regprocedure('public.paniers_op_noter_plafond_v1(text)') f`)).f, null);
   assert.equal(await nombre(`select count(*) from public.mesure_paniers_plafonds`), autres);
   await fichier(db, resolve(racine, 'supabase/migrations/20261207050000_paniers_operationnels.sql'));
   await fichier(db, resolve(racine, 'supabase/migrations/20261207050000_paniers_operationnels.sql'));
   assert.notEqual((await valeur(db, `select to_regclass('public.paniers_operationnels') t`)).t, null);
+  // Base où la version précédente est déjà en place (recette) : la colonne seq est ajoutée.
+  await db.exec(`alter table public.paniers_operationnels drop column seq`);
+  await fichier(db, resolve(racine, 'supabase/migrations/20261207050000_paniers_operationnels.sql'));
+  assert.deepEqual(await ecrire(pid(46), 'etat', { [P1]: { q: 1, p: 3 } }, { seq: 2 }), { ok: true, etat: 'cree' });
 });

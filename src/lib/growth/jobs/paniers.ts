@@ -16,7 +16,8 @@ import type { Tache } from '../types';
    - heures anormales (envois forgés possibles) signalées dans
      system_events, et ici en alerte Growth.
    Puis paniers_op_purger_v1 : paniers en direct au-delà de 7 jours ou d'une
-   base que PANIERS_OP_MODE n'autorise plus, effacés.
+   base que PANIERS_OP_MODE n'autorise plus, effacés ; envois refusés par les
+   plafonds sur 24 h (system_events) remontés en alerte Growth.
    Aucune donnée ne sort de la base ; aucune IA ; aucun coût.
    ═══════════════════════════════════════════════════════════════ */
 
@@ -43,7 +44,23 @@ async function purgerPaniersDirect(): Promise<number | null> {
   return nombre(data);
 }
 
-const entretien: Tache = async ({ boutique }) => {
+/* Refus « plafond » de la voie opérationnelle sur les dernières 24 h : une ligne
+   par heure et par boutique dans system_events (paniers_op_noter_plafond_v1),
+   sans identifiant de panier. Des refus veulent dire que de vrais paniers
+   peuvent manquer à l'écran (envois forgés possibles) : alerte Growth.
+   Journal illisible : null, ni alerte inventée ni entretien bloqué. */
+const ALERTE_OP = 'paniers_op_plafond';
+async function refusPaniersDirect(boutique: string, maintenant: Date): Promise<number | null> {
+  const depuis = new Date(maintenant.getTime() - 24 * 3_600_000).toISOString();
+  const { data, error } = await supabaseAdmin.from('system_events').select('context')
+    .eq('source', 'paniers-op').gte('created_at', depuis).limit(200);
+  if (error) return null;
+  return (Array.isArray(data) ? data : [])
+    .filter((e: any) => e?.context?.boutique === boutique)
+    .reduce((s: number, e: any) => s + nombre(e?.context?.refus), 0);
+}
+
+const entretien: Tache = async ({ boutique, maintenant }) => {
   const { data, error } = await supabaseAdmin.rpc('paniers_mesure_entretien_v1');
   // Migration P1 pas encore appliquée : rien à entretenir. Seule la fonction
   // elle-même absente compte ; une table absente À L'INTÉRIEUR de la fonction
@@ -54,6 +71,20 @@ const entretien: Tache = async ({ boutique }) => {
   // La durée des paniers en direct s'applique même sans la mesure P1 (compteur absent si la voie n'est pas installée).
   const purge = await purgerPaniersDirect();
   const direct: Record<string, number> = purge === null ? {} : { paniers_direct_purges: purge };
+  if (purge !== null) {
+    const refus = await refusPaniersDirect(boutique, maintenant instanceof Date ? maintenant : new Date());
+    if (refus !== null) {
+      direct.paniers_direct_refus = refus;
+      if (refus > 0) {
+        await ouvrirAlerte(boutique, {
+          severity: 'attention', source: 'ORC', dedupe_key: ALERTE_OP,
+          message: `Paniers en direct : ${refus} envoi(s) refusé(s) par les plafonds sur les dernières 24 h (envois forgés possibles). De vrais paniers peuvent manquer à l'écran ; les ventes ne sont pas touchées. Détail dans le journal des événements.`,
+        });
+      } else {
+        await resoudreAlerte(boutique, ALERTE_OP);
+      }
+    }
+  }
   if (error) {
     return { statut: 'ignoré', message: 'Mesure des paniers non installée', compteurs: direct };
   }

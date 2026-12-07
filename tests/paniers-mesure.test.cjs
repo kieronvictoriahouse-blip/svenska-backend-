@@ -187,16 +187,16 @@ test('Voie op fermée (PANIERS_OP_MODE absent) : aucun prix lu, la base efface c
   const { appels, lectures, envoyer } = routeEcriture({ produits: [{ id: U1, price: 3, categories: null }] });
   await envoyer({ v: 3, op: { pid: PID, base: 'accord', action: 'etat', lignes: { [U1]: 2 } } });
   assert.deepEqual(appels, [{ nom: 'paniers_op_enregistrer_v1', args: {
-    p_boutique: 'sc', p_panier: PID, p_base: 'accord', p_action: 'etat', p_lignes: {}, p_bases: [] } }]);
+    p_boutique: 'sc', p_panier: PID, p_base: 'accord', p_action: 'etat', p_lignes: {}, p_bases: [], p_seq: null } }]);
   assert.ok(!lectures.some(l => l.table === 'products'));
 });
 
 test('Mode « accord » : panier sous accord gardé au prix du catalogue ; sans accord refusé sans lecture du catalogue', async () => {
   const { appels, lectures, envoyer } = routeEcriture({ env: { PANIERS_OP_MODE: 'accord' },
     produits: [{ id: U1, price: 4.9, discount_type: null, categories: { discount_type: 'percent', discount_value: 10 } }] });
-  await envoyer({ v: 3, op: { pid: PID.toUpperCase(), base: 'accord', action: 'paiement', lignes: { [U1]: 2, 'x y': 1 }, prix: { [U1]: 0.01 } } });
+  await envoyer({ v: 3, op: { pid: PID.toUpperCase(), base: 'accord', action: 'paiement', lignes: { [U1]: 2, 'x y': 1 }, prix: { [U1]: 0.01 }, seq: 7 } });
   assert.deepEqual(appels[0].args, { p_boutique: 'sc', p_panier: PID, p_base: 'accord', p_action: 'paiement',
-    p_lignes: { [U1]: { q: 2, p: 4.41 } }, p_bases: ['accord'] });
+    p_lignes: { [U1]: { q: 2, p: 4.41 } }, p_bases: ['accord'], p_seq: 7 });
   const lus = lectures.filter(l => l.table === 'products').length;
   await envoyer({ v: 3, op: { pid: PID, base: 'sans_accord', action: 'etat', lignes: { [U1]: 1 } } });
   assert.deepEqual(appels[1].args.p_lignes, {});
@@ -227,6 +227,14 @@ test('Voie op : jamais avec une autre voie dans le même corps ; identifiant non
   await envoyer({ v: 3, op: { ...op, lignes: { [U1]: 99, [U2]: 99, [U3]: 3 } } });
   await envoyer({ v: 2, op });
   assert.equal(appels.length, 0);
+});
+
+test('Voie op : numéro d’envoi transmis s’il est un entier de 1 à 2³¹ − 1, sinon absent (l’état reste appliqué)', async () => {
+  const { appels, envoyer } = routeEcriture({ env: { PANIERS_OP_MODE: 'accord' }, produits: [{ id: U1, price: 3, categories: null }] });
+  for (const seq of [1, 2_147_483_647, 0, -1, 1.5, '3', 2_147_483_648, null]) {
+    await envoyer({ v: 3, op: { pid: PID, base: 'accord', action: 'etat', lignes: { [U1]: 1 }, seq } });
+  }
+  assert.deepEqual(appels.map(a => a.args.p_seq), [1, 2_147_483_647, null, null, null, null, null, null]);
 });
 
 // ─── Lecture admin ──────────────────────────────────────────────

@@ -15,7 +15,7 @@ export const dynamic = 'force-dynamic';
             | { sid, statut }
             | { sid, items: [{ id, qty, name, price, photo }], page_type, lang, mobile, statut },
      op?: { pid, base: 'accord' | 'sans_accord', action: 'etat' | 'paiement' | 'paye' | 'effacer',
-            lignes?: { <produit>: quantité } }
+            lignes?: { <produit>: quantité }, seq?: numéro d'envoi croissant }
    }
 
    - mesure : mesure d'audience exemptée de consentement (CNIL 2020-091,
@@ -169,11 +169,13 @@ function basesOperationnelles(): string[] {
   return mode === 'tous' ? ['accord', 'sans_accord'] : mode === 'accord' ? ['accord'] : [];
 }
 
-type Op = { pid: string; base: string | null; action: string; quantites: Record<string, number> };
+type Op = { pid: string; base: string | null; action: string; quantites: Record<string, number>; seq: number | null };
 
 function lireOp(o: any): Op | null {
   if (!o || typeof o !== 'object' || typeof o.pid !== 'string' || !MID.test(o.pid) || !ACTIONS.includes(o.action)) return null;
   const base = o.base === 'accord' || o.base === 'sans_accord' ? o.base : null;
+  // Numéro d'envoi croissant de la vitrine : la base ignore un état plus ancien que celui gardé.
+  const seq = Number.isInteger(o.seq) && o.seq >= 1 && o.seq <= 2_147_483_647 ? o.seq : null;
   const quantites: Record<string, number> = {};
   if ((o.action === 'etat' || o.action === 'paiement') && o.lignes && typeof o.lignes === 'object' && !Array.isArray(o.lignes)) {
     for (const [id, q] of Object.entries(o.lignes).slice(0, 60)) {
@@ -182,7 +184,7 @@ function lireOp(o: any): Op | null {
     }
   }
   if (Object.values(quantites).reduce((s, q) => s + q, 0) > ARTICLES_MAX) return null;
-  return { pid: o.pid.toLowerCase(), base, action: o.action, quantites };
+  return { pid: o.pid.toLowerCase(), base, action: o.action, quantites, seq };
 }
 
 async function enregistrerOp(o: Op) {
@@ -192,7 +194,7 @@ async function enregistrerOp(o: Op) {
   // la base efface alors ce panier s'il existe encore.
   const lignes = garde ? await lignesAuCatalogue(o.quantites) : {};
   await supabaseAdmin.rpc('paniers_op_enregistrer_v1', {
-    p_boutique: BOUTIQUE_DEFAUT, p_panier: o.pid, p_base: o.base, p_action: o.action, p_lignes: lignes, p_bases: bases,
+    p_boutique: BOUTIQUE_DEFAUT, p_panier: o.pid, p_base: o.base, p_action: o.action, p_lignes: lignes, p_bases: bases, p_seq: o.seq,
   });
 }
 

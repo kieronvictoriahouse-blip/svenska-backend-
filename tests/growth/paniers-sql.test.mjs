@@ -434,6 +434,14 @@ test('Les deux migrations se rejouent, puis le retour arrière les retire sans t
   assert.ok(journal > 0);
 
   const rollback = resolve(migrations, '../rollback');
+  // La base contient aussi la voie opérationnelle (050000) et l'historique (040000),
+  // qui dépendent de P1 : le retour arrière de P1 refuse de passer avant eux.
+  await assert.rejects(fichier(db, resolve(rollback, '20261207010000_paniers_mesure_down.sql')),
+    /défaire d'abord 20261207050000_paniers_operationnels/);
+  await fichier(db, resolve(rollback, '20261207050000_paniers_operationnels_down.sql'));
+  await assert.rejects(fichier(db, resolve(rollback, '20261207010000_paniers_mesure_down.sql')),
+    /défaire d'abord 20261207040000_paniers_historique/);
+  await fichier(db, resolve(rollback, '20261207040000_paniers_historique_down.sql'));
   await fichier(db, resolve(rollback, '20261207020000_commandes_anonymisation_down.sql'));
   await fichier(db, resolve(rollback, '20261207010000_paniers_mesure_down.sql'));
   const restes = (await db.query(
@@ -448,8 +456,10 @@ test('Les deux migrations se rejouent, puis le retour arrière les retire sans t
   assert.equal(await nombre(`select count(*) from public.orders`), commandes);
   assert.notEqual((await valeur(db, `select to_regclass('public.paniers_agregats') t`)).t, null);
 
-  // Et se réappliquent après le retour arrière.
+  // Et se réappliquent après le retour arrière, dans l'ordre.
   await fichier(db, resolve(migrations, '20261207010000_paniers_mesure.sql'));
   await fichier(db, resolve(migrations, '20261207020000_commandes_anonymisation.sql'));
+  await fichier(db, resolve(migrations, '20261207040000_paniers_historique.sql'));
+  await fichier(db, resolve(migrations, '20261207050000_paniers_operationnels.sql'));
   assert.equal((await anonymiser()).mode, 'simulation');
 });

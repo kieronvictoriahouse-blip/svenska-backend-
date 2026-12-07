@@ -9,10 +9,14 @@
 -- calculés ici. Jamais d'adresse IP, de navigateur, de page, de langue,
 -- d'appareil, d'e-mail ni de lien avec une commande.
 --
--- Effacé : 7 jours après la dernière modification, au paiement, au vidage, à
--- l'opposition, et dès que sa base (accord / sans accord) n'est plus autorisée
--- par le mode du serveur (PANIERS_OP_MODE). Réservé au rôle de service.
--- Ne touche aucune table existante (commandes, paiements, paniers en cours).
+-- Effacé : 7 jours après la dernière modification, au paiement, au vidage, au
+-- retrait de l'accord (base « accord »), à l'opposition (base « sans_accord »,
+-- mode « tous » seulement), et dès que sa base n'est plus autorisée par le mode
+-- du serveur (PANIERS_OP_MODE). Réservé au rôle de service.
+-- Ne touche aucune table existante (commandes, paiements, paniers en cours) ;
+-- écrit seulement, en cas de refus « plafond », une ligne par heure dans
+-- system_events. Lit les plafonds de P1 (mesure_paniers_plafonds) : au retour
+-- arrière, défaire cette migration AVANT 20261207040000 puis 20261207010000.
 
 CREATE TABLE IF NOT EXISTS public.paniers_operationnels (
   boutique_id  text NOT NULL CHECK (boutique_id ~ '^[a-z]{2,8}$'),
@@ -27,8 +31,13 @@ CREATE TABLE IF NOT EXISTS public.paniers_operationnels (
   cree_le      timestamptz NOT NULL DEFAULT now(),
   modifie_le   timestamptz NOT NULL DEFAULT now(),
   paiement_le  timestamptz,
+  seq          bigint NOT NULL DEFAULT 0 CHECK (seq >= 0),
   PRIMARY KEY (boutique_id, panier_id)
 );
+-- Numéro du dernier envoi appliqué (compteur croissant de la vitrine, propre au
+-- panier) : un état plus ancien est ignoré. Ajouté le 7/12 après le
+-- contre-audit Conversion ; ALTER pour une base où la table existe déjà (recette).
+ALTER TABLE public.paniers_operationnels ADD COLUMN IF NOT EXISTS seq bigint NOT NULL DEFAULT 0 CHECK (seq >= 0);
 CREATE INDEX IF NOT EXISTS paniers_operationnels_modifie ON public.paniers_operationnels (boutique_id, modifie_le DESC);
 CREATE INDEX IF NOT EXISTS paniers_operationnels_cree ON public.paniers_operationnels (boutique_id, cree_le);
 COMMENT ON TABLE public.paniers_operationnels IS
@@ -62,19 +71,52 @@ BEGIN
 END;
 $$;
 
+-- Refus « plafond » (envois forgés possibles) : une ligne par boutique et par
+-- heure dans system_events, avec le nombre de refus. L'entretien quotidien en
+-- fait une alerte. Ne bloque jamais l'écriture : toute erreur est ignorée.
+CREATE OR REPLACE FUNCTION public.paniers_op_noter_plafond_v1(p_boutique text)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_heure timestamptz := date_trunc('hour', now());
+  v_empreinte text := 'paniers-op-plafond-' || p_boutique || '-'
+                      || to_char(date_trunc('hour', now()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24');
+BEGIN
+  UPDATE public.system_events
+     SET context = jsonb_set(context, '{refus}', to_jsonb(coalesce((context->>'refus')::integer, 0) + 1))
+   WHERE source = 'paniers-op' AND fingerprint = v_empreinte;
+  IF NOT FOUND THEN
+    INSERT INTO public.system_events (level, source, message, context, fingerprint)
+    VALUES ('warn', 'paniers-op', 'Paniers en direct : envois refusés par les plafonds (envois forgés possibles)',
+            jsonb_build_object('boutique', p_boutique, 'heure', v_heure, 'refus', 1), v_empreinte);
+  END IF;
+EXCEPTION WHEN OTHERS THEN
+  RETURN;
+END;
+$$;
+
 -- Une écriture de la vitrine (via /api/paniers/live, prix déjà relus au catalogue).
 --   etat     : état complet du panier ; vide = panier effacé ;
 --   paiement : état complet + passage au paiement ;
 --   paye     : panier effacé (la commande existe, ce panier n'a plus d'objet) ;
---   effacer  : opposition, retrait de l'accord ou vidage : panier effacé.
+--   effacer  : retrait de l'accord, opposition (mode « tous ») ou vidage : panier effacé.
 -- L'effacement est toujours accepté, même voie fermée. Un état n'est gardé que
 -- si sa base figure dans p_bases (mode du serveur) ; sinon la ligne existante
 -- de ce panier est effacée. Les ajouts et retraits sont calculés ici, par
--- différence avec l'état précédent : un envoi rejoué ou perdu ne fausse rien.
+-- différence avec l'état gardé. p_seq est le numéro d'envoi de la vitrine,
+-- croissant pour un même panier : un état dont le numéro n'est pas plus grand
+-- que celui de l'état gardé (rejoué, arrivé en retard, autre onglet) est
+-- ignoré ; un envoi perdu est rattrapé par le suivant, qui porte l'état complet.
+-- Sans numéro (p_seq NULL ou hors bornes), l'état est appliqué tel quel.
+-- Deux premiers envois simultanés : le second s'applique comme une mise à jour.
 -- Un état identique au précédent ne change rien (pas de trace de navigation).
+DROP FUNCTION IF EXISTS public.paniers_op_enregistrer_v1(text, uuid, text, text, jsonb, text[]);
 CREATE OR REPLACE FUNCTION public.paniers_op_enregistrer_v1(
   p_boutique text, p_panier uuid, p_base text, p_action text,
-  p_lignes jsonb DEFAULT '{}'::jsonb, p_bases text[] DEFAULT ARRAY[]::text[]
+  p_lignes jsonb DEFAULT '{}'::jsonb, p_bases text[] DEFAULT ARRAY[]::text[], p_seq bigint DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY INVOKER
@@ -90,8 +132,10 @@ DECLARE
   v_mouvements jsonb;
   v_t text := to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
   v_statut text;
+  v_seq bigint := CASE WHEN p_seq BETWEEN 1 AND 2147483647 THEN p_seq ELSE 0 END;
   n integer;
   pl record;
+  tentative integer;
 BEGIN
   IF p_boutique IS NULL OR p_boutique !~ '^[a-z]{2,8}$' OR p_panier IS NULL
      OR p_action IS NULL OR p_action NOT IN ('etat', 'paiement', 'paye', 'effacer') THEN
@@ -135,81 +179,100 @@ BEGIN
     ) x;
   END IF;
   IF v_nb > pl.articles_par_envoi THEN
+    PERFORM public.paniers_op_noter_plafond_v1(p_boutique);
     RETURN jsonb_build_object('ok', false, 'raison', 'plafond');
   END IF;
 
-  SELECT * INTO avant FROM public.paniers_operationnels
-   WHERE boutique_id = p_boutique AND panier_id = p_panier FOR UPDATE;
-  trouve := FOUND;
+  -- Deux passages au plus : le second seulement si un envoi simultané a créé
+  -- ce panier entre la lecture et l'insertion.
+  FOR tentative IN 1..2 LOOP
+    SELECT * INTO avant FROM public.paniers_operationnels
+     WHERE boutique_id = p_boutique AND panier_id = p_panier FOR UPDATE;
+    trouve := FOUND;
 
-  -- Panier vide : rien à montrer, rien à garder.
-  IF v_nb = 0 THEN
-    IF trouve THEN
-      DELETE FROM public.paniers_operationnels WHERE boutique_id = p_boutique AND panier_id = p_panier;
+    -- État plus ancien que l'état gardé : ignoré, rien n'est modifié.
+    IF trouve AND v_seq > 0 AND v_seq <= avant.seq THEN
+      RETURN jsonb_build_object('ok', true, 'etat', 'ancien');
     END IF;
-    RETURN jsonb_build_object('ok', true, 'etat', 'efface', 'efface', CASE WHEN trouve THEN 1 ELSE 0 END);
-  END IF;
 
-  IF NOT trouve AND (
-       (SELECT count(*) FROM public.paniers_operationnels
-         WHERE boutique_id = p_boutique AND cree_le >= now() - interval '1 hour') >= pl.nouveaux_par_heure
-    OR (SELECT count(*) FROM public.paniers_operationnels WHERE boutique_id = p_boutique) >= pl.paniers_max) THEN
-    RETURN jsonb_build_object('ok', false, 'raison', 'plafond');
-  END IF;
-
-  -- Ajouts (d > 0) et retraits (d < 0) depuis l'état précédent.
-  SELECT coalesce(jsonb_agg(jsonb_build_object('t', v_t, 'p', k, 'd', d) ORDER BY k), '[]'::jsonb)
-    INTO v_nouveaux
-  FROM (
-    SELECT coalesce(nv.key, av.key) AS k,
-           coalesce((nv.value->>'q')::integer, 0) - coalesce((av.value->>'q')::integer, 0) AS d
-    FROM jsonb_each(v_lignes) nv
-    FULL JOIN jsonb_each(CASE WHEN trouve THEN avant.lignes ELSE '{}'::jsonb END) av ON av.key = nv.key
-  ) x WHERE d <> 0;
-
-  IF NOT trouve THEN
-    INSERT INTO public.paniers_operationnels AS t
-      (boutique_id, panier_id, base, lignes, nb, valeur, statut, mouvements, cree_le, modifie_le, paiement_le)
-    VALUES (p_boutique, p_panier, p_base, v_lignes, v_nb, round(v_valeur, 2),
-            CASE WHEN p_action = 'paiement' THEN 'paiement' ELSE 'ouvert' END,
-            (SELECT coalesce(jsonb_agg(e ORDER BY i), '[]'::jsonb)
-               FROM (SELECT e, i FROM jsonb_array_elements(v_nouveaux) WITH ORDINALITY AS z(e, i)
-                     ORDER BY i DESC LIMIT 50) w),
-            now(), now(), CASE WHEN p_action = 'paiement' THEN now() END)
-    ON CONFLICT (boutique_id, panier_id) DO NOTHING;
-    RETURN jsonb_build_object('ok', true, 'etat', 'cree');
-  END IF;
-
-  -- Statut : « paiement » au clic sur Payer ; un panier modifié ensuite redevient
-  -- « ouvert » (l'heure du dernier passage au paiement reste) ; un état inchangé
-  -- (retour du paiement sans payer, nouvelle page) garde le statut.
-  v_statut := CASE WHEN p_action = 'paiement' THEN 'paiement'
-                   WHEN jsonb_array_length(v_nouveaux) > 0 THEN 'ouvert'
-                   ELSE avant.statut END;
-
-  IF jsonb_array_length(v_nouveaux) = 0 AND v_statut = avant.statut AND p_action <> 'paiement' THEN
-    IF avant.base <> p_base THEN
-      UPDATE public.paniers_operationnels SET base = p_base
-       WHERE boutique_id = p_boutique AND panier_id = p_panier;
+    -- Panier vide : rien à montrer, rien à garder.
+    IF v_nb = 0 THEN
+      IF trouve THEN
+        DELETE FROM public.paniers_operationnels WHERE boutique_id = p_boutique AND panier_id = p_panier;
+      END IF;
+      RETURN jsonb_build_object('ok', true, 'etat', 'efface', 'efface', CASE WHEN trouve THEN 1 ELSE 0 END);
     END IF;
-    RETURN jsonb_build_object('ok', true, 'etat', 'inchange');
-  END IF;
 
-  -- 50 derniers mouvements, du plus ancien au plus récent.
-  SELECT coalesce(jsonb_agg(e ORDER BY i), '[]'::jsonb) INTO v_mouvements
-  FROM (SELECT e, i FROM jsonb_array_elements(avant.mouvements || v_nouveaux) WITH ORDINALITY AS z(e, i)
-        ORDER BY i DESC LIMIT 50) w;
+    IF NOT trouve AND (
+         (SELECT count(*) FROM public.paniers_operationnels
+           WHERE boutique_id = p_boutique AND cree_le >= now() - interval '1 hour') >= pl.nouveaux_par_heure
+      OR (SELECT count(*) FROM public.paniers_operationnels WHERE boutique_id = p_boutique) >= pl.paniers_max) THEN
+      PERFORM public.paniers_op_noter_plafond_v1(p_boutique);
+      RETURN jsonb_build_object('ok', false, 'raison', 'plafond');
+    END IF;
 
-  UPDATE public.paniers_operationnels SET
-    base = p_base, lignes = v_lignes, nb = v_nb, valeur = round(v_valeur, 2), statut = v_statut,
-    mouvements = v_mouvements, modifie_le = now(),
-    paiement_le = CASE WHEN p_action = 'paiement' THEN now() ELSE avant.paiement_le END
-  WHERE boutique_id = p_boutique AND panier_id = p_panier;
-  RETURN jsonb_build_object('ok', true, 'etat', 'modifie');
+    -- Ajouts (d > 0) et retraits (d < 0) depuis l'état gardé.
+    SELECT coalesce(jsonb_agg(jsonb_build_object('t', v_t, 'p', k, 'd', d) ORDER BY k), '[]'::jsonb)
+      INTO v_nouveaux
+    FROM (
+      SELECT coalesce(nv.key, av.key) AS k,
+             coalesce((nv.value->>'q')::integer, 0) - coalesce((av.value->>'q')::integer, 0) AS d
+      FROM jsonb_each(v_lignes) nv
+      FULL JOIN jsonb_each(CASE WHEN trouve THEN avant.lignes ELSE '{}'::jsonb END) av ON av.key = nv.key
+    ) x WHERE d <> 0;
+
+    IF NOT trouve THEN
+      INSERT INTO public.paniers_operationnels AS t
+        (boutique_id, panier_id, base, lignes, nb, valeur, statut, mouvements, cree_le, modifie_le, paiement_le, seq)
+      VALUES (p_boutique, p_panier, p_base, v_lignes, v_nb, round(v_valeur, 2),
+              CASE WHEN p_action = 'paiement' THEN 'paiement' ELSE 'ouvert' END,
+              (SELECT coalesce(jsonb_agg(e ORDER BY i), '[]'::jsonb)
+                 FROM (SELECT e, i FROM jsonb_array_elements(v_nouveaux) WITH ORDINALITY AS z(e, i)
+                       ORDER BY i DESC LIMIT 50) w),
+              now(), now(), CASE WHEN p_action = 'paiement' THEN now() END, v_seq)
+      ON CONFLICT (boutique_id, panier_id) DO NOTHING;
+      GET DIAGNOSTICS n = ROW_COUNT;
+      IF n = 1 THEN
+        RETURN jsonb_build_object('ok', true, 'etat', 'cree');
+      END IF;
+      CONTINUE;  -- créé entre-temps par un envoi simultané : relu, puis appliqué comme une mise à jour
+    END IF;
+
+    -- Statut : « paiement » au clic sur Payer ; un panier modifié ensuite redevient
+    -- « ouvert » (l'heure du dernier passage au paiement reste) ; un état inchangé
+    -- (retour du paiement sans payer, nouvelle page) garde le statut.
+    v_statut := CASE WHEN p_action = 'paiement' THEN 'paiement'
+                     WHEN jsonb_array_length(v_nouveaux) > 0 THEN 'ouvert'
+                     ELSE avant.statut END;
+
+    IF jsonb_array_length(v_nouveaux) = 0 AND v_statut = avant.statut AND p_action <> 'paiement' THEN
+      -- Ni contenu ni heure modifiés : seuls la base et le numéro d'envoi suivent.
+      IF avant.base <> p_base OR v_seq > avant.seq THEN
+        UPDATE public.paniers_operationnels SET base = p_base, seq = greatest(avant.seq, v_seq)
+         WHERE boutique_id = p_boutique AND panier_id = p_panier;
+      END IF;
+      RETURN jsonb_build_object('ok', true, 'etat', 'inchange');
+    END IF;
+
+    -- 50 derniers mouvements, du plus ancien au plus récent.
+    SELECT coalesce(jsonb_agg(e ORDER BY i), '[]'::jsonb) INTO v_mouvements
+    FROM (SELECT e, i FROM jsonb_array_elements(avant.mouvements || v_nouveaux) WITH ORDINALITY AS z(e, i)
+          ORDER BY i DESC LIMIT 50) w;
+
+    UPDATE public.paniers_operationnels SET
+      base = p_base, lignes = v_lignes, nb = v_nb, valeur = round(v_valeur, 2), statut = v_statut,
+      mouvements = v_mouvements, modifie_le = now(), seq = greatest(avant.seq, v_seq),
+      paiement_le = CASE WHEN p_action = 'paiement' THEN now() ELSE avant.paiement_le END
+    WHERE boutique_id = p_boutique AND panier_id = p_panier;
+    RETURN jsonb_build_object('ok', true, 'etat', 'modifie');
+  END LOOP;
+  RETURN jsonb_build_object('ok', false, 'raison', 'concurrence');
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.paniers_op_purger_v1(text, text[]) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.paniers_op_enregistrer_v1(text, uuid, text, text, jsonb, text[]) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.paniers_op_noter_plafond_v1(text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.paniers_op_enregistrer_v1(text, uuid, text, text, jsonb, text[], bigint) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.paniers_op_purger_v1(text, text[]) TO service_role;
-GRANT EXECUTE ON FUNCTION public.paniers_op_enregistrer_v1(text, uuid, text, text, jsonb, text[]) TO service_role;
+GRANT EXECUTE ON FUNCTION public.paniers_op_noter_plafond_v1(text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.paniers_op_enregistrer_v1(text, uuid, text, text, jsonb, text[], bigint) TO service_role;

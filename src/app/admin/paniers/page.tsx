@@ -195,6 +195,14 @@ const COUVERTURE: Record<Direct['mode'], string> = {
   accord: 'Visiteurs qui ont accepté la mesure d’audience. Les autres sont comptés plus bas, en statistiques anonymes.',
   tous: 'Tous les visiteurs, sauf ceux qui s’y opposent ou envoient le signal Global Privacy Control.',
 };
+/* Ce qui efface un panier selon le mode (contre-audit Conversion du 7/12) :
+   en « off » et « accord », le retrait de l'accord ; en « tous », l'opposition
+   (un retrait d'accord y fait seulement passer le panier en « sans accord »). */
+const EFFACEMENT: Record<Direct['mode'], string> = {
+  off: 'Effacés au paiement, au vidage, au retrait de l’accord et après 7 jours.',
+  accord: 'Effacés au paiement, au vidage, au retrait de l’accord et après 7 jours.',
+  tous: 'Effacés au paiement, au vidage, à l’opposition et après 7 jours.',
+};
 
 function CartePanier({ p, horloge }: { p: PanierDirect; horloge: number }) {
   const e = pastille(p, horloge);
@@ -340,7 +348,7 @@ export default function Paniers() {
           ))}
         </div>
       </div>
-      <div className="sc-card pc-note">{COUVERTURE[mode]} Effacés au paiement, au vidage, à l’opposition et après 7 jours.</div>
+      <div className="sc-card pc-note">{COUVERTURE[mode]} {EFFACEMENT[mode]}</div>
       <div className="pc-list">
         {!charge && !visibles.length && !migration && (
           <div className="sc-card pc-vide">

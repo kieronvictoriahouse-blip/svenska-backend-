@@ -7,9 +7,21 @@ const { chargerTs } = require('./charger-ts.cjs');
    silencieuse tant que la migration P1 n'est pas appliquée. Doublures
    seulement : ni base, ni réseau. */
 
-// resultat et erreur : réponse de paniers_mesure_entretien_v1 ; purge : réponse de paniers_op_purger_v1.
-function doublure({ resultat = {}, erreur = null, purge = { data: 0, error: null } } = {}) {
-  const appels = { rpc: [], alertes: [] };
+// resultat et erreur : réponse de paniers_mesure_entretien_v1 ; purge : réponse de paniers_op_purger_v1 ;
+// journal : réponse de la lecture de system_events (refus « plafond » de la voie opérationnelle).
+function doublure({ resultat = {}, erreur = null, purge = { data: 0, error: null }, journal = { data: [], error: null } } = {}) {
+  const appels = { rpc: [], alertes: [], journal: [] };
+  const lectureJournal = (table) => {
+    const etat = { table, filtres: [] };
+    appels.journal.push(etat);
+    const c = {
+      select: () => c, limit: () => c,
+      eq: (k, v) => { etat.filtres.push(['eq', k, v]); return c; },
+      gte: (k, v) => { etat.filtres.push(['gte', k, v]); return c; },
+      then: (ok, ko) => Promise.resolve(journal).then(ok, ko),
+    };
+    return c;
+  };
   const chaine = (table) => {
     const etat = { table, op: 'select', filtres: [] };
     const c = {
@@ -32,6 +44,7 @@ function doublure({ resultat = {}, erreur = null, purge = { data: 0, error: null
       return erreur ? { data: null, error: erreur } : { data: resultat, error: null };
     },
     schema: (s) => { assert.equal(s, 'growth'); return { from: chaine }; },
+    from: (t) => { assert.equal(t, 'system_events'); return lectureJournal(t); },
   };
   return { appels, doublures: { '@/lib/supabase': { supabaseAdmin } } };
 }
@@ -49,7 +62,7 @@ test('entretien : appelle la base une fois et rend ses compteurs', async () => {
   assert.deepEqual(appels.rpc[1].args, { p_boutique: null, p_bases: [] });
   assert.equal(r.statut, 'ok');
   assert.deepEqual(r.compteurs, { expires: 3, jours_recalcules: 40, heures_purgees: 0, jours_purges: 0, detail_consentement_purge: 2,
-    heures_anormales: 0, paniers_direct_purges: 0 });
+    heures_anormales: 0, paniers_direct_purges: 0, paniers_direct_refus: 0 });
   // Sans anomalie : l'alerte éventuelle est résolue, aucune n'est créée.
   assert.ok(appels.alertes.some(a => a.op === 'update' && a.filtres.some(([k, v]) => k === 'dedupe_key' && v === 'paniers_mesure_anomalie')));
   assert.ok(!appels.alertes.some(a => a.op === 'insert'));
@@ -74,7 +87,9 @@ test('entretien : migration absente → ignoré ; autre erreur → échec visibl
   const absente = doublure({ erreur: { code: 'PGRST202', message: 'Could not find the function public.paniers_mesure_entretien_v1' } });
   const r = await chargerTs('src/lib/growth/jobs/paniers.ts', absente.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
   assert.equal(r.statut, 'ignoré');
-  assert.equal(absente.appels.alertes.length, 0);
+  // Aucune alerte ouverte (seule la résolution de l'alerte des refus, sans effet, peut passer).
+  assert.ok(!absente.appels.alertes.some(a => a.op === 'insert'));
+  assert.ok(!absente.appels.alertes.some(a => a.filtres.some(([k, v]) => k === 'dedupe_key' && v === 'paniers_mesure_anomalie')));
 
   const panne = doublure({ erreur: { code: '57014', message: 'canceling statement due to statement timeout' } });
   await assert.rejects(chargerTs('src/lib/growth/jobs/paniers.ts', panne.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte),
@@ -117,6 +132,38 @@ test('paniers en direct : bases du mode serveur ; voie non installée ignorée ;
   const panne = doublure({ purge: { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } } });
   await assert.rejects(chargerTs('src/lib/growth/jobs/paniers.ts', panne.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte),
     /Entretien des paniers en direct : canceling/);
+});
+
+test('paniers en direct : refus « plafond » sur 24 h → alerte Growth ; aucun refus → alerte résolue ; journal illisible → rien', async () => {
+  const journal = { data: [
+    { context: { boutique: 'sc', heure: '2026-12-07T02:00:00Z', refus: 140 } },
+    { context: { boutique: 'sc', heure: '2026-12-07T03:00:00Z', refus: 60 } },
+    { context: { boutique: 'se', heure: '2026-12-07T03:00:00Z', refus: 500 } },
+  ], error: null };
+  const { appels, doublures } = doublure({ journal });
+  const r = await chargerTs('src/lib/growth/jobs/paniers.ts', doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
+  assert.equal(r.compteurs.paniers_direct_refus, 200, 'les refus d’une autre boutique ne comptent pas');
+  assert.deepEqual(appels.journal[0].filtres, [['eq', 'source', 'paniers-op'], ['gte', 'created_at', '2026-12-06T05:30:00.000Z']]);
+  const cree = appels.alertes.find(a => a.op === 'insert' && a.valeur.dedupe_key === 'paniers_op_plafond');
+  assert.ok(cree, 'alerte ouverte');
+  assert.equal(cree.valeur.severity, 'attention');
+  assert.match(cree.valeur.message, /200 envoi\(s\) refusé\(s\)/);
+
+  const calme = doublure();
+  const r2 = await chargerTs('src/lib/growth/jobs/paniers.ts', calme.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
+  assert.equal(r2.compteurs.paniers_direct_refus, 0);
+  assert.ok(calme.appels.alertes.some(a => a.op === 'update' && a.filtres.some(([k, v]) => k === 'dedupe_key' && v === 'paniers_op_plafond')));
+
+  const illisible = doublure({ journal: { data: null, error: { code: '42P01', message: 'relation "public.system_events" does not exist' } } });
+  const r3 = await chargerTs('src/lib/growth/jobs/paniers.ts', illisible.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
+  assert.equal(r3.statut, 'ok');
+  assert.ok(!('paniers_direct_refus' in r3.compteurs));
+  assert.ok(!illisible.appels.alertes.some(a => a.valeur?.dedupe_key === 'paniers_op_plafond'));
+
+  // Voie non installée : le journal n'est pas lu.
+  const absente = doublure({ purge: { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.paniers_op_purger_v1' } } });
+  await chargerTs('src/lib/growth/jobs/paniers.ts', absente.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
+  assert.equal(absente.appels.journal.length, 0);
 });
 
 test('registre : la tâche est connue de l’orchestrateur', () => {
