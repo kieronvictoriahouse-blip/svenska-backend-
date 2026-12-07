@@ -14,10 +14,11 @@
        IBAN (tout IBAN en compte au moins 8), numéro de commande ou de
        carte. Un code-barres aussi : perte acceptée.
    Un nom de personne ne se reconnaît pas ainsi : le formulaire ne
-   demande qu'un nom de produit. La règle reste plus stricte que celle
-   de la passerelle IA (Growth, `src/lib/ia/confidentialite.ts`) : celle-ci
-   laisse passer, par exemple, un numéro international écrit sans « + »
-   ni « 00 » (46701234567) ou un IBAN en minuscules (vérifié le 7/12).
+   demande qu'un nom de produit. Elle reste plus large que le filtre de
+   la passerelle IA (Growth, `src/lib/ia/confidentialite.ts`), qui
+   reconnaît chaque format (téléphones, IBAN, cartes, identifiants) pour
+   laisser passer les codes produits et les dates : ici, le moindre
+   doute écarte la ligne.
    ═══════════════════════════════════════════════════════════════ */
 
 /** Vrai si le texte peut être gardé tel quel ; faux s'il faut écarter la ligne. */
