@@ -71,7 +71,9 @@ test('reformuler : reformulation conforme → texte de l’IA, coût compté', a
   assert.equal(d.tache, 'supply.reformulation');
   assert.equal(d.gamme, 'haiku');
   assert.equal(d.cache_jours, 0, 'aucune réponse chiffrée gardée en cache');
-  assert.ok(d.consigne.includes(INVESTIR), 'le texte calculé est envoyé tel quel');
+  // Consigne exacte : la consigne fixe et le texte calculé, rien d'autre (ni intention, ni nombre de faits, ni question).
+  assert.equal(d.consigne, `Reformule en français clair, sans ajouter aucun chiffre ni aucune affirmation.\n\nTexte calculé :\n"""\n${INVESTIR}\n"""`);
+  assert.equal(d.systeme, pc.SYSTEME_REFORMULATION);
   assert.ok(schemaAccepte(d.schema) && sortieMaxJetons(d.schema) !== null, 'schéma accepté et borné par la passerelle');
   assert.equal(d.schema.properties.texte.maxLength, 2000);
   assert.deepEqual(donneesPersonnelles(`${d.systeme}\n${d.consigne}`), []);
@@ -96,8 +98,11 @@ test('reformuler : tout « non généré » de la passerelle → texte calculé,
 test('reformuler : passerelle en erreur ou trop lente → texte calculé', async () => {
   let r = await ia.reformuler(pc.passerelleCommune(doublure(new Error('base indisponible')), 'sc'), INVESTIR, {});
   assert.deepEqual(r, { texte: INVESTIR, ia: false, coutUsd: 0, motif: 'erreur_interne' });
-  r = await ia.reformuler(pc.passerelleCommune(() => new Promise(() => {}), 'sc'), INVESTIR, {}, { delaiMs: 30 });
+  // Passerelle qui ne répond jamais : le délai demandé (50 ms) rend la main, pas les 20 s par défaut.
+  const debut = Date.now();
+  r = await ia.reformuler(pc.passerelleCommune(() => new Promise(() => {}), 'sc'), INVESTIR, {}, { delaiMs: 50 });
   assert.deepEqual(r, { texte: INVESTIR, ia: false, coutUsd: 0, motif: 'délai dépassé' });
+  assert.ok(Date.now() - debut < 2000, `délai non tenu : ${Date.now() - debut} ms`);
 });
 
 test('reformuler : texte avec donnée sensible, vide ou trop long → aucun appel', async () => {

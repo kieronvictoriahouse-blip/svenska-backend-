@@ -132,6 +132,8 @@ export type Reformulation = { texte: string; ia: boolean; coutUsd: number; motif
  * Reformule une réponse déjà calculée. Sans passerelle, sur refus, délai,
  * erreur ou contrôle manqué : le texte calculé, tel quel. Le coût d'une
  * reformulation refusée au contrôle reste compté (l'appel a eu lieu).
+ * Après le délai, l'appel peut finir en arrière-plan : son coût est alors
+ * dans growth.ai_usage (qui fait foi), pas dans supply.questions.cout_usd.
  */
 export async function reformuler(p: PasserelleIA, texteCalcule: string, donnees: Record<string, unknown>,
   options: { delaiMs?: number } = {}): Promise<Reformulation> {
