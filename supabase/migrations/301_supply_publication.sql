@@ -66,7 +66,8 @@ BEGIN
       NEW.id,
       CASE WHEN TG_OP = 'INSERT' THEN 'creation' ELSE 'changement' END,
       NEW.is_active,
-      'masque-rupture' = ANY (COALESCE(NEW.tags, '{}'::text[])),
+      -- COALESCE externe : un élément NULL dans tags rend « = ANY » NULL (revue Growth du 7/12).
+      COALESCE('masque-rupture' = ANY (COALESCE(NEW.tags, '{}'::text[])), false),
       NEW.stock
     );
   EXCEPTION WHEN OTHERS THEN
@@ -83,8 +84,8 @@ CREATE TRIGGER zz_supply_journal_publication_maj
   AFTER UPDATE ON public.products
   FOR EACH ROW
   WHEN (OLD.is_active IS DISTINCT FROM NEW.is_active
-        OR ('masque-rupture' = ANY (COALESCE(OLD.tags, '{}'::text[])))
-           IS DISTINCT FROM ('masque-rupture' = ANY (COALESCE(NEW.tags, '{}'::text[]))))
+        OR COALESCE('masque-rupture' = ANY (COALESCE(OLD.tags, '{}'::text[])), false)
+           IS DISTINCT FROM COALESCE('masque-rupture' = ANY (COALESCE(NEW.tags, '{}'::text[])), false))
   EXECUTE FUNCTION supply.journaliser_publication();
 
 DROP TRIGGER IF EXISTS zz_supply_journal_publication_creation ON public.products;
@@ -97,7 +98,7 @@ CREATE TRIGGER zz_supply_journal_publication_creation
 -- publication reste « inconnue » et S01 l'affiche comme telle.
 INSERT INTO supply.journal_publication (boutique_id, product_id, evenement, actif, masque_rupture, stock)
 SELECT COALESCE(p.boutique_id, 'sc'), p.id, 'etat_initial', p.is_active,
-       'masque-rupture' = ANY (COALESCE(p.tags, '{}'::text[])), p.stock
+       COALESCE('masque-rupture' = ANY (COALESCE(p.tags, '{}'::text[])), false), p.stock
 FROM public.products p
 WHERE NOT EXISTS (
   SELECT 1 FROM supply.journal_publication j

@@ -142,6 +142,15 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     assert.equal(etat.is_active, false, 'la mise à jour du produit a abouti malgré l’erreur du journal');
     assert.equal((await journal()).length, 3, 'la ligne en erreur n’a pas été écrite');
     await db.exec(`ALTER TABLE supply.journal_publication DROP CONSTRAINT casse`);
+
+    // Élément NULL dans tags (revue Growth du 7/12) : « = ANY » vaut NULL. La ligne n'est plus perdue,
+    // et l'état initial rejoué plus bas (migrations rejouables) ne fait plus échouer 301.
+    const lot = await valeur(db, `INSERT INTO public.products (name_sv, name_fr, name_en, price, stock, is_active, tags, track_stock)
+                                  VALUES ('Lot', 'Lot', 'Lot', 2.9, 3, true, ARRAY['a', NULL]::text[], true) RETURNING id`);
+    await db.query(`UPDATE public.products SET stock = 2 WHERE id = $1`, [lot.id]);
+    await db.query(`UPDATE public.products SET is_active = false WHERE id = $1`, [lot.id]);
+    assert.deepEqual((await db.query(`SELECT evenement, actif, masque_rupture FROM supply.journal_publication WHERE product_id = $1 ORDER BY id`, [lot.id])).rows,
+      [{ evenement: 'creation', actif: true, masque_rupture: false }, { evenement: 'changement', actif: false, masque_rupture: false }]);
   });
 
   await t.test('302–309 : aucun droit public, RLS, historiques sans suppression, vues en security_invoker', async () => {
