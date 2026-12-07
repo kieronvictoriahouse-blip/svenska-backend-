@@ -104,6 +104,19 @@ test('repondreQuestion : question vide refusée, réponse citée sans rien écri
   assert.ok(s.appels.every(a => a.mode === 'select'));
 });
 
+test('lirePropositions : limite bornée (entier de 1 à 100), sinon erreur d’entrée', async () => {
+  const props = Array.from({ length: 3 }, (_, i) => ({ id: i + 1, boutique_id: 'sc' }));
+  const { l } = charger({ supply: { propositions_achat: props, proposition_lignes: [{ proposition_id: 2, product_id: 'p' }] } });
+  for (const mauvaise of [0, -1, 101, 2.5, Number.NaN, '20', null]) {
+    await assert.rejects(l.lirePropositions('sc', mauvaise), (e) => e instanceof l.ErreurEntree && /limite invalide/.test(e.message), String(mauvaise));
+  }
+  for (const bonne of [1, 100, undefined]) {
+    const r = await l.lirePropositions('sc', bonne);
+    assert.equal(r.length, 3);
+    assert.deepEqual(r.find(p => p.id === 2).lignes, [{ proposition_id: 2, product_id: 'p' }]);
+  }
+});
+
 test('simulerAchat : entrées bornées, budget périmé inconnu, filtre fournisseur, aucune écriture', async () => {
   const { l } = charger();
   await assert.rejects(l.simulerAchat('sc', { budget_eur: -1 }, MAINTENANT), (e) => e instanceof l.ErreurEntree && e.message === 'budget invalide');

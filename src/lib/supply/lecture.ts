@@ -114,7 +114,13 @@ export async function repondreQuestion(boutique: string, question: unknown, main
 /* ─── Achats (S03) ────────────────────────────────────────────── */
 
 /** Dernières propositions enregistrées, avec leurs lignes. */
-export async function lirePropositions(boutique: string, limite = 20) {
+/** Nombre de propositions lues : entier de 1 à LIMITE_PROPOSITIONS_MAX (le MCP le reçoit du client). */
+export const LIMITE_PROPOSITIONS_MAX = 100;
+
+export async function lirePropositions(boutique: string, limite: number = 20) {
+  if (!Number.isInteger(limite) || limite < 1 || limite > LIMITE_PROPOSITIONS_MAX) {
+    throw new ErreurEntree(`limite invalide (entier de 1 à ${LIMITE_PROPOSITIONS_MAX})`);
+  }
   const { data: props, error } = await supplyDb().from('propositions_achat').select('*').eq('boutique_id', boutique).order('id', { ascending: false }).limit(limite);
   if (error) throw new ErreurLecture(error.message);
   const ids = (props || []).map((p: any) => p.id);
