@@ -1,8 +1,9 @@
 import { GET as routeDirection } from '@/app/api/supply/direction/route';
-import { POST as routeQuestion } from '@/app/api/supply/question/route';
+import { repondreQuestion, statutErreur } from '@/lib/supply/lecture';
 import { GET as routeEtatCroissance } from '@/app/api/growth/etat/route';
 import { S } from '../schema';
 import type { Outil } from '../types';
+import { ErreurOutil } from '../types';
 import { lu, viaRoute } from './communs';
 
 /* A. Direction générale — lit le tableau de direction du moteur Supply
@@ -34,16 +35,22 @@ export const outilsDirection: Outil[] = [
     titre: 'Question au moteur de direction',
     domaine: 'direction',
     niveau: 1,
-    lectureSeule: false,
-    idempotent: true,
-    description: 'Pose une question en français au moteur Supply (« quel est mon bénéfice ce mois-ci ? », « combien puis-je réinvestir ? », « quelle est ma trésorerie ? »). La réponse cite les faits datés utilisés et dit ce qui manque ; aucune IA n’est appelée côté serveur. Seule l’intention reconnue est journalisée, pas le texte de la question.',
+    lectureSeule: true,
+    description: 'Pose une question en français au moteur Supply (« quel est mon bénéfice ce mois-ci ? », « combien puis-je réinvestir ? », « quelle est ma trésorerie ? »). La réponse cite les faits datés utilisés et dit ce qui manque ; un fait de plus de 36 heures est signalé périmé et n’est pas utilisé. Aucune IA n’est appelée côté serveur ; rien n’est écrit, le texte de la question n’est pas gardé.',
     entree: S.objet({ question: S.texte('Question en langage naturel', 500, { minLength: 3 }) }, ['question']),
     async executer(ctx, a) {
-      const r = await viaRoute(ctx, routeQuestion, { methode: 'POST', chemin: '/api/supply/question', corps: { question: a.question } });
+      let r: Awaited<ReturnType<typeof repondreQuestion>>;
+      try { r = await repondreQuestion('sc', a.question, ctx.maintenant); } catch (e) {
+        const s = statutErreur(e);
+        if (s === 400) throw new ErreurOutil('Question refusée par le moteur Supply.');
+        if (s === 500) throw new ErreurOutil('Faits Supply illisibles : pas de réponse (jamais de réponse partielle).', 'indisponible');
+        throw e;
+      }
+      const manquants = (r.reponse as any)?.manquants;
       return {
         donnees: r,
-        statut_donnees: Array.isArray(r?.manquants) && r.manquants.length ? 'mixte' : 'reel',
-        sources: ['supply.faits', 'route /api/supply/question'],
+        statut_donnees: Array.isArray(manquants) && manquants.length ? 'mixte' : 'reel',
+        sources: ['supply.faits (version de règle courante)', 'moteur Supply (repondreQuestion, src/lib/supply/lecture.ts)'],
       };
     },
   },

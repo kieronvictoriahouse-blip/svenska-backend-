@@ -1,3 +1,4 @@
+import { estAdmin } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
 import type { Action, Client, Code, Demande, Jeton, LigneJournal, Magasin, Profil, Proposition } from './types';
 
@@ -26,6 +27,12 @@ export const magasinSupabase: Magasin = {
   },
   async profil(userId) {
     return ok(await db().from('profils').select('user_id, libelle, email_masque, niveau_max, domaines, outils_interdits, actif').eq('user_id', userId).maybeSingle(), 'profils') as Profil | null;
+  },
+  async compteAdmin(userId) {
+    // Source de vérité : Supabase Auth (app_metadata, écrit seulement avec la clé de service).
+    // Une panne de lecture vaut refus (fermé par défaut).
+    const r = await supabaseAdmin.auth.admin.getUserById(userId);
+    return !r.error && estAdmin(r.data?.user);
   },
   async client(clientId) {
     return ok(await db().from('clients').select('client_id, type, nom, assistant, redirect_uris, niveau_max, revoque_le, secret_empreinte, cree_le').eq('client_id', clientId).maybeSingle(), 'clients') as Client | null;

@@ -103,7 +103,7 @@ export async function etatEcran(user: User, d: DepsAdmin) {
       erreurs: u.filter(x => x.resultat === 'erreur').length,
       limites: u.filter(x => x.resultat === 'limite').length,
       octets: u.reduce((s, x) => s + (Number(x.octets) || 0), 0),
-      limite_jour: Number(reglages['limite.appels_jour']) || 1500,
+      limite_jour: Number(reglages['limite.appels_jour']) || 150,
     },
     cout_ia_serveur: 0,
   };

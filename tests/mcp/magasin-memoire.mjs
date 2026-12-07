@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
    opérations concurrentes sont des transitions conditionnelles. */
 export function magasinMemoire(init = {}) {
   const t = {
-    reglages: new Map(Object.entries({ arret_urgence: false, 'execution.active': false, 'limite.appels_minute': 30, 'limite.appels_jour': 1500, 'limite.octets_reponse': 60000, 'actions.validite_minutes': 15, ...(init.reglages || {}) })),
+    reglages: new Map(Object.entries({ arret_urgence: false, 'execution.active': false, 'limite.appels_minute': 30, 'limite.appels_jour': 150, 'limite.octets_reponse': 60000, 'actions.validite_minutes': 15, ...(init.reglages || {}) })),
     outils: new Map(), profils: new Map(), clients: new Map(), demandes: new Map(), codes: new Map(), jetons: new Map(),
     journal: [], actions: new Map(), propositions: new Map(), compteurs: new Map(),
   };
@@ -14,6 +14,7 @@ export function magasinMemoire(init = {}) {
     async reglages() { return Object.fromEntries(t.reglages); },
     async outilsDesactives() { return new Set([...t.outils.values()].filter(o => o.actif === false).map(o => o.nom)); },
     async profil(id) { return t.profils.get(id) ?? null; },
+    async compteAdmin(id) { t.lecturesAdmin = (t.lecturesAdmin || 0) + 1; return !(t.nonAdmins && t.nonAdmins.has(id)); },
     async client(id) { return t.clients.get(id) ?? null; },
     async enregistrerClient(c) { const a = t.clients.get(c.client_id); t.clients.set(c.client_id, { revoque_le: null, ...a, ...c, cree_le: maintenant() }); },
     async toucherClient() {},

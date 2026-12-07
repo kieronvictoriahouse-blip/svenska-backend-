@@ -109,13 +109,16 @@ export const outilsConversion: Outil[] = [
           ? { rentable: true, encaissement_eur: eur(c.totalMinor), contribution_eur: eur(v.contributionMinor), taux: Math.round(v.taux * 1000) / 1000, couts: Object.fromEntries(Object.entries(v.couts).map(([k, m]: [string, any]) => [k, { eur: eur(m?.minor), etat: m?.etat === 'realized' ? 'reel' : m?.etat === 'estimated' ? 'estime' : 'manquant', source: m?.source ?? null }])) }
           : { rentable: false, encaissement_eur: eur(c.totalMinor), motif: v.motif, contribution_eur: eur(v.contributionMinor), manquants: v.manquants };
       };
+      const offre = juger(avec), catalogue = juger(sans);
+      // Un refus (coût manquant, plancher non fixé…) n'est jamais présenté comme une estimation.
+      const refus = [offre, catalogue].filter(v => !v.rentable).length;
       return {
         donnees: {
-          offre: juger(avec), prix_catalogue: juger(sans),
+          offre, prix_catalogue: catalogue,
           modes_avec_cout_connu: Object.keys(s.transport), plancher_eur: eur(s.plancherMinor), taux_minimal: s.tauxMin,
           produits: prods.map(p => ({ id: p.id, nom: p.name_fr, prix_catalogue: Number(p.price) })),
         },
-        statut_donnees: 'estime', sources: ['garde-fou Conversion (coûts Supply S06)', 'public.products', 'growth.v_paid_orders', 'supply.mouvements_stripe'],
+        statut_donnees: refus === 0 ? 'estime' : refus === 2 ? 'manquant' : 'mixte', sources: ['garde-fou Conversion (coûts Supply S06)', 'public.products', 'growth.v_paid_orders', 'supply.mouvements_stripe'],
         avertissements: ['Contribution avant acquisition et avant charges fixes : estimation sur coûts réels récents, pas un résultat comptable.', 'motif « plancher_non_fixe » : le titulaire n’a pas encore fixé le plancher de contribution ; le calcul des coûts reste lisible dans « manquants ».'],
       };
     },

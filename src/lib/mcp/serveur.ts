@@ -107,7 +107,7 @@ export async function traiterPost(req: Request, d: DependancesServeur): Promise<
 
   const reglages = await d.magasin.reglages();
   const parMinute = Math.max(1, Number(reglages['limite.appels_minute']) || 30);
-  const parJour = Math.max(1, Number(reglages['limite.appels_jour']) || 1500);
+  const parJour = Math.max(1, Number(reglages['limite.appels_jour']) || 150);
   const okMinute = await d.magasin.compter(`m:${acteur.userId}:${acteur.clientId}`, 60, parMinute);
   const okJour = okMinute && await d.magasin.compter(`j:${acteur.userId}`, 86_400, parJour);
   if (!okMinute || !okJour) {

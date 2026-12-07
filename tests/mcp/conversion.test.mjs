@@ -82,6 +82,19 @@ test('C3 : conversion_paniers ne renvoie que les 7 clés d’agrégats, jamais u
   assert.equal(appels[0].methode ?? 'GET', 'GET');
 });
 
+test('conversion_synthese : période du/au complète, « au » inclus → borne exclue du lendemain, pas de boutique', async () => {
+  const appels = [];
+  const e = await env({ async appeler(_r, opts) { appels.push(opts); return { statut: 200, json: { commandes: {} } }; } }, ['conversion']);
+  const appel = async (args) => (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'conversion_synthese', arguments: args } }, e)).result;
+  assert.ok((await appel({ du: '2026-11-01' })).isError);
+  assert.ok((await appel({ au: '2026-11-30' })).isError);
+  assert.ok((await appel({ boutique: 'autre' })).isError);
+  assert.equal(appels.length, 0);
+  assert.equal((await appel({ du: '2026-11-01', au: '2026-11-30' })).isError, false);
+  assert.deepEqual(appels[0].query, { from: '2026-11-01', to: '2026-12-01' });
+  assert.equal(appels[0].methode ?? 'GET', 'GET');
+});
+
 test('conversion_simuler_commande : portée finance exigée', async () => {
   const e = await env({ async appeler() { return { statut: 500, json: null }; } }, ['conversion']);
   const liste = (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, e)).result.tools.map(t => t.name);

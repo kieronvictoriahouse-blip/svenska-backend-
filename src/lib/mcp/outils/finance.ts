@@ -1,4 +1,3 @@
-import { GET as routeAnomalies } from '@/app/api/supply/anomalies/route';
 import { GET as routeRentabilite } from '@/app/api/supply/rentabilite/route';
 import { GET as routeTransport } from '@/app/api/supply/transport/route';
 import { S } from '../schema';
@@ -99,12 +98,21 @@ export const outilsFinance: Outil[] = [
     domaine: 'finance',
     niveau: 1,
     lectureSeule: true,
-    description: 'Anomalies détectées par le moteur Supply (écarts de stock, coûts manquants, factures sans paiement, etc.), avec gravité, montant et preuve.',
-    entree: S.objet({ etat: S.choix('État', ['ouverte', 'expliquee', 'ignoree', 'corrigee_titulaire'], 'ouverte'), limite: S.entier('Nombre maximum', 1, 100, 40) }),
+    description: 'Anomalies détectées par le moteur Supply (écarts de stock, coûts manquants, factures sans paiement, etc.), avec gravité, objet, montant et état. Le détail des preuves (références bancaires et de pièces) reste dans le back-office : il n’est jamais transmis à un assistant.',
+    entree: S.objet({ etat: S.choix('État', ['ouverte', 'expliquee', 'ignoree', 'corrigee_titulaire', 'disparue'], 'ouverte'), limite: S.entier('Nombre maximum', 1, 100, 40) }),
     async executer(ctx, a) {
-      const r = await viaRoute(ctx, routeAnomalies, { chemin: '/api/supply/anomalies', query: { etat: a.etat } });
-      const liste = Array.isArray(r?.anomalies) ? r.anomalies.slice(0, a.limite) : [];
-      return { donnees: { total: r?.anomalies?.length ?? 0, anomalies: liste }, statut_donnees: 'reel', sources: ['supply.anomalies'] };
+      // Colonnes choisies une à une : jamais `preuve` (consigne du titulaire relayée par Supply), comme la route direction.
+      const r = await ctx.db.schema('supply').from('anomalies').select('id, type, gravite, objet, montant_minor, devise, etat, explication, vue_premiere, vue_derniere', { count: 'exact' })
+        .eq('boutique_id', 'sc').eq('etat', a.etat).order('vue_derniere', { ascending: false }).limit(a.limite);
+      const liste = (lu(r, 'anomalies') as any[]) || [];
+      return {
+        donnees: {
+          total: r.count ?? liste.length,
+          // Recopie clé par clé (pas de « ...x ») : une colonne ajoutée plus tard ne sort pas d'elle-même.
+          anomalies: liste.map(x => ({ id: x.id, type: x.type, gravite: x.gravite, objet: x.objet, montant_eur: euros(x.montant_minor), devise: x.devise, etat: x.etat, explication: x.explication, vue_premiere: x.vue_premiere, vue_derniere: x.vue_derniere })),
+        },
+        statut_donnees: 'reel', sources: ['supply.anomalies (sans les preuves)'],
+      };
     },
   },
   {

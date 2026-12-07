@@ -29,7 +29,7 @@ INSERT INTO mcp.reglages (cle, valeur, modifie_par) VALUES
   ('arret_urgence',             'false'::jsonb, 'migration 500'),
   ('execution.active',          'false'::jsonb, 'migration 500'),
   ('limite.appels_minute',      '30'::jsonb,    'migration 500'),
-  ('limite.appels_jour',        '1500'::jsonb,  'migration 500'),
+  ('limite.appels_jour',        '150'::jsonb,   'migration 500'),
   ('limite.octets_reponse',     '60000'::jsonb, 'migration 500'),
   ('actions.validite_minutes',  '15'::jsonb,    'migration 500'),
   ('journal.conservation_jours','400'::jsonb,   'migration 500');

@@ -1,8 +1,9 @@
-import { GET as routeAchatsLire, POST as routeAchatsProposer } from '@/app/api/supply/achats/route';
+import { GET as routeAchatsLire } from '@/app/api/supply/achats/route';
+import { choixLisibles, simulerAchat, statutErreur } from '@/lib/supply/lecture';
 import { GET as routeOpportunites } from '@/app/api/supply/opportunites/route';
-import { POST as routeOutils } from '@/app/api/supply/outils/route';
 import { GET as routePrix } from '@/app/api/supply/prix/route';
-import { PARAMS_DEFAUT } from '@/lib/supply/transport/tournee';
+import { NIVEAUX, simuler, type Hypotheses } from '@/lib/supply/simulation/niveaux';
+import { coutTournee, grille, PARAMS_DEFAUT } from '@/lib/supply/transport/tournee';
 import { S } from '../schema';
 import type { Outil } from '../types';
 import { ErreurOutil } from '../types';
@@ -58,19 +59,33 @@ export const outilsAchats: Outil[] = [
     titre: 'Préparer une liste d’achat Gekås (en suédois)',
     domaine: 'achats',
     niveau: 2,
-    lectureSeule: false,
-    description: 'Lance le calcul de proposition d’achat du moteur Supply pour un budget donné (en SEK ou en EUR), l’enregistre comme proposition « proposee » (rien n’est acheté), puis rend la liste pour l’acheteuse en Suède : noms suédois, quantités, dernier prix relevé en magasin et total estimé en couronnes, triés par enveloppe (réassort, croissance, tests). À utiliser pour « prépare une liste Gekås avec 10 000 SEK ».',
+    lectureSeule: true,
+    description: 'Simule la proposition d’achat du moteur Supply pour un budget donné (en SEK ou en EUR) chez UN magasin (Gekås par défaut : ses coûts et conditionnements, les produits qu’il ne fournit pas écartés), SANS l’enregistrer, puis rend la liste pour l’acheteuse en Suède : noms suédois, quantités, dernier prix relevé et total estimé en couronnes, triés par enveloppe (réassort, croissance, tests). Dire tel quel à l’utilisateur : un produit sans coût est écarté ; un panier sous le minimum de tournée donne « attendre ». À utiliser pour « prépare une liste Gekås avec 10 000 SEK ».',
     entree: S.objet({
       budget_sek: S.entier('Budget en couronnes suédoises', 500, 200_000),
       budget_eur: S.nombre('Budget en euros (si pas de SEK)', 50, 20_000),
-      magasin: S.texte('Magasin pour les prix relevés', 40, { default: 'Gekås' }),
+      magasin: S.texte('Magasin (fournisseur) : début du nom', 40, { default: 'Gekås', minLength: 3 }),
     }),
     async executer(ctx, a) {
       if (a.budget_sek == null && a.budget_eur == null) throw new ErreurOutil('Donner budget_sek ou budget_eur.');
       const change = tauxSekParEur();
       const budgetEur = a.budget_eur ?? Math.round((a.budget_sek / change.taux) * 100) / 100;
-      const prop = await viaRoute(ctx, routeAchatsProposer, { methode: 'POST', chemin: '/api/supply/achats', corps: { budget_eur: budgetEur } });
-      const choix: any[] = Array.isArray(prop?.choix) ? prop.choix : [];
+      // Fournisseur : fiche « supplier » du back-office (id et raison sociale seulement, aucun nom de personne).
+      const motif = String(a.magasin || 'Gekås').replace(/[%_,()]/g, '').trim();
+      const fs = (lu(await ctx.db.from('contacts').select('id, company').eq('type', 'supplier').eq('is_active', true).ilike('company', `${motif}%`).limit(5), 'fournisseurs') as any[]) || [];
+      if (!fs.length) throw new ErreurOutil(`Aucun fournisseur actif dont le nom commence par « ${motif} ».`, 'introuvable');
+      if (fs.length > 1) throw new ErreurOutil(`Plusieurs fournisseurs correspondent : ${fs.map(f => f.company).join(', ')}. Préciser le nom.`);
+      let sim: Awaited<ReturnType<typeof simulerAchat>>;
+      try {
+        sim = await simulerAchat('sc', { budget_eur: budgetEur, fournisseur_id: fs[0].id }, ctx.maintenant);
+      } catch (e) {
+        const s = statutErreur(e);
+        if (s === 400) throw new ErreurOutil(`Entrée refusée par le moteur Supply : ${(e as Error).message}`);
+        if (s === 500) throw new ErreurOutil('Lecture Supply indisponible : aucune liste (jamais de liste partielle).', 'indisponible');
+        throw e;
+      }
+      const prop = { ...sim.prop, choix: choixLisibles(sim) };
+      const choix: any[] = prop.choix;
       const ids = choix.map(c => String(c.id)).filter(id => UUID_RE.test(id));
       const [produits, prix] = ids.length ? await Promise.all([
         ctx.db.from('products').select('id, name_sv, name_fr, ean').in('id', ids),
@@ -105,18 +120,24 @@ export const outilsAchats: Outil[] = [
         }),
         ``, `Uppskattad summa: ${Math.round(totalSek)} kr${sansPrix ? ` (+ ${sansPrix} varor utan registrerat pris)` : ''}`,
       ].join('\n');
+      const avert = [
+        'Simulation NON enregistrée : aucune proposition, aucune commande, aucun envoi. Pour l’enregistrer et la valider : Supply → Achats.',
+        'Les prix en couronnes sont les derniers relevés (tickets) : estimation, les prix en magasin peuvent avoir changé.',
+        `Change : ${change.taux} kr/€, règle du titulaire (pas le taux BCE).`,
+      ];
+      if (prop.exclus.length) avert.push(`${prop.exclus.length} produit(s) écarté(s) (motif par ligne dans « exclus », par ex. coût d’achat inconnu).`);
+      if (prop.statut === 'attendre') avert.push(`Statut « attendre » : panier sous le minimum de tournée (${sim.minimum} €). Ce minimum est une hypothèse du moteur Supply, pas encore validée par le titulaire.`);
+      if (prop.statut === 'budget_inconnu') avert.push('Budget inconnu : aucune liste chiffrée (jamais de budget inventé).');
       return {
         donnees: {
-          proposition_id: prop?.id ?? null, statut_proposition: prop?.statut ?? null, motif: prop?.motif ?? null,
+          statut_proposition: prop.statut, motif: prop.motif, fournisseur: fs[0].company, minimum_tournee_eur: sim.minimum,
           budget_eur: budgetEur, change_sek_par_eur: change.taux, change_source: change.source,
           total_estime_sek: Math.round(totalSek), lignes_sans_prix: sansPrix, lignes, liste_suedois: texte,
+          exclus: prop.exclus.map(x => ({ produit: sim.noms[x.id] || x.id, quantite: x.quantite, motif: x.motif, enveloppe: x.enveloppe })),
         },
-        statut_donnees: 'estime',
-        sources: ['moteur Supply (POST /api/supply/achats)', 'supply.prix_fournisseurs', 'public.products'],
-        avertissements: [
-          'Proposition enregistrée « proposee » dans le moteur Supply : aucun achat, aucun envoi. Le titulaire la valide dans Supply.',
-          'Les prix en couronnes sont les derniers relevés (tickets) : estimation, les prix en magasin peuvent avoir changé.',
-        ],
+        statut_donnees: prop.statut === 'proposee' ? 'estime' : 'manquant',
+        sources: ['moteur Supply (simulerAchat, src/lib/supply/lecture.ts, sans écriture)', 'supply.prix_fournisseurs', 'public.products', 'public.contacts (fournisseur)'],
+        avertissements: avert,
       };
     },
   },
@@ -153,16 +174,18 @@ export const outilsAchats: Outil[] = [
     titre: 'Simuler le coût d’une tournée d’achat',
     domaine: 'achats',
     niveau: 2,
-    lectureSeule: false,
-    idempotent: true,
-    description: 'Coût rendu d’une tournée en Suède pour une valeur d’achat (et un poids si connu) : rémunération acheteuse, kilomètres, colis, emballage, taux de coût logistique, et grille 300–3 000 €. Calcul du moteur Supply ; la simulation est gardée dans supply.simulations.',
+    lectureSeule: true,
+    description: 'Coût rendu d’une tournée en Suède pour une valeur d’achat (et un poids si connu) : rémunération acheteuse, kilomètres, colis, emballage, taux de coût logistique, et grille 300–3 000 €. Fonctions pures du moteur Supply (S05), paramètres par défaut du moteur ; rien n’est écrit.',
     entree: S.objet({
       valeur_eur: S.nombre('Valeur des achats en euros', 0, 50_000),
       kg: S.nombre('Poids total en kg (sinon estimé)', 0, 10_000),
       taux_cible: S.nombre('Taux de coût logistique visé (0,01–1)', 0.01, 1),
     }, ['valeur_eur']),
     async executer(ctx, a) {
-      const r = await viaRoute(ctx, routeOutils, { methode: 'POST', chemin: '/api/supply/outils', corps: { outil: 'tournee', valeur_eur: a.valeur_eur, kg: a.kg ?? null, taux_cible: a.taux_cible ?? null } });
+      // Même montage que la route /api/supply/outils (outil « tournee »), sans l'appeler.
+      const p = { ...PARAMS_DEFAUT };
+      const kg = a.kg ?? a.valeur_eur * p.kgParEurRepli;
+      const r = { cout: coutTournee(a.valeur_eur, kg, p), grille: grille(p, a.taux_cible ?? 0.30), params: p, poids_statut: a.kg == null ? 'hypothese' : 'saisi' };
       return { donnees: r, statut_donnees: 'estime', sources: ['moteur Supply S05 (transport/tournee.ts)'], avertissements: a.kg == null ? ['Poids non fourni : estimé à partir de la valeur (hypothèse).'] : undefined };
     },
   },
@@ -172,9 +195,8 @@ export const outilsAchats: Outil[] = [
     titre: 'Simuler la rentabilité à un niveau de chiffre d’affaires',
     domaine: 'achats',
     niveau: 2,
-    lectureSeule: false,
-    idempotent: true,
-    description: 'Simulation S12 du moteur Supply : résultat mensuel pour chaque niveau de chiffre d’affaires (1 500 à 50 000 € par défaut), avec les règles fiscales datées du moteur. Utile pour « plan pour atteindre 25 000 € de CA mensuel rentable ». Toutes les hypothèses sont obligatoires (le moteur ne les invente pas) : les lire d’abord avec finance_faits si besoin, et dire à l’utilisateur lesquelles sont supposées.',
+    lectureSeule: true,
+    description: 'Simulation S12 du moteur Supply (fonction pure, rien n’est écrit) : résultat mensuel pour chaque niveau de chiffre d’affaires (1 500 à 50 000 € par défaut), avec les règles fiscales datées du moteur. Utile pour « plan pour atteindre 25 000 € de CA mensuel rentable ». Toutes les hypothèses sont obligatoires (le moteur ne les invente pas) : les lire d’abord avec finance_faits si besoin, et dire à l’utilisateur lesquelles sont supposées.',
     entree: S.objet({
       hypotheses: S.objet({
         tauxAchat: S.nombre('Coût des marchandises / CA (0–1), hors port entrant', 0, 1),
@@ -191,8 +213,14 @@ export const outilsAchats: Outil[] = [
       niveaux: S.liste('Niveaux de CA mensuel à simuler (€)', S.nombre('CA mensuel', 0, 1_000_000), 20),
     }, ['hypotheses']),
     async executer(ctx, a) {
-      const r = await viaRoute(ctx, routeOutils, { methode: 'POST', chemin: '/api/supply/outils', corps: { outil: 'simulation', hypotheses: a.hypotheses, niveaux: a.niveaux } });
-      return { donnees: r, statut_donnees: 'estime', sources: ['moteur Supply S12 (simulation/niveaux.ts)', 'supply.hypotheses_fiscales'] };
+      // Même montage que la route /api/supply/outils (outil « simulation »), sans l'enregistrement dans supply.simulations.
+      // Les bornes des hypothèses sont celles de la route, imposées par le schéma d'entrée ; une facultative absente reste « non modélisée ».
+      const hyp: Record<string, number> = {};
+      for (const [k, v] of Object.entries(a.hypotheses as Record<string, unknown>)) if (typeof v === 'number') hyp[k] = v;
+      const niveaux: number[] = Array.isArray(a.niveaux) && a.niveaux.length ? a.niveaux.slice(0, 20) : Array.from(NIVEAUX);
+      const aujourdhui = ctx.maintenant.toISOString().slice(0, 10);
+      const resultats = niveaux.map(n => simuler(n, hyp as unknown as Hypotheses, undefined, aujourdhui));
+      return { donnees: { hypotheses: hyp, resultats }, statut_donnees: 'estime', sources: ['moteur Supply S12 (simulation/niveaux.ts)'], avertissements: ['Simulation non enregistrée ; pour la garder : Supply → Simulations.'] };
     },
   },
   {

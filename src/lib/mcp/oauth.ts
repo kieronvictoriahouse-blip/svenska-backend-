@@ -331,6 +331,8 @@ export async function verifierAcces(m: Magasin, autorisation: string | null, c: 
   const [profil, client] = await Promise.all([m.profil(j.user_id), m.client(j.client_id)]);
   if (!profil || !profil.actif) return { erreur: 'refuse', description: 'Profil MCP inactif' };
   if (!client || client.revoque_le) return { erreur: 'refuse', description: 'Assistant révoqué' };
+  // Le profil MCP ne suffit pas : le compte doit être admin du back-office AU MOMENT de l'appel.
+  if (!(await m.compteAdmin(j.user_id))) return { erreur: 'refuse', description: 'Compte sans rôle admin du back-office' };
   if (!j.dernier_usage_le || Date.now() - Date.parse(j.dernier_usage_le) > 300_000) await m.toucherJeton(h);
   const niveau = Math.max(0, Math.min(niveauDePortee(j.scope), profil.niveau_max, client.niveau_max)) as Acteur['niveau'];
   return {

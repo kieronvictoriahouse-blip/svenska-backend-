@@ -57,6 +57,8 @@ export interface Magasin {
   reglages(): Promise<Record<string, unknown>>;
   outilsDesactives(): Promise<Set<string>>;
   profil(userId: string): Promise<Profil | null>;
+  /** Le compte Supabase a-t-il ENCORE app_metadata.role = 'admin' ? Lu à chaque appel, jamais en cache. */
+  compteAdmin(userId: string): Promise<boolean>;
   client(clientId: string): Promise<Client | null>;
   enregistrerClient(c: Omit<Client, 'revoque_le' | 'cree_le'>): Promise<void>;
   toucherClient(clientId: string): Promise<void>;
