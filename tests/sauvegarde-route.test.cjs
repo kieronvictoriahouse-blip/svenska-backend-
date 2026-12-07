@@ -66,7 +66,8 @@ function doublure({ inventaire, tables = {}, erreurInventaire = null, pageForcee
       createBucket: async () => assert.fail('le bucket existe déjà'),
       from: () => ({
         upload: async (nom, gz) => { s.envoi = { nom, contenu: JSON.parse(zlib.gunzipSync(gz).toString('utf8')) }; return { error: null }; },
-        list: async () => ({ data: fichiers.map(name => ({ name })) }),
+        // Comme le vrai stockage : le fichier qu'on vient d'envoyer figure dans la liste.
+        list: async () => ({ data: [...new Set([...fichiers, ...(s.envoi ? [s.envoi.nom] : [])])].map(name => ({ name })) }),
         remove: async (noms) => { s.supprimes = noms; return { error: null }; },
       }),
     },
