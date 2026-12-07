@@ -1,5 +1,6 @@
 import type { Tache } from '../types';
 import { TACHES_ORC } from './orc';
+import { TACHES_INFRA } from './infra';
 import { TACHES_SOURCES } from './sources-google';
 import { TACHES_PIE } from './pie';
 import { TACHES_RET } from './ret';
@@ -16,6 +17,7 @@ import { TACHES_SUPPLY_EXEC } from '@/lib/supply/taches';
    Supply (moteur SUP) : lignes de 106_growth_jobs_supply.sql, désactivées. */
 export const TACHES: Record<string, Tache> = {
   ...TACHES_ORC,
+  ...TACHES_INFRA,
   ...TACHES_SOURCES,
   ...TACHES_PIE,
   ...TACHES_RET,
