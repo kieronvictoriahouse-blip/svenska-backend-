@@ -94,6 +94,13 @@ export function validerParametre(cle: string, valeur: any, aujourdhui: string): 
       }
       return { ok: true, valeur: out };
     }
+    case 'economie.comptes_emballages': {
+      // Comptes Odoo que le titulaire confirme comme emballages et consommables d'expédition (S06, N3 du 7/12).
+      // Liste vide = aucun (6026 reste compté, par définition du plan comptable).
+      if (!Array.isArray(valeur) || valeur.length > 10) return { ok: false, erreur: 'liste de comptes 60xx attendue (10 au plus)' };
+      for (const c of valeur) if (typeof c !== 'string' || !/^60\d{2,6}$/.test(c)) return { ok: false, erreur: 'compte invalide : ' + String(c) };
+      return { ok: true, valeur: Array.from(new Set(valeur as string[])).sort() };
+    }
     case 'conversion.garde_fou_rentabilite': {
       // Plancher du garde-fou de rentabilité des offres (Conversion § 4, lu par lireReglageGardeFou) : contribution minimale
       // d'une commande APRÈS l'offre, et taux minimal facultatif. Absent = toute offre refusée. Bornes identiques à la lecture.

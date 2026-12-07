@@ -578,6 +578,7 @@ function Reglages({ d, recharger, dire }: { d: any; recharger: () => void; dire:
     enregistrer('economie.couts_par_commande', v);
   }
   const hyp = p['economie.hypotheses'] || {};
+  const comptesEmb: string[] = Array.isArray(p['economie.comptes_emballages']) ? p['economie.comptes_emballages'] : [];
   const HYPOTHESES: Array<[string, string]> = [
     ['temps_titulaire_non_compte', 'Préparation : votre temps n’est pas compté (aucun salarié), comme dans tout le moteur'],
     ['aucun_autre_cout_variable', 'Autres coûts variables : aucun en dehors des postes nommés'],
@@ -585,13 +586,18 @@ function Reglages({ d, recharger, dire }: { d: any; recharger: () => void; dire:
   return (
     <>
       <Carte titre="Coûts par commande (rentabilité S06) · facultatif">
-        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Rien à ressaisir : sans valeur ici, le moteur prend la comptabilité Odoo (emballages répartis sur toutes les commandes, retrait et marché compris, à confirmer ; charges de personnel) répartie par commande, puis les hypothèses provisoires ci-dessous. Une valeur saisie passe avant la comptabilité. Sans aucune des trois, le poste reste « manquant » (jamais 0 €). Prend effet au prochain calcul de « supply.economie_lignes ».</p>
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Rien à ressaisir : sans valeur ici, le moteur prend la comptabilité Odoo (emballages : compte 6026, et 606800 seulement si vous le confirmez ci-dessous, répartis sur toutes les commandes, retrait et marché compris ; charges de personnel) répartie par commande, puis les hypothèses provisoires ci-dessous. Une valeur saisie passe avant la comptabilité. Sans aucune des trois, le poste reste « manquant » (jamais 0 €). Prend effet au prochain calcul de « supply.economie_lignes ».</p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 6 }}>
           {CHAMPS_FORFAITS.map(([k, l]) => <label key={k} style={{ fontSize: 12 }}>{l}<br />
             <input style={{ ...champ, width: '100%' }} inputMode="decimal" placeholder="manquant" value={forfaits[k]} onChange={e => setForfaits({ ...forfaits, [k]: e.target.value })} /></label>)}
         </div>
         <button style={{ ...boutonPlein, marginTop: 8 }} onClick={enregistrerForfaits}>Enregistrer</button>
         <div style={{ fontSize: 12, marginTop: 6 }}>Saisis : {CHAMPS_FORFAITS.map(([k, l]) => `${l.toLowerCase()} ${forfaitsActuels[k] != null ? eur(forfaitsActuels[k]) : 'comptabilité ou hypothèse'}`).join(' · ')}</div>
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', minHeight: 44, marginTop: 10, fontSize: 12.5 }}>
+          <input type="checkbox" checked={comptesEmb.includes('606800')}
+            onChange={e => enregistrer('economie.comptes_emballages', e.target.checked ? Array.from(new Set([...comptesEmb, '606800'])) : comptesEmb.filter(c => c !== '606800'))} />
+          <span>Le compte 606800 (autres matières et fournitures) ne contient que des emballages et consommables d’expédition <span style={{ color: T.text3 }}>· {comptesEmb.includes('606800') ? 'confirmé' : 'non confirmé : pas compté en emballage (en décembre, il porte un réassort)'}</span></span>
+        </label>
         <div style={{ marginTop: 10, fontSize: 12.5 }}>
           <strong>Hypothèses provisoires</strong> (réversibles ; marquées « estimé » sur chaque commande)
           {HYPOTHESES.map(([k, l]) => (

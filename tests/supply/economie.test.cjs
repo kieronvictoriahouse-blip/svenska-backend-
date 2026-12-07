@@ -165,17 +165,33 @@ test('§ 3 : répartition comptable, médianes, derniers tickets, 12 mois, régl
   const mois = tache.douzeMois('2026-12-07');
   assert.equal(mois.length, 12);
   assert.deepEqual([mois[0], mois[11]], ['2026-01', '2026-12']);
-  const r = src.postesComptables(agregats, { '2026-08': 10, '2026-11': 40, '2026-12': 9, '2026-10': 30 }, mois);
+  const cmds = { '2026-08': 10, '2026-11': 40, '2026-12': 9, '2026-10': 30 };
+  // 606800 non confirmé (N3 : il peut porter un réassort) : aucun compte d'emballage, donc rien de déduit, jamais 0.
+  const r0 = src.postesComptables(agregats, cmds, mois);
+  assert.equal(r0.emballage, null, '606800 jamais compté en emballage d’office');
+  assert.deepEqual(r0.detail.comptes_emballages, []);
+  assert.equal(r0.preparation.minor, 0, 'les autres postes restent déduits');
+  const r = src.postesComptables(agregats, cmds, mois, ['606800']);
   assert.deepEqual(r.detail.mois, ['2026-08', '2026-11', '2026-12'], 'mois couverts par Odoo, hors fenêtre exclus');
   assert.equal(r.detail.commandes, 59, 'octobre sans agrégat Odoo : non compté');
-  assert.equal(r.emballage.minor, Math.round(4000 / 59), '606800 seul : 606400 est une fourniture fixe');
+  assert.equal(r.emballage.minor, Math.round(4000 / 59), '606800 confirmé seul : 606400 est une fourniture fixe');
   assert.equal(r.emballage.source, 'odoo_emballages_par_commande_tous_canaux:2026-08→2026-12', 'hypothèse de répartition écrite dans la source');
+  assert.deepEqual(r.detail.comptes_emballages, ['606800']);
   assert.equal(r.preparation.minor, 0);
   assert.match(r.preparation.source, /^odoo_aucune_charge_de_personnel/);
+  // 6026 compte d'office (emballages par définition du plan comptable).
+  assert.equal(src.postesComptables([...agregats, A('charges:2026-11:602600', 11)], cmds, mois).emballage.minor, Math.round(1100 / 59));
   assert.equal(src.postesComptables([], { '2026-12': 9 }, mois).emballage, null, 'sans Odoo : rien de déduit');
-  // Familles : fournitures testées avant achats, emballages à part.
+  // Familles : fournitures testées avant achats ; 606800 reste en achats, 6026 en emballages.
   assert.deepEqual(['606400', '606800', '607000', '602600', '641100', '646000'].map(src.familleCompte),
-    ['fournitures', 'emballages', 'achats', 'emballages', 'remuneration', 'cotisations']);
+    ['fournitures', 'achats', 'achats', 'emballages', 'remuneration', 'cotisations']);
+  assert.deepEqual(tache.comptesEmballages({ 'economie.comptes_emballages': ['606800', 'x', 6068] }), ['606800']);
+  assert.deepEqual(tache.comptesEmballages({}), []);
+  assert.deepEqual(par.validerParametre('economie.comptes_emballages', ['606800', '606800'], '2026-12-07'), { ok: true, valeur: ['606800'] });
+  assert.deepEqual(par.validerParametre('economie.comptes_emballages', [], '2026-12-07'), { ok: true, valeur: [] });
+  for (const mauvais of ['606800', ['707000'], ['6068 00'], [606800]]) {
+    assert.equal(par.validerParametre('economie.comptes_emballages', mauvais, '2026-12-07').ok, false, JSON.stringify(mauvais));
+  }
   assert.deepEqual(tache.medianesTransport([{ mode: 'relay', minor: 397 }, { mode: 'relay', minor: 436 }, { mode: 'relay', minor: 397 }, { mode: 'pickup', minor: 100 }, { mode: 'relay', minor: null }]),
     { relay: { minor: 397, envois: 3 } });
   const t = tache.derniersPrixTicket([

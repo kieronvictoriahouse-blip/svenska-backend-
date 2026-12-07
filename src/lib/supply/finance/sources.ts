@@ -83,9 +83,11 @@ export function soldeBanqueLePlusRecent(sources: Array<{ libelle: string; minor:
  * Les fournitures se testent AVANT les achats : 6064 tombait sinon dans « achats » (§ 3, 7/12).
  */
 export function familleCompte(compte: string): string {
-  // 6026 emballages ; 6068 « autres matières et fournitures » : les consommables d'expédition
-  // (carton, calage, adhésif) y sont passés dans ce grand livre (lecture Odoo du 7/12).
-  if (/^6026|^6068/.test(compte)) return 'emballages';
+  // 6026 : emballages par définition du plan comptable. 6068 « autres matières et fournitures »
+  // reste en achats : en décembre 2026, il porte un réassort de marchandises (contre-audit Growth
+  // du 7/12, N3). Il ne compte en emballages que si le titulaire le confirme
+  // (economie.comptes_emballages, voir postesComptables).
+  if (/^6026/.test(compte)) return 'emballages';
   if (/^6061|^6063|^6064/.test(compte)) return 'fournitures';
   if (/^60[1-8]/.test(compte)) return 'achats';
   if (/^624/.test(compte)) return 'transport';
@@ -142,24 +144,32 @@ export type PosteDeduit = { minor: number; source: string };
  * variable nommé, soit une charge fixe déduite après la contribution). Un forfait saisi par le
  * titulaire passe avant. Aucun mois couvert, ou aucune commande sur ces mois → null : hypothèse
  * provisoire signalée s'il y en a une, sinon le poste reste manquant.
+ * Emballages : le compte 6026, plus les comptes que le titulaire confirme (`comptesEmballages`,
+ * réglage economie.comptes_emballages ; 606800 n'y entre jamais d'office : N3 de Growth, 7/12).
+ * Aucun compte d'emballage dans les mois couverts → null, jamais 0 : ne rien avoir passé en
+ * emballage ne prouve pas que les emballages ne coûtent rien.
  * Des estimations : une répartition, pas une pièce par commande.
  */
-export function postesComptables(agregats: AgregatOdoo[], commandesParMois: Record<string, number>, moisFenetre: string[]): {
+export function postesComptables(agregats: AgregatOdoo[], commandesParMois: Record<string, number>, moisFenetre: string[], comptesEmballages: string[] = []): {
   emballage: PosteDeduit | null; preparation: PosteDeduit | null; autres: PosteDeduit | null;
-  detail: { mois: string[]; commandes: number; emballages_minor: number; remuneration_minor: number; au: string | null };
+  detail: { mois: string[]; commandes: number; emballages_minor: number; remuneration_minor: number; au: string | null; comptes_emballages: string[] };
 } {
   const fenetre = new Set(moisFenetre);
   const lignes = agregatsCourants(agregats).filter(a => a.cle.startsWith('charges:') && fenetre.has(a.cle.split(':')[1]));
   const mois = Array.from(new Set(lignes.map(a => a.cle.split(':')[1]))).sort();
   const commandes = mois.reduce((s, m) => s + (commandesParMois[m] || 0), 0);
-  const somme = (famille: string) => lignes.filter(a => familleCompte(a.cle.split(':')[2]) === famille).reduce((s, a) => s + a.montant_minor, 0);
-  const emballages = Math.max(0, somme('emballages'));
+  const compte = (a: AgregatOdoo) => a.cle.split(':')[2];
+  const somme = (famille: string) => lignes.filter(a => familleCompte(compte(a)) === famille).reduce((s, a) => s + a.montant_minor, 0);
+  const estEmballage = (c: string) => familleCompte(c) === 'emballages' || comptesEmballages.some(p => c.startsWith(p));
+  const lignesEmballage = lignes.filter(a => estEmballage(compte(a)));
+  const emballages = Math.max(0, lignesEmballage.reduce((s, a) => s + a.montant_minor, 0));
   const remuneration = Math.max(0, somme('remuneration'));
-  const detail = { mois, commandes, emballages_minor: emballages, remuneration_minor: remuneration, au: lignes.map(a => a.au).sort().pop() || null };
+  const detail = { mois, commandes, emballages_minor: emballages, remuneration_minor: remuneration, au: lignes.map(a => a.au).sort().pop() || null,
+    comptes_emballages: Array.from(new Set(lignesEmballage.map(compte))).sort() };
   if (!mois.length || !(commandes > 0)) return { emballage: null, preparation: null, autres: null, detail };
   const periode = `${mois[0]}→${mois[mois.length - 1]}`;
   return {
-    emballage: { minor: Math.round(emballages / commandes), source: `odoo_emballages_par_commande_tous_canaux:${periode}` },
+    emballage: lignesEmballage.length ? { minor: Math.round(emballages / commandes), source: `odoo_emballages_par_commande_tous_canaux:${periode}` } : null,
     preparation: { minor: Math.round(remuneration / commandes), source: remuneration ? `odoo_personnel_par_commande:${periode}` : `odoo_aucune_charge_de_personnel:${periode}` },
     autres: { minor: 0, source: `odoo_aucun_autre_compte_variable:${periode}` },
     detail,

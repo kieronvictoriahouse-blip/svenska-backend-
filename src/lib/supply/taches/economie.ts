@@ -44,6 +44,12 @@ export function reglagesEconomie(params: Record<string, any>): ReglagesEco {
     hypotheseTempsTitulaire: h.temps_titulaire_non_compte !== false, hypotheseAucunAutreVariable: h.aucun_autre_cout_variable !== false };
 }
 
+/** Comptes que le titulaire confirme comme emballages (economie.comptes_emballages) ; absent = aucun, 6026 mis à part. */
+export function comptesEmballages(params: Record<string, any>): string[] {
+  const v = params['economie.comptes_emballages'];
+  return Array.isArray(v) ? v.filter((c: unknown): c is string => typeof c === 'string' && /^60\d{2,6}$/.test(c)) : [];
+}
+
 /** Les 12 mois (AAAA-MM) qui finissent au mois du jour donné. */
 export function douzeMois(auj: string): string[] {
   const [a, m] = auj.split('-').map(Number);
@@ -130,7 +136,7 @@ const economieLignes: Tache = async (ctx: ContexteTache): Promise<ResultatTache>
   const fenetre = douzeMois(auj);
   const commandesParMois: Record<string, number> = {};
   for (const o of payees) { const m = String(o.jour).slice(0, 7); commandesParMois[m] = (commandesParMois[m] || 0) + 1; }
-  const compta = postesComptables(agregats, commandesParMois, fenetre);
+  const compta = postesComptables(agregats, commandesParMois, fenetre, comptesEmballages(params));
   const reglages: ReglagesEco = {
     ...reglagesEconomie(params),
     emballageCompta: compta.emballage, preparationCompta: compta.preparation, autresCompta: compta.autres,
