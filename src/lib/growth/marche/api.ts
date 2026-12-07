@@ -6,6 +6,7 @@ import { SOURCES_MIE } from './sources/internes';
 import { ErreurImport, lireCsvTrends } from './sources/trends-csv';
 import { ErreurImportConcurrence, lireCsvConcurrence } from './concurrence';
 import { retirerAutorisation } from './veille/api';
+import { syntheseDeLecture } from './synthese';
 
 /* Données de l'écran Croissance → Marché, et import CSV Trends.
    Lecture seule sur la file (opportunités MIE ouvertes) ; l'import
@@ -59,8 +60,9 @@ export async function donneesEcranMarche(boutique: string) {
     profils: verifier(profils, 'profils') || [],
     concurrents: verifier(concurrents, 'concurrents') || [],
     observations: verifier(observations, 'observations') || [],
-    // Table de 20261207220000 : absente tant que la migration n'est pas appliquée, l'écran reste lisible.
-    synthese: syntheses.error ? null : ((syntheses.data || [])[0] ?? null),
+    // Table de 20261207220000 : absente tant que la migration n'est pas appliquée, l'écran reste lisible ;
+    // toute autre erreur remonte.
+    synthese: syntheseDeLecture(syntheses),
   };
 }
 
