@@ -9,7 +9,7 @@
    envoi de message.
    ═══════════════════════════════════════════════════════════════ */
 
-type Ventes = { commandes: number; total_eur: number; web?: { commandes: number; total_eur: number }; caisse?: { commandes: number; total_eur: number } };
+type Ventes = { commandes: number; total_eur: number; web?: { commandes: number; total_eur: number }; caisse?: { commandes: number; total_eur: number }; hors_eur?: number };
 
 export type DonneesRapport = {
   jour: string;

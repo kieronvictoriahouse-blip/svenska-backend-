@@ -60,7 +60,7 @@ export default function RedactionCroissancePage() {
   const usd = (n: any) => (n === null || n === undefined ? '—' : (Number(n) || 0).toLocaleString(loc, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $');
   // Répartition web / caisse (rapports écrits avant la séparation : rien d'affiché).
   const parCanal = (v: any) => (v?.web && v?.caisse
-    ? ` · ${t('web')} ${nb(v.web.commandes)} (${eur(v.web.total_eur)}) · ${t('caisse')} ${nb(v.caisse.commandes)} (${eur(v.caisse.total_eur)})`
+    ? ` · ${t('web')} ${nb(v.web.commandes)} (${eur(v.web.total_eur)}) · ${t('caisse')} ${nb(v.caisse.commandes)} (${eur(v.caisse.total_eur)})${v.hors_eur ? ` · ${nb(v.hors_eur)} ${t('horsEur')}` : ''}`
     : '');
   const jour = (d?: string | null) => (d ? new Date(String(d).slice(0, 10) + 'T12:00:00Z').toLocaleDateString(loc, { timeZone: 'UTC', weekday: 'short', day: '2-digit', month: '2-digit' }) : '—');
   const quand = (d?: string | null) => (d ? new Date(d).toLocaleString(loc, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : t('jamais'));

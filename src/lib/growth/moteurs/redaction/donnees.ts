@@ -171,19 +171,22 @@ export async function chargerOpportunites(boutique: string, types: string[], max
 
 /* ─── Rapport quotidien ───────────────────────────────────────── */
 
-const euros = (lignes: any[]) => Math.round(lignes.filter(l => String(l.currency || 'eur').toLowerCase() === 'eur')
-  .reduce((s, l) => s + (Number(l.total) || 0), 0) * 100) / 100;
+const enEuros = (l: any) => String(l.currency || 'eur').toLowerCase() === 'eur';
+const euros = (lignes: any[]) => Math.round(lignes.reduce((s, l) => s + (Number(l.total) || 0), 0) * 100) / 100;
 
-/** Commandes payées d'une période, au total et par canal (web, caisse). */
+/** Commandes payées en euros d'une période, au total et par canal (web, caisse) : nombre et montant
+ *  portent sur le même ensemble ; les commandes dans une autre devise sont comptées à part. */
 export function bilanVentes(lignes: any[]) {
-  const de = (canal: string) => lignes.filter(l => (l.canal === 'caisse' ? 'caisse' : 'web') === canal);
+  const eur = lignes.filter(enEuros);
+  const de = (canal: string) => eur.filter(l => (l.canal === 'caisse' ? 'caisse' : 'web') === canal);
   return {
-    commandes: lignes.length, total_eur: euros(lignes),
+    commandes: eur.length, total_eur: euros(eur),
     web: { commandes: de('web').length, total_eur: euros(de('web')) },
     caisse: { commandes: de('caisse').length, total_eur: euros(de('caisse')) },
+    hors_eur: lignes.length - eur.length,
   };
 }
-export const PERIMETRE_VENTES = 'Commandes payées (web et caisse), remboursements non déduits, montants en euros seulement.';
+export const PERIMETRE_VENTES = 'Commandes payées en euros (web et caisse), remboursements non déduits ; les autres devises sont comptées à part.';
 
 /** Photo du jour : uniquement des tables déjà tenues, en lectures courtes (comptes, colonnes utiles). */
 export async function chargerDonneesRapport(boutique: string, jour: string, reglages: Record<string, any>): Promise<DonneesRapport> {

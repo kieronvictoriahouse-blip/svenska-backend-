@@ -213,13 +213,13 @@ test('rapport : alertes et natures', () => {
   assert.deepEqual(r.natures, { ventes: 'manquant', actions_en_attente: 'reel', ia: 'reel' });
 });
 
-test('ventes du rapport : web et caisse séparés, euros seulement, périmètre écrit', () => {
+test('ventes du rapport : web et caisse séparés, nombre et montant sur les seules commandes en euros', () => {
   const v = D.bilanVentes([
     { total: 10.5, currency: 'eur', canal: 'web' }, { total: 20, currency: 'EUR', canal: 'caisse' },
     { total: 5, currency: 'sek', canal: 'web' }, { total: 1.1, canal: null },
   ]);
-  assert.deepEqual(v, { commandes: 4, total_eur: 31.6, web: { commandes: 3, total_eur: 11.6 }, caisse: { commandes: 1, total_eur: 20 } });
-  assert.match(D.PERIMETRE_VENTES, /web et caisse/); assert.match(D.PERIMETRE_VENTES, /remboursements non déduits/);
+  assert.deepEqual(v, { commandes: 3, total_eur: 31.6, web: { commandes: 2, total_eur: 11.6 }, caisse: { commandes: 1, total_eur: 20 }, hors_eur: 1 });
+  assert.match(D.PERIMETRE_VENTES, /en euros \(web et caisse\)/); assert.match(D.PERIMETRE_VENTES, /remboursements non déduits/);
 });
 
 test('sujets de blog : sources de demande publiques seulement', () => {
@@ -308,6 +308,8 @@ test('corrections : indexation, fiches Merchant sans titre concurrent, qualité'
   const idx = K.brouillonCorrection({ id: 'o3', type: 'seo.indexation', subject_ref: `${SITE}/x`, title: 'Page non indexée : /x', signals: { verdict: 'NEUTRAL', couverture: 'Crawled - currently not indexed', action: 'Enrichir la page.' } }, index, SITE);
   assert.match(idx.corps, /Enrichir la page\./);
   assert.equal(K.brouillonCorrection({ id: 'o4', type: 'shp.sans_clic', subject_ref: a.id, title: 't', signals: { titre_google: 'Produit fictif A', impressions: 300 } }, index, SITE), null, 'fiche complète : rien à préparer');
+  const sansSousTitre = P('c', { subtitle_fr: '' });
+  assert.equal(K.brouillonCorrection({ id: 'o4b', type: 'shp.sans_clic', subject_ref: sansSousTitre.id, title: 't', signals: {} }, indexDe(sansSousTitre), SITE), null, 'le sous-titre n’entre pas dans le titre Shopping');
   const b = K.brouillonCorrection({ id: 'o5', type: 'shp.sans_clic', subject_ref: id('b'), title: 't', signals: { titre_google: 'Produit fictif B', impressions: 300 } }, index, SITE);
   assert.equal(b.canal, 'merchant'); assert.equal(b.engine, 'SHP'); assert.equal(b.type, 'fiche_merchant');
   assert.equal(b.dedupe_key, `merchant:fiche:${id('b')}`);

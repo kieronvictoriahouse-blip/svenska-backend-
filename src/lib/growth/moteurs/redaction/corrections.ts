@@ -116,7 +116,7 @@ export function brouillonCorrection(o: PropositionLue, produits: Map<string, Pro
         !propre(p.manufacturer) ? 'fabricant (manufacturer) vide : la marque ne peut venir que du nom' : '',
         !propre(p.weight) ? 'poids (weight) vide : le titre Shopping n’a pas de format' : '',
         propre(p.name_fr).length > 70 ? `nom long (${propre(p.name_fr).length} car.) : Google coupe le titre vers 70 caractères` : '',
-        !propre(p.subtitle_fr) ? 'pas de sous-titre' : '',
+        // Le sous-titre n'entre pas dans titleOf (flux) : il n'est pas un manque côté Shopping.
       ].filter(Boolean);
       if (!manques.length) return null;
       const corps = [
