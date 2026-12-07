@@ -1,6 +1,6 @@
 import { estAdmin } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
-import type { Action, Client, Code, Demande, Jeton, LigneJournal, Magasin, Profil, Proposition } from './types';
+import type { Action, Client, Code, Demande, Jeton, LigneJournal, Magasin, Politique, Profil, Proposition } from './types';
 
 /* Magasin MCP sur Supabase : schéma privé « mcp », clé de service.
    Les opérations sensibles à la concurrence (code, rafraîchissement,
@@ -105,6 +105,13 @@ export const magasinSupabase: Magasin = {
   async prendreAction(id, h, par, canal) {
     const r = ok(await db().rpc('prendre_action', { p_id: id, p_empreinte: h, p_par: par, p_canal: canal }), 'prendre_action') as any[];
     return (r && r[0]) || null;
+  },
+  async politiquesActives(userId, type) {
+    const r = await db().from('politiques').select('*').eq('user_id', userId).eq('type_action', type)
+      .is('revoque_le', null).gt('expire_le', maintenant()).order('cree_le').limit(20);
+    // Fermé par défaut : une lecture en échec = aucune autorisation (confirmation unitaire).
+    if (r.error) { console.error('[mcp] politiques', r.error.message); return []; }
+    return (r.data || []) as Politique[];
   },
   async terminerAction(id, statut, resultat, erreur) {
     const champs: Record<string, unknown> = { statut, resultat: resultat ?? null, erreur: erreur ? erreur.slice(0, 500) : null };

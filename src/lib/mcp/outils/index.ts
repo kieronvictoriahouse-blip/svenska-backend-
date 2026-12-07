@@ -10,6 +10,7 @@ import { outilsDirection } from './direction';
 import { outilsFinance } from './finance';
 import { outilsInfra } from './infra';
 import { outilsMarche } from './marche';
+import { outilsServiceClient } from './service-client';
 import { outilsStocks } from './stocks';
 
 /* Registre des outils (contrat mcp-sc/1). Ajouter un outil = l'ajouter à
@@ -18,7 +19,7 @@ import { outilsStocks } from './stocks';
    d'entrée ouvert (propriétés inconnues, texte ou liste sans borne). */
 
 export const OUTILS: readonly Outil[] = [
-  ...outilsDirection, ...outilsCommandes, ...outilsCatalogue, ...outilsStocks, ...outilsAchats,
+  ...outilsDirection, ...outilsCommandes, ...outilsServiceClient, ...outilsCatalogue, ...outilsStocks, ...outilsAchats,
   ...outilsFinance, ...outilsCroissance, ...outilsMarche, ...outilsConversion, ...outilsInfra, ...outilsActions,
 ];
 

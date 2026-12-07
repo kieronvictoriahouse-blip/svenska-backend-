@@ -123,6 +123,9 @@ export default function AssistantsMcpPage() {
         {etat.reglages['execution.active'] !== true && attente.length > 0 && <div style={{ ...petit, marginTop: 8 }}>L’exécution est coupée (réglage « execution.active ») : la confirmation sera refusée tant qu’un administrateur ne l’a pas autorisée.</div>}
       </div>
 
+      {/* Autorisations permanentes (D2) */}
+      <Autorisations etat={etat} admin={admin} occupe={occupe} op={op} carte={carte} h2={h2} petit={petit} plein={plein} />
+
       {/* Connexions */}
       <div className="sc-card" style={carte}>
         <div style={h2}>Assistants connectés</div>
@@ -247,6 +250,92 @@ export default function AssistantsMcpPage() {
           </table>
         </div>
       </div>
+    </div>
+  );
+}
+
+const LIBELLES_CATEGORIE: Record<string, string> = {
+  retard: 'Retard', suivi: 'Suivi de colis', rupture: 'Rupture', incident: 'Incident', reponse: 'Réponse à un client', information_manquante: 'Information manquante',
+};
+const LIBELLES_ASSISTANT: Record<string, string> = { claude: 'Claude', chatgpt: 'ChatGPT', serveur: 'Agent serveur (sans conversation)' };
+
+/* Autorisations permanentes : ce que l'agent fait SANS demander à chaque
+   fois. Donner : administrateurs MCP. Retirer : eux, ou la personne au
+   nom de qui l'autorisation agit. Les mêmes coupe-circuits s'appliquent. */
+function Autorisations({ etat, admin, occupe, op, carte, h2, petit, plein }: any) {
+  const types = etat.types_delegables || [];
+  const profils = (etat.profils || []).filter((p: any) => p.actif);
+  const [type, setType] = useState<string>(types[0]?.type || '');
+  const t = types.find((x: any) => x.type === type);
+  const [qui, setQui] = useState<string>(etat.moi.user_id);
+  const [cats, setCats] = useState<string[]>([]);
+  const [assistants, setAssistants] = useState<string[]>(['claude', 'serveur']);
+  const [plafond, setPlafond] = useState(20);
+  const [jours, setJours] = useState(90);
+  const [note, setNote] = useState('');
+  const enVigueur = (etat.politiques || []).filter((p: any) => p.en_vigueur);
+  const anciennes = (etat.politiques || []).filter((p: any) => !p.en_vigueur).slice(0, 10);
+  const executees = (etat.actions || []).filter((a: any) => a.canal === 'politique').slice(0, 15);
+  const bascule = (liste: string[], v: string) => (liste.includes(v) ? liste.filter(x => x !== v) : [...liste, v]);
+  const coupees = etat.reglages['politiques.actives'] === false || etat.reglages['execution.active'] !== true;
+  return (
+    <div className="sc-card" style={carte}>
+      <div style={h2}>Autorisations permanentes ({enVigueur.length})</div>
+      <div style={{ ...petit, marginBottom: 8 }}>Ce que l’agent fait sans vous demander à chaque fois, dans les bornes fixées ici. Les campagnes commerciales, prix importants, remboursements et dépenses restent confirmés au cas par cas.</div>
+      {coupees && <div style={{ ...petit, color: '#8A5B08', marginBottom: 8 }}>En pause : {etat.reglages['execution.active'] !== true ? 'l’exécution des actions est coupée' : 'les autorisations sont suspendues'}. Rien ne part sans confirmation.</div>}
+      {enVigueur.map((p: any) => (
+        <div key={p.id} style={{ display: 'flex', gap: 10, justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderTop: `1px solid ${T.border}`, flexWrap: 'wrap' }}>
+          <div>
+            <b>{types.find((x: any) => x.type === p.type_action)?.titre || p.type_action}</b>
+            <div style={petit}>
+              Au nom de {p.personne} · {p.categories?.length ? p.categories.map((c: string) => LIBELLES_CATEGORIE[c] || c).join(', ') : 'toutes catégories'} · {p.assistants.map((a: string) => LIBELLES_ASSISTANT[a] || a).join(', ')} · {p.plafond_jour} par jour · jusqu’au {date(p.expire_le)}{p.note ? ` · ${p.note}` : ''}
+            </div>
+          </div>
+          <button className="sc-btn" style={plein} disabled={occupe} onClick={() => op({ op: 'politique_revoquer', id: p.id }, 'Retirer cette autorisation ? L’agent redemandera une confirmation à chaque envoi.')}>Retirer</button>
+        </div>
+      ))}
+      {admin && t && (
+        <details style={{ borderTop: `1px solid ${T.border}`, paddingTop: 8, marginTop: 4 }}>
+          <summary style={{ cursor: 'pointer', fontSize: 14, fontWeight: 600 }}>Donner une autorisation</summary>
+          <div style={{ display: 'grid', gap: 10, marginTop: 10, fontSize: 13 }}>
+            {types.length > 1 && (
+              <label>Action <select className="sc-input" value={type} onChange={e => { setType(e.target.value); setCats([]); }}>{types.map((x: any) => <option key={x.type} value={x.type}>{x.titre}</option>)}</select></label>
+            )}
+            <label>Au nom de <select className="sc-input" value={qui} onChange={e => setQui(e.target.value)}>{profils.map((p: any) => <option key={p.user_id} value={p.user_id} disabled={p.niveau_max < t.niveau}>{p.libelle}{p.niveau_max < t.niveau ? ` (niveau ${p.niveau_max} < ${t.niveau})` : ''}</option>)}</select></label>
+            <div>Catégories <span style={petit}>(aucune cochée = toutes)</span>
+              <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 4 }}>{t.categories.map((c: string) => (
+                <label key={c}><input type="checkbox" checked={cats.includes(c)} onChange={() => setCats(bascule(cats, c))} /> {LIBELLES_CATEGORIE[c] || c}</label>
+              ))}</div>
+            </div>
+            <div>Assistants
+              <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 4 }}>{Object.keys(LIBELLES_ASSISTANT).map(a => (
+                <label key={a}><input type="checkbox" checked={assistants.includes(a)} onChange={() => setAssistants(bascule(assistants, a))} /> {LIBELLES_ASSISTANT[a]}</label>
+              ))}</div>
+            </div>
+            <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+              <label>Au plus <input className="sc-input" style={{ width: 80 }} type="number" min={1} max={200} value={plafond} onChange={e => setPlafond(Math.trunc(Number(e.target.value)))} /> par jour</label>
+              <label>Pendant <input className="sc-input" style={{ width: 80 }} type="number" min={1} max={365} value={jours} onChange={e => setJours(Math.trunc(Number(e.target.value)))} /> jours</label>
+            </div>
+            <label>Note <input className="sc-input" style={{ width: '100%' }} maxLength={300} value={note} onChange={e => setNote(e.target.value)} placeholder="ex. retards de préparation pendant les fêtes" /></label>
+            <button className="sc-btn sc-btn-primary" style={plein} disabled={occupe || !assistants.length}
+                    onClick={async () => { const d = await op({ op: 'politique_creer', type_action: t.type, user_id: qui, categories: cats, assistants, plafond_jour: plafond, jours, note }, `Autoriser « ${t.titre} » sans confirmation unitaire, ${plafond} par jour au plus, pendant ${jours} jours ?`); if (d) { setCats([]); setNote(''); } }}>
+              Autoriser
+            </button>
+          </div>
+        </details>
+      )}
+      {!!executees.length && (
+        <details style={{ borderTop: `1px solid ${T.border}`, paddingTop: 6, marginTop: 6 }}>
+          <summary style={{ cursor: 'pointer', fontSize: 13 }}>Exécutées sous autorisation ({executees.length} dernières)</summary>
+          {executees.map((a: any) => <div key={a.id} style={{ ...petit, padding: '3px 0' }}>{date(a.execute_le || a.confirme_le)} · {a.statut === 'executee' ? '✓' : '✗'} {a.resume}{a.erreur ? ` — ${a.erreur}` : ''}</div>)}
+        </details>
+      )}
+      {!!anciennes.length && (
+        <details style={{ paddingTop: 6 }}>
+          <summary style={{ cursor: 'pointer', ...petit }}>Retirées ou expirées ({anciennes.length})</summary>
+          {anciennes.map((p: any) => <div key={p.id} style={{ ...petit, padding: '3px 0' }}>{p.type_action} · {p.personne} · {p.revoque_le ? `retirée le ${date(p.revoque_le)}` : `expirée le ${date(p.expire_le)}`}</div>)}
+        </details>
+      )}
     </div>
   );
 }

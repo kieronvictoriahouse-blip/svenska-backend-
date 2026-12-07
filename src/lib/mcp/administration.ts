@@ -35,7 +35,7 @@ function ok<T>(r: { data: T; error: { message: string } | null }, quoi: string):
 function controlerReglage(cle: string, valeur: unknown): string | null {
   const booleen = typeof valeur === 'boolean';
   const entier = (min: number, max: number) => Number.isInteger(valeur) && (valeur as number) >= min && (valeur as number) <= max;
-  if (cle === 'arret_urgence' || cle === 'execution.active') return booleen ? null : 'booléen attendu';
+  if (cle === 'arret_urgence' || cle === 'execution.active' || cle === 'politiques.actives') return booleen ? null : 'booléen attendu';
   if (cle === 'limite.appels_minute') return entier(1, 300) ? null : 'entier 1–300';
   if (cle === 'limite.appels_jour') return entier(10, 20000) ? null : 'entier 10–20000';
   if (cle === 'limite.octets_reponse') return entier(8000, 200000) ? null : 'entier 8000–200000';
@@ -55,7 +55,7 @@ function controlerReglage(cle: string, valeur: unknown): string | null {
 export async function etatEcran(user: User, d: DepsAdmin) {
   const admin = estAdministrateurMcp(user, d);
   const depuis24h = new Date(Date.now() - 86_400_000).toISOString();
-  const [reglages, profils, outilsEtat, jetons, actions, propositions, journal, admins] = await Promise.all([
+  const [reglages, profils, outilsEtat, jetons, actions, propositions, journal, admins, politiques] = await Promise.all([
     d.magasin.reglages(),
     d.mcp.from('profils').select('user_id, libelle, email_masque, niveau_max, domaines, outils_interdits, actif, modifie_le'),
     d.mcp.from('outils').select('nom, actif, motif, modifie_par, modifie_le'),
@@ -64,6 +64,7 @@ export async function etatEcran(user: User, d: DepsAdmin) {
     d.mcp.from('propositions').select('id, type, titre, contenu, user_id, client_id, statut, cree_le').order('cree_le', { ascending: false }).limit(50),
     d.mcp.from('journal').select('le, user_id, client_id, methode, outil, niveau, resultat, duree_ms, octets, detail').order('id', { ascending: false }).limit(admin ? 150 : 50),
     admin ? listerAdmins(d) : Promise.resolve([]),
+    d.mcp.from('politiques').select('*').order('cree_le', { ascending: false }).limit(100),
   ]);
   const listeProfils = (ok(profils, 'profils') as any[]) || [];
   const libelle = new Map(listeProfils.map(p => [p.user_id, p.libelle]));
@@ -95,6 +96,11 @@ export async function etatEcran(user: User, d: DepsAdmin) {
     outils: d.outils.map(o => ({ nom: o.nom, titre: o.titre, domaine: o.domaine, niveau: o.niveau, lecture_seule: o.lectureSeule, actif: etatOutils.get(o.nom)?.actif !== false, motif: etatOutils.get(o.nom)?.motif ?? null })),
     types_actions: typesActions().map(t => ({ type: t.type, titre: t.titre, niveau: t.niveau, conversation_possible: t.conversationPossible, conversation: reglages[`actions.${t.type}.conversation`] === true, active: reglages[`actions.${t.type}.active`] !== false })),
     actions: ((ok(actions, 'actions') as any[]) || []).filter(a => admin || a.user_id === user.id).map(a => ({ ...a, personne: libelle.get(a.user_id) ?? '?', a_moi: a.user_id === user.id, empreinte: a.user_id === user.id && a.statut === 'en_attente' ? a.empreinte : undefined })),
+    types_delegables: typesActions().filter(t => t.delegation).map(t => ({ type: t.type, titre: t.titre, niveau: t.niveau, canal: t.delegation!.canal, categories: t.delegation!.categories })),
+    // Lecture en échec (migration 501 absente) = liste vide, jamais une erreur d'écran.
+    politiques: ((politiques.error ? [] : politiques.data) as any[] || []).filter(p => admin || p.user_id === user.id).map(p => ({
+      ...p, personne: libelle.get(p.user_id) ?? '?', en_vigueur: !p.revoque_le && Date.parse(p.expire_le) > Date.now(),
+    })),
     propositions: ((ok(propositions, 'propositions') as any[]) || []).filter(p => admin || p.user_id === user.id).map(p => ({ ...p, personne: libelle.get(p.user_id) ?? '?' })),
     journal: journalLignes.map(l => ({ ...l, personne: l.user_id ? libelle.get(l.user_id) ?? '?' : null })),
     usage_24h: {
@@ -103,7 +109,7 @@ export async function etatEcran(user: User, d: DepsAdmin) {
       erreurs: u.filter(x => x.resultat === 'erreur').length,
       limites: u.filter(x => x.resultat === 'limite').length,
       octets: u.reduce((s, x) => s + (Number(x.octets) || 0), 0),
-      limite_jour: Number(reglages['limite.appels_jour']) || 150,
+      limite_jour: Number(reglages['limite.appels_jour']) || 60,
     },
     cout_ia_serveur: 0,
   };
@@ -114,6 +120,8 @@ async function listerAdmins(d: DepsAdmin) {
   if (r.error) return [];
   return (r.data?.users || []).filter((u: any) => u.app_metadata?.role === 'admin').map((u: any) => ({ user_id: u.id, email_masque: masquerEmail(u.email || '') }));
 }
+
+const ASSISTANTS_POLITIQUE = ['claude', 'chatgpt', 'serveur'];
 
 type Resultat = { status: number; json: Record<string, unknown> };
 const refus = (message: string, status = 400): Resultat => ({ status, json: { erreur: message } });
@@ -209,6 +217,45 @@ export async function operation(user: User, corps: any, d: DepsAdmin): Promise<R
       const fait = await d.magasin.terminerAction(a.id, 'annulee', null, `annulée par ${qui}`);
       if (!fait) return refus(`Action ${a.statut} : plus annulable.`, 409);
       await trace(`action ${a.id.slice(0, 8)} annulée`);
+      return { status: 200, json: { ok: true } };
+    }
+    case 'politique_creer': {
+      // Donner une autorisation permanente : administrateurs MCP seulement (Kieron, Victoria).
+      if (!admin) return refus('Réservé aux administrateurs MCP.', 403);
+      const t = typeAction(String(corps.type_action || ''));
+      if (!t || !t.delegation) return refus('Ce type d’action ne peut pas être délégué : il demande une confirmation à chaque fois.');
+      if (t.delegation.canal === 'commercial') return refus('Les communications commerciales restent soumises à autorisation au cas par cas.');
+      if (corps.montant_max_eur !== undefined && corps.montant_max_eur !== null) return refus('Autonomie financière désactivée : aucune autorisation avec montant pour l’instant.');
+      const uid = String(corps.user_id || user.id);
+      const profil = await d.magasin.profil(uid);
+      if (!profil || !profil.actif) return refus('Profil MCP inactif ou inconnu.');
+      if (profil.niveau_max < t.niveau) return refus(`Le profil ${profil.libelle} n’a pas le niveau ${t.niveau} requis pour « ${t.titre} ».`);
+      const categories = Array.isArray(corps.categories) ? Array.from(new Set(corps.categories.map(String))) as string[] : [];
+      const inconnues = categories.filter(c => !t.delegation!.categories.includes(c));
+      if (inconnues.length) return refus('Catégories inconnues : ' + inconnues.join(', ').slice(0, 120));
+      const assistants = Array.isArray(corps.assistants) ? Array.from(new Set(corps.assistants.map(String))) as string[] : [];
+      if (!assistants.length || assistants.some(x => !ASSISTANTS_POLITIQUE.includes(x))) return refus('Assistants : claude, chatgpt et/ou serveur.');
+      const plafond = Math.trunc(Number(corps.plafond_jour));
+      if (!(plafond >= 1 && plafond <= 200)) return refus('Plafond par jour : 1 à 200.');
+      const jours = Math.trunc(Number(corps.jours));
+      if (!(jours >= 1 && jours <= 365)) return refus('Durée : 1 à 365 jours.');
+      const note = String(corps.note || '').replace(/[\u0000-\u001F\u007F<>]/g, ' ').trim().slice(0, 300) || null;
+      const ligne = {
+        type_action: t.type, categories, user_id: uid, assistants, canal: t.delegation.canal, plafond_jour: plafond,
+        montant_max_minor: null, expire_le: new Date(Date.now() + jours * 86_400_000).toISOString(), note, cree_par: qui,
+      };
+      const r = ok(await d.mcp.from('politiques').insert(ligne).select('id').single(), 'politiques') as any;
+      await trace(`autorisation ${String(r.id).slice(0, 8)} donnée à ${profil.libelle} : ${t.type} [${categories.join(', ') || 'toutes catégories'}], ${assistants.join('+')}, ${plafond}/jour, ${jours} j`);
+      return { status: 200, json: { ok: true, id: r.id } };
+    }
+    case 'politique_revoquer': {
+      const id = String(corps.id || '');
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return refus('Identifiant invalide.');
+      let q = d.mcp.from('politiques').update({ revoque_le: new Date().toISOString(), revoque_par: qui }).eq('id', id).is('revoque_le', null);
+      if (!admin) q = q.eq('user_id', user.id);   // chacun peut retirer les autorisations données en son nom
+      const r = ok(await q.select('id'), 'politiques') as any[];
+      if (!r?.length) return refus('Autorisation introuvable ou déjà révoquée.', 409);
+      await trace(`autorisation ${id.slice(0, 8)} révoquée`);
       return { status: 200, json: { ok: true } };
     }
     case 'proposition': {

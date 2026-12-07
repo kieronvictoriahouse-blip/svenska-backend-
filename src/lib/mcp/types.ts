@@ -47,6 +47,16 @@ export type Proposition = {
   id: string; type: string; titre: string; contenu: unknown; user_id: string; client_id: string; statut: string; cree_le: string;
 };
 
+/** Autorisation permanente (délégation D2) : un type d'action exécuté sans
+    confirmation unitaire, au nom de la personne qui l'a donnée, dans ses
+    bornes. Révocable à tout moment, expire toujours. */
+export type CanalPolitique = 'operationnel' | 'commercial';
+export type Politique = {
+  id: string; type_action: string; categories: string[]; user_id: string; assistants: string[];
+  canal: CanalPolitique; plafond_jour: number; montant_max_minor: number | null;
+  expire_le: string; note: string | null; cree_le: string; cree_par: string; revoque_le: string | null; revoque_par: string | null;
+};
+
 export type LigneJournal = {
   user_id: string | null; client_id: string | null; methode: string; outil: string | null; niveau: number | null;
   resultat: 'ok' | 'refuse' | 'erreur' | 'limite' | 'arret' | 'invalide'; duree_ms: number | null; octets: number | null;
@@ -79,7 +89,9 @@ export interface Magasin {
   creerAction(a: Omit<Action, 'id' | 'statut' | 'cree_le' | 'confirme_le' | 'confirme_par' | 'canal' | 'execute_le' | 'resultat' | 'erreur'>): Promise<Action>;
   action(id: string): Promise<Action | null>;
   actionParCle(cle: string): Promise<Action | null>;
-  prendreAction(id: string, empreinte: string, par: string, canal: 'back_office' | 'conversation'): Promise<Action | null>;
+  prendreAction(id: string, empreinte: string, par: string, canal: 'back_office' | 'conversation' | 'politique'): Promise<Action | null>;
+  /** Autorisations permanentes en vigueur (non révoquées, non expirées) d'une personne pour un type. */
+  politiquesActives(userId: string, type: string): Promise<Politique[]>;
   /** Transition conditionnelle : executee/echec depuis en_cours, annulee/expiree depuis en_attente. Faux si l'état a changé. */
   terminerAction(id: string, statut: 'executee' | 'echec' | 'annulee' | 'expiree', resultat: unknown, erreur: string | null): Promise<boolean>;
   listerActions(f: { userId?: string; statut?: string; limite: number }): Promise<Action[]>;

@@ -16,7 +16,7 @@
    Tout est coupé tant que le réglage execution.active vaut false.
    ═══════════════════════════════════════════════════════════════════ */
 import { empreinteAction } from './crypto';
-import type { Acteur, Action, ContexteOutil, Magasin, Pont } from './types';
+import type { Acteur, Action, CanalPolitique, ContexteOutil, Magasin, Pont } from './types';
 import { ErreurOutil } from './types';
 
 /** `db` : client de lecture (supabaseAdmin en production) pour les contrôles de version ; les écritures passent par le pont. */
@@ -28,6 +28,8 @@ export type TypeAction = {
   titre: string;
   /** Peut être confirmée dans la conversation si le titulaire l'autorise (réglage actions.<type>.conversation). */
   conversationPossible: boolean;
+  /** Peut être couverte par une autorisation permanente (D2). Absent = jamais : confirmation à chaque fois. */
+  delegation?: { canal: CanalPolitique; categories: readonly string[]; categorie: (params: Record<string, unknown>) => string };
   executeur: Executeur;
 };
 
@@ -69,7 +71,7 @@ export async function preparerAction(ctx: ContexteOutil, p: Preparation) {
   const minutes = Math.min(60, Math.max(2, Number(ctx.reglages['actions.validite_minutes']) || 15));
   const montant = p.montantMinor ?? null;
   const version = p.versionObjet ?? null;
-  const a = await ctx.magasin.creerAction({
+  let a = await ctx.magasin.creerAction({
     type: t.type, niveau: t.niveau, params: p.params,
     empreinte: empreinteAction({ type: t.type, params: p.params, userId: ctx.acteur.userId, montantMinor: montant, versionObjet: version }),
     resume: p.resume.slice(0, 1000), consequences: p.consequences.slice(0, 12).map(c => c.slice(0, 300)),
@@ -78,7 +80,54 @@ export async function preparerAction(ctx: ContexteOutil, p: Preparation) {
     expire_le: new Date(ctx.maintenant.getTime() + minutes * 60_000).toISOString(),
     cle_idempotence: p.cleIdempotence ? `${ctx.acteur.userId}:${p.cleIdempotence}`.slice(0, 120) : null,
   });
+  const delegue = await executerSousPolitique(ctx, t, a);
+  if (delegue) { a = delegue.action; return { ...presenter(ctx, a, false), politique: delegue.resume }; }
   return presenter(ctx, a, false);
+}
+
+/* Délégation D2 : si une autorisation permanente de la personne couvre ce
+   type (et sa catégorie, pour cet assistant), l'action préparée est prise
+   et exécutée tout de suite, canal « politique ». Mêmes coupe-circuits
+   qu'une confirmation : arrêt d'urgence, execution.active, type actif,
+   plus le réglage politiques.actives. Le plafond journalier de
+   l'autorisation est compté AVANT l'exécution. */
+async function executerSousPolitique(ctx: ContexteOutil, t: TypeAction, a: Action) {
+  if (!t.delegation) return null;
+  const r = ctx.reglages;
+  if (r['arret_urgence'] === true || r['execution.active'] !== true || r[`actions.${t.type}.active`] === false) return null;
+  if (r['politiques.actives'] === false) return null;
+  if (ctx.acteur.niveau < t.niveau) return null;
+  const categorie = t.delegation.categorie(a.params);
+  const maintenant = ctx.maintenant.getTime();
+  const candidates = (await ctx.magasin.politiquesActives(ctx.acteur.userId, t.type)).filter(p =>
+    p.type_action === t.type && p.user_id === ctx.acteur.userId
+    && !p.revoque_le && Date.parse(p.expire_le) > maintenant && p.canal === t.delegation!.canal
+    && (p.categories.length === 0 || p.categories.includes(categorie))
+    && p.assistants.includes(ctx.acteur.assistant)
+    && (a.montant_minor === null || (p.montant_max_minor !== null && a.montant_minor <= p.montant_max_minor)));
+  for (const p of candidates) {
+    if (!(await ctx.magasin.compter(`pol:${p.id}`, 86_400, p.plafond_jour))) continue;   // plafond atteint : essayer la suivante
+    const prise = await ctx.magasin.prendreAction(a.id, a.empreinte, ctx.acteur.userId, 'politique');
+    if (!prise) return null;
+    const fin = await executerPrise(ctx.magasin, t, prise, ctx.pont, ctx.db, { politique_id: p.id });
+    await ctx.magasin.journaliser({ user_id: ctx.acteur.userId, client_id: ctx.acteur.clientId, methode: 'politique', outil: t.type, niveau: t.niveau, resultat: fin.ok ? 'ok' : 'erreur', duree_ms: null, octets: null, detail: `autorisation ${p.id.slice(0, 8)} (${categorie}) : ${fin.ok ? 'exécutée' : fin.raison}`.slice(0, 300), action_id: a.id });
+    return { action: fin.action, resume: { autorisation: p.id, categorie, execute: fin.ok, erreur: fin.ok ? null : fin.raison } };
+  }
+  return null;
+}
+
+/** Exécute une action déjà prise (en_cours) et la termine. */
+async function executerPrise(magasin: Magasin, t: TypeAction, prise: Action, pont: Pont, db: any, extra: Record<string, unknown> = {}): Promise<{ ok: true; action: Action } | { ok: false; raison: string; action: Action }> {
+  const avecExtra = (x: unknown) => (Object.keys(extra).length ? { ...extra, resultat: x ?? null } : x ?? null);
+  try {
+    const resultat = await t.executeur({ pont, action: prise, db });
+    await magasin.terminerAction(prise.id, 'executee', avecExtra(resultat), null);
+    return { ok: true, action: { ...prise, statut: 'executee', resultat: avecExtra(resultat) } };
+  } catch (e: any) {
+    const raison = String(e?.message || e).slice(0, 500);
+    await magasin.terminerAction(prise.id, 'echec', Object.keys(extra).length ? extra : null, raison);
+    return { ok: false, raison, action: { ...prise, statut: 'echec', erreur: raison } };
+  }
 }
 
 export function conversationAutorisee(reglages: Record<string, unknown>, t: TypeAction): boolean {
@@ -132,13 +181,6 @@ export async function confirmerAction(p: {
 
   const prise = await p.magasin.prendreAction(a.id, p.empreinte, p.par.userId, p.canal);
   if (!prise) return { ok: false, raison: 'Empreinte différente, action expirée ou déjà prise', code: 'conflit' };
-  try {
-    const resultat = await t.executeur({ pont: p.pontPour(p.par), action: prise, db: p.db });
-    await p.magasin.terminerAction(prise.id, 'executee', resultat ?? null, null);
-    return { ok: true, action: { ...prise, statut: 'executee', resultat } };
-  } catch (e: any) {
-    const raison = String(e?.message || e).slice(0, 500);
-    await p.magasin.terminerAction(prise.id, 'echec', null, raison);
-    return { ok: false, raison: 'Échec de l’exécution : ' + raison, code: 'conflit' };
-  }
+  const fin = await executerPrise(p.magasin, t, prise, p.pontPour(p.par), p.db);
+  return fin.ok ? { ok: true, action: fin.action } : { ok: false, raison: 'Échec de l’exécution : ' + fin.raison, code: 'conflit' };
 }

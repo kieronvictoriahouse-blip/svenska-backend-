@@ -6,7 +6,7 @@ export function magasinMemoire(init = {}) {
   const t = {
     reglages: new Map(Object.entries({ arret_urgence: false, 'execution.active': false, 'limite.appels_minute': 30, 'limite.appels_jour': 150, 'limite.octets_reponse': 60000, 'actions.validite_minutes': 15, ...(init.reglages || {}) })),
     outils: new Map(), profils: new Map(), clients: new Map(), demandes: new Map(), codes: new Map(), jetons: new Map(),
-    journal: [], actions: new Map(), propositions: new Map(), compteurs: new Map(),
+    journal: [], actions: new Map(), propositions: new Map(), compteurs: new Map(), politiques: new Map(),
   };
   const maintenant = () => new Date().toISOString();
   const m = {
@@ -62,6 +62,10 @@ export function magasinMemoire(init = {}) {
       if (!a || a.statut !== depuis) return false;
       Object.assign(a, { statut, resultat: resultat ?? null, erreur });
       return true;
+    },
+    async politiquesActives(userId, type) {
+      const n = Date.now();
+      return [...(t.politiques || new Map()).values()].filter(p => p.user_id === userId && p.type_action === type && !p.revoque_le && Date.parse(p.expire_le) > n).map(p => ({ ...p }));
     },
     async listerActions(f) { return [...t.actions.values()].filter(a => (!f.userId || a.user_id === f.userId) && (!f.statut || a.statut === f.statut)).slice(0, f.limite); },
     async creerProposition(p) { const x = { ...p, id: randomUUID(), statut: 'proposee', cree_le: maintenant() }; t.propositions.set(x.id, x); return x; },
