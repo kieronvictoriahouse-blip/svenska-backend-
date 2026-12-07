@@ -16,7 +16,7 @@
 export const CHAMPS_QUANTITES =
   'quantite_nette, quantite_unite, quantite_origine, quantite_prix_unitaire, prix_unitaire_motif, poids_brut_g, poids_brut_origine';
 
-export type MotifPrixUnitaire = 'sans_poids' | 'illisible' | 'approximatif' | 'lot_heterogene' | 'lot_sans_composition'
+export type MotifPrixUnitaire = 'sans_poids' | 'illisible' | 'ambigu' | 'approximatif' | 'lot_heterogene' | 'lot_sans_composition'
   | 'composant_absent' | 'composant_sans_quantite' | 'composition_circulaire';
 
 export type QuantitesProduit = {

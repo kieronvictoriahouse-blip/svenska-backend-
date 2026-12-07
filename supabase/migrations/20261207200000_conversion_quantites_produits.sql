@@ -13,9 +13,10 @@
 -- écriture d'un produit, sept colonnes que personne ne saisit (le
 -- déclencheur écrase toute valeur fournie à la main) :
 --   quantite_nette / quantite_unite : quantité nette en g ou en ml ;
---     produit simple : lue dans `weight` (« 16x22g » = 352 g, « 6 x 33 cl »
---     = 1 980 ml, « 240 g (6 × 40 g) » = 240 g) ; rien si le poids est
---     approximatif (« ≈ 1,1 kg », « environ », « ca 300 g ») ou illisible ;
+--     produit simple : lue dans `weight` (« 16x22g » = 352 g, « 3 × 6 × 40 g »
+--     = 720 g, « 6 x 33 cl » = 1 980 ml, « 240 g (6 × 40 g) » = 240 g) ;
+--     rien si le poids est approximatif (« ≈ 1,1 kg », « environ »,
+--     « ca 300 g »), ambigu (« 16 sachets de 22 g ») ou illisible ;
 --     lot (bundle_items) : somme des quantités nettes de ses composants ×
 --     quantités, jamais son `weight` (poids brut, emballage compris).
 --   quantite_origine : 'fiche' (lue dans weight) ou 'composition'.
@@ -67,7 +68,7 @@ ALTER TABLE public.products ADD CONSTRAINT products_quantite_origine_check
 ALTER TABLE public.products DROP CONSTRAINT IF EXISTS products_prix_unitaire_motif_check;
 ALTER TABLE public.products ADD CONSTRAINT products_prix_unitaire_motif_check
   CHECK (prix_unitaire_motif IS NULL OR prix_unitaire_motif IN (
-    'sans_poids', 'illisible', 'approximatif', 'lot_heterogene', 'lot_sans_composition',
+    'sans_poids', 'illisible', 'ambigu', 'approximatif', 'lot_heterogene', 'lot_sans_composition',
     'composant_absent', 'composant_sans_quantite', 'composition_circulaire'));
 ALTER TABLE public.products DROP CONSTRAINT IF EXISTS products_poids_brut_origine_check;
 ALTER TABLE public.products ADD CONSTRAINT products_poids_brut_origine_check
@@ -85,14 +86,21 @@ COMMENT ON COLUMN public.products.poids_brut_g IS
 COMMENT ON COLUMN public.products.poids_brut_origine IS 'Calculé : fiche (weight) ou composition (bundle_items).';
 
 /* ─── Lecture d'un texte de poids ─────────────────────────────────
-   brute    : première quantité, multiplicateur compris (« 16x22g »,
-              « 22 g x 16 »), approximative admise ; NULL si illisible.
+   brute    : première quantité, TOUS ses multiplicateurs compris, avant
+              comme après (« 16x22g », « 3 × 6 × 40 g » = 720 g, « 4 st ×
+              50 g », « 40 g × 6 × 3 ») ; approximative admise ; NULL si
+              illisible ou ambiguë.
    nette    : brute, sauf poids approximatif (NULL).
    egouttee : poids net égoutté en g s'il est indiqué (« 125 g (79 g
               égoutté) », « égoutté : 79 g »).
-   motif    : sans_poids, illisible ou approximatif quand nette est NULL.
+   motif    : sans_poids, illisible, ambigu ou approximatif quand nette est
+              NULL. « Ambigu » : un nombre de pièces (≥ 2) précède le poids
+              sans multiplicateur (« 16 sachets de 22 g », « 6-pack 40 g ») ;
+              poids d'une unité ou du lot ? Inconnu : à vérifier, plutôt
+              qu'un prix au kilo 16 fois trop haut (contre-audit Supply R2).
    Règles partagées avec lireQuantite (veille, textes des concurrents) :
-   tests/growth/quantites-produits-sql.test.mjs les compare. */
+   tests/growth/quantites-produits-sql.test.mjs les compare, avec les cas
+   du lecteur logistique de Supply (poidsNetGrammes). */
 CREATE OR REPLACE FUNCTION public.quantite_lue(texte text,
   OUT nette numeric, OUT unite text, OUT egouttee numeric, OUT brute numeric, OUT motif text)
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
@@ -101,11 +109,13 @@ AS $$
 DECLARE
   nombre constant text := '(\d+(?:\.\d+)?)';
   unites constant text := '(kg|grammes|gramme|gramm|gram|gr|g|ml|cl|dl|litres|litre|liter|l)';
+  pieces constant text := '(?:pack|stk|st|pcs|pièces?|pieces?|sachets?|påsar|bitar|portions?)';
   t text;
   m text[];
   e text[];
   u text;
-  k numeric;
+  k numeric := 1;
+  f text;
 BEGIN
   IF texte IS NULL OR btrim(texte) = '' THEN
     motif := 'sans_poids';
@@ -114,21 +124,29 @@ BEGIN
   t := translate(lower(texte), '×*' || chr(160) || chr(8239), 'xx  ');
   t := regexp_replace(t, '(\d),(\d)', '\1.\2', 'g');
 
-  m := regexp_match(t, '(?:(?<![\d.])(\d{1,3})\s*x\s*)?' || nombre || '\s*' || unites
-                       || '(?![a-zà-ÿ])(?:\s*x\s*(\d{1,3})(?![\d.]))?');
-  IF m IS NOT NULL THEN
-    u := m[3];
-    k := coalesce(m[1], m[4], '1')::numeric;
-    unite := CASE WHEN u IN ('ml', 'cl', 'dl', 'l', 'litre', 'litres', 'liter') THEN 'ml' ELSE 'g' END;
-    brute := round(m[2]::numeric * k * CASE u WHEN 'kg' THEN 1000 WHEN 'cl' THEN 10 WHEN 'dl' THEN 100
-                                              WHEN 'l' THEN 1000 WHEN 'litre' THEN 1000 WHEN 'litres' THEN 1000
-                                              WHEN 'liter' THEN 1000 ELSE 1 END, 1);
-    IF k < 1 OR brute <= 0 OR brute > 100000 THEN
-      brute := NULL;
-      unite := NULL;
-    END IF;
+  -- 1 : tout, 2 : multiplicateurs avant, 3 : nombre, 4 : unité, 5 : multiplicateurs après.
+  m := regexp_match(t, '(((?:(?<![\d.])\d{1,3}\s*' || pieces || '?\.?\s*x\s*)*)' || nombre || '\s*' || unites
+                       || '(?![a-zà-ÿ])((?:\s*x\s*\d{1,3}(?![\d.]))*))');
+  IF m IS NULL THEN
+    motif := 'illisible';
+    RETURN;
   END IF;
-  IF brute IS NULL THEN
+  -- Un nombre de pièces avant le poids, sans multiplicateur lisible : ambigu.
+  IF substr(t, 1, strpos(t, m[1]) - 1) ~ ('(?:^|[^\d.])(?:[2-9]|\d{2,3})\s*-?\s*(?:' || pieces || '|x)(?![a-zà-ÿ])') THEN
+    motif := 'ambigu';
+    RETURN;
+  END IF;
+  FOR f IN SELECT x[1] FROM regexp_matches(coalesce(m[2], '') || ' ' || coalesce(m[5], ''), '(\d+)', 'g') AS x LOOP
+    k := k * f::numeric;
+  END LOOP;
+  u := m[4];
+  unite := CASE WHEN u IN ('ml', 'cl', 'dl', 'l', 'litre', 'litres', 'liter') THEN 'ml' ELSE 'g' END;
+  brute := round(m[3]::numeric * k * CASE u WHEN 'kg' THEN 1000 WHEN 'cl' THEN 10 WHEN 'dl' THEN 100
+                                            WHEN 'l' THEN 1000 WHEN 'litre' THEN 1000 WHEN 'litres' THEN 1000
+                                            WHEN 'liter' THEN 1000 ELSE 1 END, 1);
+  IF k < 1 OR brute <= 0 OR brute > 100000 THEN
+    brute := NULL;
+    unite := NULL;
     motif := 'illisible';
     RETURN;
   END IF;

@@ -41,6 +41,24 @@ const CAS = [
   ['16x22g', 352, 'g', null, 352, null],
   ['16 × 21 g', 336, 'g', null, 336, null],
   ['22 g × 16', 352, 'g', null, 352, null],
+  ['6 x 40 g', 240, 'g', null, 240, null],
+  // Contre-audit Supply R1 : tous les multiplicateurs, avant comme après.
+  ['3 × 6 × 40 g', 720, 'g', null, 720, null],
+  ['2 x 3 x 100 g', 600, 'g', null, 600, null],
+  ['3 x 2 x 50 g', 300, 'g', null, 300, null],
+  ['40 g × 6 × 3', 720, 'g', null, 720, null],
+  // R2 : un mot de quantité avant le poids.
+  ['4 st × 50 g', 200, 'g', null, 200, null],
+  ['16 st × 22 g', 352, 'g', null, 352, null],
+  ['Pack 4 × 33 cl', 1320, 'ml', null, 1320, null],
+  ['1 st 150 g', 150, 'g', null, 150, null],
+  ['16 sachets de 22 g', null, null, null, null, 'ambigu'],
+  ['6-pack 40 g', null, null, null, null, 'ambigu'],
+  ['Ahlgrens 24 bitar 125 g', null, null, null, null, 'ambigu'],
+  ['2 x sachets 100 g', null, null, null, null, 'ambigu'],
+  ['155 g', 155, 'g', null, 155, null],
+  ['460 g', 460, 'g', null, 460, null],
+  ['2 x 1,5 kg', 3000, 'g', null, 3000, null],
   ['240 g (6 × 40 g)', 240, 'g', null, 240, null],
   ['125 g (79 g égoutté)', 125, 'g', 79, 125, null],
   ['185 g, égoutté : 130 g', 185, 'g', 130, 185, null],
@@ -77,6 +95,25 @@ test('quantite_lue : poids, lots, égoutté, approximatif, illisible', async () 
     const r = await valeur(db, 'SELECT nette, unite, egouttee, brute, motif FROM public.quantite_lue($1)', [texte]);
     assert.deepEqual([nb(r.nette), r.unite, nb(r.egouttee), nb(r.brute), r.motif], [nette, unite, egouttee, brute, motif], String(texte));
   }
+});
+
+/* Lecteur logistique de Supply (poidsNetGrammes, en production) : même poids
+   brut sur toute la table, sauf les écarts listés ici, tous en faveur de la
+   base (unités qu'il ne lit pas, plafond de 100 kg, multiplicateurs après le
+   poids enchaînés). Supply passera sur poids_brut_g. */
+const ANO = chargerTs('src/lib/supply/socle/anomalies.ts');
+const ECARTS_SUPPLY = {
+  '200 grammes': null, '200 gr': null, '5 dl': null, '1 litre': null,
+  '2000 kg': 2000000,
+  '40 g × 6 × 3': 240, // un seul multiplicateur lu après le poids
+};
+test('parité : poids brut de la base = lecteur logistique de Supply, écarts listés', () => {
+  const ecarts = {};
+  for (const [texte, , , , brute] of CAS) {
+    const s = ANO.poidsNetGrammes(texte);
+    if (s !== brute) ecarts[texte] = s;
+  }
+  assert.deepEqual(ecarts, ECARTS_SUPPLY);
 });
 
 test('parité : lireQuantite (textes des concurrents) suit la même règle que la base', () => {
