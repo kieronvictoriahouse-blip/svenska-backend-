@@ -77,7 +77,9 @@ export function projeter(soldeDepartMinor: number, depuis: string, flux: Flux[],
     let certain = soldeDepartMinor, probable = soldeDepartMinor, pipeline = 0;
     let creux = soldeDepartMinor, creuxLe = depuis, creuxC = soldeDepartMinor, creuxCLe = depuis;
     for (const d of jours) {
-      if (d <= depuis || d > fin) continue;
+      // Un flux daté d'aujourd'hui compte (contre-audit N3 du 7/12 : une provision due aujourd'hui était
+      // rajoutée au départ, mais jamais retirée). Les autres flux commencent à J+1.
+      if (d < depuis || d > fin) continue;
       const j = parJour.get(d)!;
       certain += j.certain;
       probable += j.certain + j.probable;

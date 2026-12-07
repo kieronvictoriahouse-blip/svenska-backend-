@@ -378,7 +378,14 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
   });
 
   await t.test('rejouables, puis retour arrière propre qui laisse products intact', async () => {
+    // Base passée par une version antérieure de 309 (contre-audit N6) et une règle corrigée plus tard par le titulaire.
+    await db.query(`UPDATE supply.hypotheses_fiscales SET valeur = 188700, verifiee_le = '2026-12-06', a_confirmer = true WHERE cle = 'micro_plafond_ventes'`);
+    await db.query(`UPDATE supply.hypotheses_fiscales SET valeur = 0.31, verifiee_le = '2027-01-15' WHERE cle = 'skatteavdrag_sans_fskatt'`);
     for (const f of MIGRATIONS) await fichier(db, migration(f));
+    assert.deepEqual(await valeur(db, `SELECT valeur::int AS v, a_confirmer AS c FROM supply.hypotheses_fiscales WHERE cle = 'micro_plafond_ventes'`),
+      { v: 203100, c: false }, 'règle revérifiée depuis : remplacée');
+    assert.equal(Number((await valeur(db, `SELECT valeur FROM supply.hypotheses_fiscales WHERE cle = 'skatteavdrag_sans_fskatt'`)).valeur), 0.31,
+      'règle vérifiée plus récemment : jamais écrasée');
     const init = await valeur(db, `SELECT count(*)::int AS n FROM supply.journal_publication WHERE evenement = 'etat_initial'`);
     const produits = await valeur(db, `SELECT count(*)::int AS n FROM public.products`);
     assert.equal(init.n, produits.n, 'un seul état initial par produit, même rejoué');

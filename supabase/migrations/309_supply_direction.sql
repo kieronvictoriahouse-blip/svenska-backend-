@@ -33,11 +33,16 @@ INSERT INTO supply.hypotheses_fiscales (cle, valeur, source, verifiee_le, valabl
   ('cfp_commercant', 0.001, 'service-public.fr F36232', DATE '2026-12-06', DATE '2026-01-01', false),
   ('aic_seuil', 10000, 'CGI art. 256 bis, acquisitions intracommunautaires', DATE '2026-12-06', DATE '2026-01-01', true),
   ('arbetsgivaravgifter', 0.3142, 'skatteverket.se, arbetsgivaravgifter (taux plein 2026)', DATE '2026-12-07', DATE '2026-01-01', false),
-  ('arbetsgivaravgifter_utlandsk', 0.188, 'skatteverket.se, utländsk arbetsgivare utan fast driftställe (18,80 % ; une page affiche encore 19,80 %)', DATE '2026-12-07', DATE '2026-01-01', true),
+  ('arbetsgivaravgifter_utlandsk', 0.188, 'skatteverket.se, utländsk arbetsgivare utan fast driftställe : 31,42 % − allmän löneavgift 12,62 % en 2026 (19,80 % de 2020 à 2025) ; confirmé par le contre-audit du 7/12', DATE '2026-12-07', DATE '2026-01-01', false),
   ('skatteavdrag_sans_fskatt', 0.30, 'skatteverket.se, skatteavdrag med 30 procent', DATE '2026-12-07', DATE '2026-01-01', false),
   ('milersattning_sek_km', 2.5, 'skatteverket.se, belopp och procent 2026 : 25 kr par mil (voiture personnelle)', DATE '2026-12-07', DATE '2026-01-01', false),
   ('autoliquidation_services_ue', 0.20, 'impots.gouv.fr : en franchise, TVA française autoliquidée sur les services achetés dans l’UE, non déductible', DATE '2026-12-07', DATE '2026-01-01', false)
-ON CONFLICT DO NOTHING;
+-- Rejouée sur une base qui a déjà une version antérieure de 309 : une règle revérifiée depuis remplace
+-- l'ancienne (contre-audit N6 du 7/12 : 188 700 € et « à confirmer » restaient sinon). Une règle
+-- vérifiée plus récemment, par exemple corrigée par le titulaire, n'est jamais écrasée.
+ON CONFLICT (cle, valable_du) DO UPDATE
+  SET valeur = EXCLUDED.valeur, source = EXCLUDED.source, verifiee_le = EXCLUDED.verifiee_le, a_confirmer = EXCLUDED.a_confirmer
+  WHERE supply.hypotheses_fiscales.verifiee_le <= EXCLUDED.verifiee_le;
 
 CREATE TABLE IF NOT EXISTS supply.simulations (
   id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

@@ -31,14 +31,18 @@ export const REGLES_2026: Record<string, RegleFiscale> = {
   ventes_distance_ue: { cle: 'ventes_distance_ue', valeur: 10000, source: 'seuil-ue.ts (ventes à distance dans l’UE)', verifieeLe: '2026-12-06' },
   arbetsgivaravgifter: { cle: 'arbetsgivaravgifter', valeur: 0.3142, source: 'skatteverket.se, arbetsgivaravgifter (taux plein 2026)', verifieeLe: '2026-12-07' },
   // Une page de Skatteverket affiche encore 19,80 % : à confirmer avant toute embauche.
-  arbetsgivaravgifter_utlandsk: { cle: 'arbetsgivaravgifter_utlandsk', valeur: 0.188, source: 'skatteverket.se, utländsk arbetsgivare utan fast driftställe', verifieeLe: '2026-12-07', aConfirmer: true },
+  arbetsgivaravgifter_utlandsk: { cle: 'arbetsgivaravgifter_utlandsk', valeur: 0.188, source: 'skatteverket.se, utländsk arbetsgivare utan fast driftställe : 31,42 % − allmän löneavgift 12,62 % (2026) ; confirmé par le contre-audit du 7/12', verifieeLe: '2026-12-07' },
   skatteavdrag_sans_fskatt: { cle: 'skatteavdrag_sans_fskatt', valeur: 0.30, source: 'skatteverket.se, skatteavdrag med 30 procent', verifieeLe: '2026-12-07' },
   milersattning_sek_km: { cle: 'milersattning_sek_km', valeur: 2.5, source: 'skatteverket.se, belopp och procent 2026 (25 kr/mil, voiture personnelle)', verifieeLe: '2026-12-07' },
   autoliquidation_services_ue: { cle: 'autoliquidation_services_ue', valeur: 0.20, source: 'impots.gouv.fr : en franchise, TVA autoliquidée sur les services achetés dans l’UE', verifieeLe: '2026-12-07' },
 };
 
 export type Hypotheses = {
-  tauxAchat: number;          // coût des marchandises ÷ CA (transport entrant compris)
+  /** Marchandises SEULES ÷ CA : prix payé en Suède converti en euros, HORS port Suède → France
+   *  (compté à part par tauxPortEntrant ; contre-audit N2 du 7/12 : il était compté deux fois).
+   *  Attention : le coût du catalogue inclut le port au prorata (règle de prix) ; le diviser par
+   *  (1 + tauxPortEntrant) avant de le saisir ici. */
+  tauxAchat: number;
   tauxFraisPaiement: number;  // Stripe web mesuré : 2,57 %
   tauxExpedition: number;     // expédition client nette de ce que paie le client, ÷ CA
   tauxEmballage: number;

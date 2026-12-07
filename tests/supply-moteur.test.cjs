@@ -82,6 +82,13 @@ test('S00 : poids net lisible, produits incomplets, stock sans pièce valorisé 
   assert.equal(ano.poidsNetGrammes('2 x 1,5 kg'), 3000);
   assert.equal(ano.poidsNetGrammes('Pack 4 × 33 cl'), 1320);
   assert.equal(ano.poidsNetGrammes('460 g'), 460);
+  assert.equal(ano.poidsNetGrammes('240 g (6 × 40 g)'), 240);
+  // Contre-audit N5 (7/12) : un mot entre le nombre de pièces et le poids.
+  assert.equal(ano.poidsNetGrammes('16 st × 22 g'), 352);
+  assert.equal(ano.poidsNetGrammes('3 × 6 × 40 g'), 720);
+  assert.equal(ano.poidsNetGrammes('16 sachets de 22 g'), null, 'à vérifier, pas le poids d’une unité');
+  assert.equal(ano.poidsNetGrammes('6-pack 40 g'), null);
+  assert.equal(ano.poidsNetGrammes('1 st 150 g'), 150, 'une seule pièce : son poids');
   const inc = ano.produitsIncomplets([
     { id: '1', sku: 'A', ean: '7300000000001', actif: true, coutEur: 1, poidsTexte: '100 g' },
     { id: '2', sku: null, ean: null, actif: true, coutEur: null, poidsTexte: 'paquet' },

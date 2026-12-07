@@ -3,6 +3,7 @@ import { jourDe } from '@/lib/growth/moteurs/pie/commun';
 import type { ContexteTache, Tache } from '@/lib/growth/types';
 import { categoriser } from '@/lib/mouvements';
 import { lireMouvementsStripe, soldeStripeAu } from '@/lib/odoo/stripe-mouvements';
+import { netEurCommande } from '@/lib/seuil-ue';
 import { supabaseAdmin } from '@/lib/supabase';
 import { type Anomalie, ajouterJours, cleAnomalie, ecartJours, estime, manquant, reel, type Valeur, versMinor } from '../commun';
 import { blocMatin, faitCite, type FaitCite } from '../direction/questions';
@@ -55,6 +56,18 @@ async function commandesHorsStats(boutique: string, depuis: string): Promise<Com
     .order('id').range(de, a), 'commandes hors statistiques');
   return lignes.filter((o: any) => !['cancelled', 'pending', 'abandoned'].includes(o.status))
     .map((o: any) => ({ order_number: o.order_number, jour: jourDe(o.created_at), total: Number(o.total) || 0, canal: 'web' as const }));
+}
+
+/**
+ * Commandes remboursées, avec l'historique de la boutique. Leur net encaissé suit la règle de la
+ * boutique (netEurCommande) : un remboursement « order_modified » est DÉJÀ retiré de orders.total.
+ */
+async function commandesRemboursees(boutique: string, depuis: string): Promise<Map<string, any>> {
+  const lignes = await toutLire((de, a) => supabaseAdmin.from('orders')
+    .select('id, order_number, total, refunded_amount, refunds, status, currency, total_eur, fx_rate')
+    .eq('boutique_id', boutique).gt('refunded_amount', 0).gte('created_at', depuis)
+    .order('id').range(de, a), 'commandes remboursées');
+  return new Map(lignes.filter((o: any) => o.order_number).map((o: any) => [o.order_number, o]));
 }
 
 const ventesRetenues = (c: Commande[]): VenteRetenue[] => c.filter(o => o.order_number).map(o => ({ numero: o.order_number, canal: o.canal, totalMinor: versMinor(o.total) }));
@@ -200,10 +213,11 @@ const faitsEtAnomalies: Tache = async (ctx) => {
 const tresorerie: Tache = async (ctx) => {
   const auj = jourDe(ctx.maintenant);
   const debut90 = ajouterJours(auj, -90);
-  const [params, commandes, horsStats, soldeStripe, classes, produits, releveImporte, banque] = await Promise.all([
+  const [params, commandes, horsStats, rembourses, soldeStripe, classes, produits, releveImporte, banque] = await Promise.all([
     lireParametres(ctx.boutique),
     commandesPayees(ctx.boutique, debut90 < moisPrecedent(auj) ? debut90 : moisPrecedent(auj), auj),
     commandesHorsStats(ctx.boutique, moisPrecedent(auj)),
+    commandesRemboursees(ctx.boutique, ajouterJours(moisPrecedent(auj), -3)),
     soldeStripeAu(ajouterJours(auj, 1)),
     classesStockees(ctx.boutique, ajouterJours(auj, -90)),
     toutLire((de, a) => supabaseAdmin.from('products').select('id, price, cost_price, stock, track_stock').eq('boutique_id', ctx.boutique).order('id').range(de, a), 'produits'),
@@ -212,10 +226,19 @@ const tresorerie: Tache = async (ctx) => {
   ]);
   const taux = params['cotisations.taux'] || {};
   const tauxCotisations = (Number(taux.urssaf) || 0) + (Number(taux.cfp) || 0);
-  /* Assiette URSSAF (estimée, C) : commandes payées, y compris celles exclues des statistiques,
-     moins les remboursements Stripe du mois. Non comptés : virements B2B hors commande. */
-  const remboursements = (m: string) => classes.filter(c => c.categorie === 'remboursement' && mois(c.date) === m).reduce((s, c) => s + Math.abs(c.montantMinor), 0);
-  const caMois = (m: string) => Math.max(0, versMinor([...commandes, ...horsStats].filter(o => mois(o.jour) === m).reduce((s, o) => s + o.total, 0)) - remboursements(m));
+  /* Assiette URSSAF (estimée, C) : net encaissé de chaque commande comptée (payées, y compris celles
+     exclues des statistiques). Un remboursement ne compte que pour SA commande, et une seule fois
+     (contre-audit N1 du 7/12) :
+     · commande modifiée : le remboursement order_modified est déjà dans orders.total (netEurCommande) ;
+     · commande annulée puis remboursée : hors assiette, son remboursement aussi.
+     Non comptés : virements B2B hors commande. Un remboursement Stripe sans commande n'est plus
+     retiré (sens prudent : provision plus haute). */
+  const netCommande = (o: Commande) => {
+    const r = rembourses.get(o.order_number);
+    const n = r ? netEurCommande(r) : null;
+    return n === null ? o.total : n;
+  };
+  const caMois = (m: string) => Math.max(0, versMinor([...commandes, ...horsStats].filter(o => mois(o.jour) === m).reduce((s, o) => s + netCommande(o), 0)));
   const precedent = mois(moisPrecedent(auj));
   // Paiements déjà faits : lus dans le relevé importé (paiement en M → CA de M − 1) ; une saisie du titulaire
   // (cotisations.urssaf_payees) pour un mois l'emporte sur la banque.

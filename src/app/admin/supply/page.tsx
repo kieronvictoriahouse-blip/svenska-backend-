@@ -380,14 +380,27 @@ function Opportunites({ dire }: { dire: (m: string) => void }) {
 }
 
 /* ─── Outils : tournée et simulation ─────────────────────────── */
+const LIBELLES_SIMULATION: Record<string, string> = {
+  tauxAchat: 'Coût des marchandises ÷ CA, hors port',
+  tauxFraisPaiement: 'Frais de paiement ÷ CA',
+  tauxExpedition: 'Expédition client nette ÷ CA',
+  tauxEmballage: 'Emballage ÷ CA',
+  chargesFixesMensuelles: 'Charges fixes par mois (€)',
+  panierMoyen: 'Panier moyen (€)',
+  valeurTournee: 'Marchandises par tournée (€)',
+  minutesPreparationCommande: 'Préparation par commande (min)',
+  tauxPortEntrant: 'Port Suède → France ÷ marchandises (facultatif)',
+  coutFixeTourneeEur: 'Coût fixe par tournée (€, facultatif)',
+};
+
 function Outils() {
   const [valeur, setValeur] = useState('750');
   const [kg, setKg] = useState('');
   const [tournee, setTournee] = useState<any>(null);
   const [h, setH] = useState<Record<string, string>>({
-    tauxAchat: '0.60', tauxFraisPaiement: '0.0257', tauxExpedition: '0.05', tauxEmballage: '0.02',
+    tauxAchat: '0.52', tauxFraisPaiement: '0.0257', tauxExpedition: '0.05', tauxEmballage: '0.02',
     chargesFixesMensuelles: '150', panierMoyen: '35', valeurTournee: '750', minutesPreparationCommande: '6',
-    tauxPortEntrant: '0.149', coutFixeTourneeEur: '76.39',
+    tauxPortEntrant: '0.149', coutFixeTourneeEur: '91.67',
   });
   const [sim, setSim] = useState<any>(null);
   const [err, setErr] = useState('');
@@ -418,9 +431,14 @@ function Outils() {
         )}
       </Carte>
       <Carte titre="Simulation par niveau de chiffre d’affaires (S12)">
-        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Valeurs préremplies = hypothèses à remplacer par vos chiffres. Mesurés : Stripe 2,57 %, port entrant 14,9 % (tournée du 11/11). coutFixeTourneeEur = 500 kr + 130 km × 2,5 kr ÷ 10,8 (hors cotisations). Vider un champ facultatif = poste « non modélisé ».</p>
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>
+          Les valeurs préremplies sont des hypothèses, à remplacer par vos chiffres. Mesurés : frais Stripe 2,57 % ; port entrant 14,9 % (tournée du 11/11).
+          Le coût d’achat s’entend <b>hors port</b> : le port est compté à part. 0,52 correspond à 0,60 (coût du catalogue, port compris) divisé par 1,149.
+          Le coût fixe par tournée vaut 91,67 € en facture F-skatt, la formule la plus chère (85,09 € en salariée, 76,39 € avec un accord de cotisations ; voir le comparatif de l’acheteuse).
+          Un champ facultatif laissé vide devient un poste « non modélisé ».
+        </p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 6 }}>
-          {Object.keys(h).map(k => <label key={k} style={{ fontSize: 12 }}>{k}<br /><input style={{ ...champ, width: '100%' }} value={h[k]} onChange={e => setH({ ...h, [k]: e.target.value })} /></label>)}
+          {Object.keys(h).map(k => <label key={k} style={{ fontSize: 12 }}>{LIBELLES_SIMULATION[k] || k}<br /><input style={{ ...champ, width: '100%' }} value={h[k]} onChange={e => setH({ ...h, [k]: e.target.value })} /></label>)}
         </div>
         <button style={{ ...boutonPlein, marginTop: 8 }} onClick={simuler}>Simuler</button>
         {sim && (

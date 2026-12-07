@@ -47,7 +47,8 @@ test('S12 : rémunérer la personne qui achète en Suède, trois formules', () =
   // Accord de cotisations : la boutique paie moins, la personne touche moins.
   assert.equal(avt.coutTourneeSek, 825);
   assert.equal(avt.netTourneeSek, 581);
-  assert.ok(sal.aConfirmer.includes('arbetsgivaravgifter_utlandsk'), 'taux employeur étranger à confirmer');
+  // 18,80 % confirmé pour 2026 par le contre-audit du 7/12 (31,42 − 12,62).
+  assert.deepEqual(sal.aConfirmer, []);
   assert.deepEqual(fs.aConfirmer, []);
   for (const r of [fs, sal, avt]) assert.ok(r.obligations.length >= 3);
   // Frais remboursés sur justificatif : jamais dans l'assiette des cotisations.
@@ -87,7 +88,7 @@ test('S13 : rémunérer l’acheteuse et objectif 25 000 € calculés sans fait
   const r = dir.repondre('remunerer_acheteuse', [fait(1, 'tresorerie.disponible_prudent', 250000, 'estime')]);
   assert.match(r.texte, /Facture F-skatt : 91,7 €/, '990 kr ÷ 10,8');
   assert.match(r.texte, /Salariée.*85,1 €.*675 kr nets/);
-  assert.match(r.texte, /arbetsgivaravgifter_utlandsk/);
+  assert.doesNotMatch(r.texte, /à confirmer/, 'taux employeur étranger confirmé');
   assert.match(r.texte, /comptable ou Skatteverket/);
   assert.deepEqual(r.faits, [1]);
   const o = dir.repondre('objectif_25k', [fait(2, 'ventes.ca.mois_precedent', 312000)]);
@@ -126,7 +127,8 @@ test('S12 : port entrant et coût fixe des tournées comptés, ou déclarés « 
   assert.equal(sans.logistiqueEntranteMois, null);
   assert.ok(sans.nonModelise.some(x => /port Suède/.test(x)) && sans.nonModelise.some(x => /tournées/.test(x)));
   const avec = sim.simuler(5000, { ...h, tauxPortEntrant: 0.149, coutFixeTourneeEur: 76.39 }, sim.REGLES_2026, '2026-12-07');
-  // 5 000 € × 0,36 = 1 800 € d'achats → 3 tournées de 750 € ; port 268,20 € + 3 × 76,39 €.
+  // tauxAchat est HORS port (contre-audit N2 du 7/12) : le port n'est compté qu'ici, une fois.
+  // 5 000 € × 0,36 = 1 800 € de marchandises → 3 tournées de 750 € ; port 268,20 € + 3 × 76,39 €.
   assert.equal(avec.tourneesMois, 3);
   assert.equal(avec.logistiqueEntranteMois, 497.37);
   assert.equal(Math.round((sans.margeContributiveMois - avec.margeContributiveMois) * 100) / 100, 497.37);
