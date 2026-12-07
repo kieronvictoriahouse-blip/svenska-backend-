@@ -23,6 +23,9 @@ async function sources(maintenant: Date): Promise<SourcesRentabilite> {
   return s;
 }
 
+/** Clés d'agrégats de /api/admin/paniers autorisées vers un assistant (liste fixée avec Conversion). */
+export const CLES_PANIERS = ['genere_le', 'heures', 'seuil', 'maintenant', 'periode', 'historique', 'commandes'] as const;
+
 const eur = (minor: number | null | undefined) => (minor === null || minor === undefined ? null : Math.round(minor) / 100);
 
 export const outilsConversion: Outil[] = [
@@ -38,7 +41,7 @@ export const outilsConversion: Outil[] = [
       if ((a.du === undefined) !== (a.au === undefined)) throw new ErreurOutil('Donner du ET au, ou aucun des deux (30 derniers jours).');
       // La route lit `to` comme borne exclue : « au » inclus = lendemain exclu.
       const d = await viaRoute(ctx, routeIntelligence, { chemin: '/api/admin/conversion-intelligence', query: { from: a.du, to: a.au ? ajouterJours(a.au, 1) : undefined } });
-      return { donnees: d, statut_donnees: 'reel', sources: ['public.orders', 'conversion_lire_cohorte', 'route /api/admin/conversion-intelligence'] };
+      return { donnees: d, statut_donnees: 'reel', sources: ['lecture partagée Conversion (lireSyntheseConversion)', 'route /api/admin/conversion-intelligence'] };
     },
   },
   {
@@ -51,8 +54,10 @@ export const outilsConversion: Outil[] = [
     entree: S.objet({ jours: S.entier('Période en jours', 1, 90, 7) }),
     async executer(ctx, a) {
       const d = await viaRoute(ctx, routePaniers, { chemin: '/api/admin/paniers', query: { h: a.jours * 24 } });
-      // Minimisation : le détail panier par panier reste à l'écran du back-office.
-      const { direct: _d, paniers: _p, ...agregats } = d || {};
+      // Minimisation par liste blanche (condition C3 de Conversion) : seules ces clés
+      // d'agrégats sortent ; toute clé ajoutée plus tard à la route reste à l'écran.
+      const agregats: Record<string, unknown> = {};
+      for (const k of CLES_PANIERS) if (d && k in d) agregats[k] = d[k];
       return {
         donnees: agregats,
         statut_donnees: 'reel', sources: ['paniers_mesure_resume_v1', 'paniers_mesure_periode_v1', 'paniers_commandes_jour_v1'],
