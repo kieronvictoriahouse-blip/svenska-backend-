@@ -89,7 +89,10 @@ test('verdict : refus par défaut dès qu\'un élément manque', () => {
   const manquants = (c, s) => { const v = G.evaluerRentabilite(c, s); assert.equal(v.ok, false); assert.equal(v.motif, 'couts_manquants'); return v.manquants; };
   assert.deepEqual(manquants(retrait(), sources({ frais: null })), ['fraisPaiement']);
   assert.deepEqual(manquants(retrait(), sources({ produits: new Map() })), ['marchandises']);
-  assert.deepEqual(manquants(retrait({ lignes: [{ productId: idBox, quantite: 1, prixUnitaireMinor: 1200 }] }), sources()), ['marchandises']);
+  // Box : depuis Supply a2c0872, son coût catalogue (somme des articles + emballage) est lu ;
+  // 1100 − (900 + 20 + 50 + 42 + 136 + 10) = −58 → sous le plancher, plus « manquant ».
+  const box = G.evaluerRentabilite(retrait({ lignes: [{ productId: idBox, quantite: 1, prixUnitaireMinor: 1200 }] }), sources());
+  assert.deepEqual([box.ok, box.motif, box.contributionMinor], [false, 'sous_plancher', -58]);
   assert.deepEqual(manquants(retrait(), sources({ reglages: { ...sources().reglages, preparationMinor: null } })), ['preparation']);
   assert.deepEqual(manquants(retrait(), sources({ reglages: { ...sources().reglages, tauxCotisations: null } })), ['cotisations']);
   // Envoi sans historique de transport pour ce mode : refus.
@@ -166,6 +169,17 @@ test('sources : lecture seule des tables de Supply, mêmes réglages, échantill
   assert.equal(s.franchiseTva, true);
   assert.ok(Math.abs(s.reglages.tauxCotisations - 0.124) < 1e-9);
   assert.equal(s.reglages.preparationMinor, 50);
+  // Hypothèses provisoires de S06 (appliquées sauf refus) : jamais pour une offre sans confirmation explicite.
+  assert.deepEqual([s.reglages.hypotheseTempsTitulaire, s.reglages.hypotheseAucunAutreVariable], [false, false], 'paramètre absent');
+  const hypotheses = async (valeur) => {
+    lignes.parametres = lignes.parametres.filter(p => p.cle !== 'economie.hypotheses').concat([{ cle: 'economie.hypotheses', valeur }]);
+    const r = (await S.chargerSourcesRentabilite('sc', new Date('2026-12-07T12:00:00Z'))).reglages;
+    return [r.hypotheseTempsTitulaire, r.hypotheseAucunAutreVariable];
+  };
+  assert.deepEqual(await hypotheses({}), [false, false], 'non confirmées');
+  assert.deepEqual(await hypotheses({ temps_titulaire_non_compte: 'oui', aucun_autre_cout_variable: 1 }), [false, false], 'true seulement');
+  assert.deepEqual(await hypotheses({ temps_titulaire_non_compte: true, aucun_autre_cout_variable: false }), [true, false]);
+  assert.deepEqual(await hypotheses({ temps_titulaire_non_compte: true, aucun_autre_cout_variable: true }), [true, true]);
   assert.deepEqual(s.produits.get(idA), { cout: 3, lot: false, categorieId: null, fournisseurId: null });
   assert.equal(s.produits.get(idBox).lot, true);
   // 12 envois en relais à 4,00 … 5,10 € : quantile 90 % = 11ᵉ valeur = 5,00 €.

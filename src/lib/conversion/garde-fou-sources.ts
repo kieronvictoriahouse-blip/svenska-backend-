@@ -54,11 +54,18 @@ export async function chargerSourcesRentabilite(boutique: string, maintenant: Da
     categorieId: p.category_id || null, fournisseurId: null,
   }]));
   const { plancherMinor, tauxMin } = lireReglageGardeFou(params['conversion.garde_fou_rentabilite']);
+  // S06 applique ses hypothèses provisoires sauf refus explicite ; une offre engage
+  // de l'argent : seules les hypothèses confirmées par le titulaire (true) comptent.
+  const hyp = params['economie.hypotheses'] || {};
 
   return {
     devise: 'EUR',
     produits,
-    reglages: reglagesEconomie(params),
+    reglages: {
+      ...reglagesEconomie(params),
+      hypotheseTempsTitulaire: hyp.temps_titulaire_non_compte === true,
+      hypotheseAucunAutreVariable: hyp.aucun_autre_cout_variable === true,
+    },
     // Même lecture que S06 : franchise sauf réglage explicitement à false.
     franchiseTva: params['fiscal.franchise_tva'] !== false,
     transport: transportParMode(envois),
