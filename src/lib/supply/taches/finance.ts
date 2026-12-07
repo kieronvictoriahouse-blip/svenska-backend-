@@ -70,6 +70,13 @@ async function commandesRemboursees(boutique: string, depuis: string): Promise<M
   return new Map(lignes.filter((o: any) => o.order_number).map((o: any) => [o.order_number, o]));
 }
 
+function historiqueRemboursements(refunds: unknown): Array<{ date?: string; amount?: number; order_modified?: boolean }> {
+  try {
+    const h = typeof refunds === 'string' ? JSON.parse(refunds) : refunds;
+    return Array.isArray(h) ? h.filter(x => x && typeof x === 'object') : [];
+  } catch { return []; }
+}
+
 const ventesRetenues = (c: Commande[]): VenteRetenue[] => c.filter(o => o.order_number).map(o => ({ numero: o.order_number, canal: o.canal, totalMinor: versMinor(o.total) }));
 
 async function facturesCaisse(depuis: string, jusqua: string): Promise<FactureCaisse[]> {
@@ -216,8 +223,10 @@ const tresorerie: Tache = async (ctx) => {
   const [params, commandes, horsStats, rembourses, soldeStripe, classes, produits, releveImporte, banque] = await Promise.all([
     lireParametres(ctx.boutique),
     commandesPayees(ctx.boutique, debut90 < moisPrecedent(auj) ? debut90 : moisPrecedent(auj), auj),
-    commandesHorsStats(ctx.boutique, moisPrecedent(auj)),
-    commandesRemboursees(ctx.boutique, ajouterJours(moisPrecedent(auj), -3)),
+    // Même fenêtre que les commandes payées : un remboursement de ce mois sur une commande plus ancienne compte (N7).
+    commandesHorsStats(ctx.boutique, debut90 < moisPrecedent(auj) ? debut90 : moisPrecedent(auj)),
+    // Lu par date de création : 30 jours de marge pour une commande créée bien avant son paiement.
+    commandesRemboursees(ctx.boutique, ajouterJours(debut90 < moisPrecedent(auj) ? debut90 : moisPrecedent(auj), -30)),
     soldeStripeAu(ajouterJours(auj, 1)),
     classesStockees(ctx.boutique, ajouterJours(auj, -90)),
     toutLire((de, a) => supabaseAdmin.from('products').select('id, price, cost_price, stock, track_stock').eq('boutique_id', ctx.boutique).order('id').range(de, a), 'produits'),
@@ -226,19 +235,35 @@ const tresorerie: Tache = async (ctx) => {
   ]);
   const taux = params['cotisations.taux'] || {};
   const tauxCotisations = (Number(taux.urssaf) || 0) + (Number(taux.cfp) || 0);
-  /* Assiette URSSAF (estimée, C) : net encaissé de chaque commande comptée (payées, y compris celles
-     exclues des statistiques). Un remboursement ne compte que pour SA commande, et une seule fois
-     (contre-audit N1 du 7/12) :
-     · commande modifiée : le remboursement order_modified est déjà dans orders.total (netEurCommande) ;
+  /* Assiette URSSAF (estimée, C), en recettes encaissées : chaque commande comptée (payées, y compris
+     celles exclues des statistiques) entre au mois de son paiement pour ce qui a été encaissé, et
+     chaque remboursement est retiré au mois où il a été fait (contre-audits N1 et N7 du 7/12) :
+     · commande modifiée : le remboursement order_modified, déjà retiré de orders.total, est rajouté
+       à l'encaissé d'origine puis retiré à sa date, une seule fois ;
      · commande annulée puis remboursée : hors assiette, son remboursement aussi.
-     Non comptés : virements B2B hors commande. Un remboursement Stripe sans commande n'est plus
-     retiré (sens prudent : provision plus haute). */
-  const netCommande = (o: Commande) => {
+     Sans historique daté et cohérent (ou hors euro) : règle de la boutique (netEurCommande), au mois
+     de la commande. Non comptés : virements B2B hors commande. Un remboursement Stripe sans commande
+     n'est pas retiré (sens prudent : provision plus haute). */
+  const assiette = new Map<string, number>();
+  const ajouter = (m: string, eur: number) => assiette.set(m, (assiette.get(m) || 0) + eur);
+  for (const o of [...commandes, ...horsStats]) {
     const r = rembourses.get(o.order_number);
-    const n = r ? netEurCommande(r) : null;
-    return n === null ? o.total : n;
-  };
-  const caMois = (m: string) => Math.max(0, versMinor([...commandes, ...horsStats].filter(o => mois(o.jour) === m).reduce((s, o) => s + netCommande(o), 0)));
+    if (!r) { ajouter(mois(o.jour), o.total); continue; }
+    const hist = historiqueRemboursements(r.refunds);
+    const deja = hist.filter(x => x.order_modified).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    const autres = hist.filter(x => !x.order_modified).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    const coherent = String(r.currency || 'EUR').toUpperCase() === 'EUR' && hist.length > 0
+      && hist.every(x => typeof x.date === 'string' && /^\d{4}-\d{2}/.test(x.date))
+      && Math.abs((Number(r.refunded_amount) || 0) - deja - autres) < 0.01;
+    if (!coherent) {
+      const n = netEurCommande(r);
+      ajouter(mois(o.jour), n === null ? o.total : n);
+      continue;
+    }
+    ajouter(mois(o.jour), (Number(r.total) || 0) + deja);
+    for (const x of hist) ajouter(mois(String(x.date).slice(0, 10)), -(Number(x.amount) || 0));
+  }
+  const caMois = (m: string) => Math.max(0, versMinor(assiette.get(m) || 0));
   const precedent = mois(moisPrecedent(auj));
   // Paiements déjà faits : lus dans le relevé importé (paiement en M → CA de M − 1) ; une saisie du titulaire
   // (cotisations.urssaf_payees) pour un mois l'emporte sur la banque.

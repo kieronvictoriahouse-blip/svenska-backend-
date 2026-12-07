@@ -36,12 +36,17 @@ function executer(sc) {
   const base = { schema: (s) => ({ from: (t) => from(s + '.' + t) }), from: (t) => from('public.' + t) };
   const { TACHES_SUPPLY_FINANCE } = chargerTs('src/lib/supply/taches/finance.ts', {
     '@/lib/supabase': { supabaseAdmin: base },
+    // lib/system-events.ts (via lib/seuil-ue.ts) l'importe en relatif : sans cette doublure, le fichier
+    // lancé seul (node --test) créerait un vrai client Supabase et échouerait faute d'URL.
+    './supabase': { supabaseAdmin: base },
     '@/lib/odoo/stripe-mouvements': { soldeStripeAu: async () => 0, lireMouvementsStripe: async () => [] },
   });
   return TACHES_SUPPLY_FINANCE['supply.tresorerie']({ boutique: 'sc', maintenant: new Date(sc.maintenant), simulation: false, echeance: Date.now() + 60000, cursor: null })
     .then(r => {
       const inst = ecrits.find(e => e.table === 'supply.tresorerie_instantanes').ligne;
-      return { r, inst, provision: inst.composantes.find(c => /URSSAF/.test(c.libelle)).minor };
+      const flux = ecrits.filter(e => e.table === 'supply.flux_prevus').flatMap(e => e.ligne);
+      const urssaf = Object.fromEntries(flux.filter(f => /^URSSAF \d{4}-\d{2}$/.test(f.libelle)).map(f => [f.libelle.slice(7), f.montant_minor]));
+      return { r, inst, urssaf, provision: inst.composantes.find(c => /URSSAF/.test(c.libelle)).minor };
     });
 }
 
@@ -79,6 +84,42 @@ test('N1 : commande annulée puis remboursée, hors assiette avec son remboursem
     remboursees: [{ id: 3, order_number: 'SD-0003', total: 25, refunded_amount: 25, refunds: [{ amount: 25 }], status: 'cancelled', currency: 'EUR' }],
   });
   assert.equal(provision, 620, '50 € × 12,4 % (et non 25 €)');
+});
+
+test('N1 et N7 : historique daté, commande modifiée, déduit une seule fois au mois du remboursement', async () => {
+  const { provision, urssaf } = await executer({
+    maintenant: '2026-12-06T06:00:00Z',
+    payees: [{ id: 2, order_number: 'SD-0002', jour: '2026-11-10', total: 30, canal: 'web' }],
+    remboursees: [{ id: 2, order_number: 'SD-0002', total: 30, refunded_amount: 10,
+      refunds: [{ date: '2026-11-12T10:00:00Z', amount: 10, order_modified: true }], status: 'paid', currency: 'EUR' }],
+  });
+  assert.equal(provision, 372, '40 € encaissés − 10 € rendus en novembre');
+  assert.deepEqual(urssaf, { '2026-11': -372 });
+});
+
+test('N7 : un remboursement tardif réduit les recettes de SON mois, pas celles de la commande', async () => {
+  const { provision, urssaf } = await executer({
+    maintenant: '2026-12-06T06:00:00Z',
+    payees: [
+      { id: 5, order_number: 'SD-0005', jour: '2026-11-20', total: 50, canal: 'web' },
+      { id: 6, order_number: 'SD-0006', jour: '2026-12-02', total: 30, canal: 'web' },
+    ],
+    remboursees: [{ id: 5, order_number: 'SD-0005', total: 50, refunded_amount: 10,
+      refunds: [{ date: '2026-12-03T09:00:00Z', amount: 10 }], status: 'paid', currency: 'EUR' }],
+  });
+  // Novembre : 50 € × 12,4 % = 6,20 € ; décembre : (30 − 10) € × 12,4 % = 2,48 €.
+  assert.deepEqual(urssaf, { '2026-11': -620, '2026-12': -248 });
+  assert.equal(provision, 868, 'le total ne change pas, seul le mois change');
+});
+
+test('N1 : remboursement total, au même mois : assiette nulle', async () => {
+  const { provision } = await executer({
+    maintenant: '2026-12-06T06:00:00Z',
+    payees: [{ id: 7, order_number: 'SD-0007', jour: '2026-11-08', total: 45, canal: 'web' }],
+    remboursees: [{ id: 7, order_number: 'SD-0007', total: 45, refunded_amount: 45,
+      refunds: [{ date: '2026-11-09T09:00:00Z', amount: 45 }], status: 'refunded', currency: 'EUR' }],
+  });
+  assert.equal(provision, 0);
 });
 
 test('N3 : le jour de l’échéance URSSAF, la projection la retire bien', async () => {
