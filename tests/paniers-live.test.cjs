@@ -117,8 +117,17 @@ test('assembler : double clic sur « Payer » fusionné, détail sous accord jam
   // Panier sous accord resté « ouvert » mais suivi d'une commande au même contenu : caché.
   const ouvert = lib.depuisOperationnel(op({ lignes: { p1: { q: 2, p: 2.9 }, p2: { q: 1, p: 6.6 } }, modifie_le: il_y_a(10) }), () => ({ nom: 'x', photo: null }));
   assert.deepEqual(lib.assembler([ouvert], [c({ created_at: il_y_a(8) })]).map(p => p.source), ['commande']);
-  // Commande antérieure au dernier mouvement, ou autre contenu : le panier reste.
+  // Commande antérieure au dernier mouvement : le panier reste.
   assert.equal(lib.assembler([ouvert], [c({ created_at: il_y_a(30) })]).length, 2);
+  // Visiteur revenu payer 2 h 30 plus tard : caché aussi (fenêtre de 3 h).
+  const ancien = { ...ouvert, updated_at: il_y_a(160) };
+  assert.deepEqual(lib.assembler([ancien], [c({ created_at: il_y_a(10) })]).map(p => p.source), ['commande']);
+  // Deux variantes d'un même produit dans la commande = la quantité du panier.
+  const variantes = c({ lines: [
+    { qty: 1, name: 'Daim (a)', price: 2.9, product_id: 'p1', variant: 'a' }, { qty: 1, name: 'Daim (b)', price: 2.9, product_id: 'p1', variant: 'b' },
+    { qty: 1, name: 'Kexchoklad', price: 6.6, product_id: 'p2' },
+  ] });
+  assert.equal(lib.signature(variantes), lib.signature(ouvert));
   // Panier sous accord au paiement : toujours remplacé par sa commande.
   assert.equal(lib.assembler([{ ...ouvert, statut: 'paiement' }], []).length, 0);
 });

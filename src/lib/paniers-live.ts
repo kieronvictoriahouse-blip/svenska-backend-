@@ -157,7 +157,10 @@ export function chiffres(paniers: PanierLive[], maintenant: number) {
 /** Empreinte d'un panier : articles payants (les cadeaux à 0 € sont ajoutés
  *  à la commande, pas au panier) et quantités, triés. Aucune identité. */
 export function signature(p: PanierLive): string {
-  return p.items.filter(a => a.price > 0).map(a => `${a.id}:${a.qty}`).sort().join('|');
+  // Quantités additionnées par produit : deux variantes d'un même produit = une ligne du panier.
+  const q: Record<string, number> = {};
+  for (const a of p.items) if (a.price > 0) q[a.id] = (q[a.id] || 0) + a.qty;
+  return Object.entries(q).map(([id, n]) => `${id}:${n}`).sort().join('|');
 }
 
 const TROIS_HEURES = 180 * MIN;
@@ -165,9 +168,10 @@ const TROIS_HEURES = 180 * MIN;
 /** Assemble ce que l'écran montre (contre-audit Conversion du 7/12) :
  *  - un panier sous accord au paiement est remplacé par sa commande ;
  *  - un panier sous accord encore « ouvert » disparaît aussi si une commande
- *    au même contenu a été créée dans les 35 min qui suivent son dernier
- *    mouvement (la vitrine n'a pas pu le passer « au paiement ») : jamais
- *    le détail sous accord à côté d'une commande ;
+ *    au même contenu a été créée dans les 3 h qui suivent son dernier
+ *    mouvement (la vitrine n'a pas pu le passer « au paiement », ou le
+ *    visiteur est revenu payer plus tard) : jamais le détail sous accord à
+ *    côté d'une commande ;
  *  - un brouillon non payé suivi, dans les 3 h, d'une autre commande au
  *    même contenu est un double clic sur « Payer » (sans tentative, chaque
  *    clic crée un brouillon) : on ne garde que le dernier.
@@ -183,7 +187,7 @@ export function assembler(accord: PanierLive[], commandes: PanierLive[]): Panier
     if (p.statut === 'paiement') return false;
     const s = signature(p);
     const t = Date.parse(p.updated_at);
-    return !s || !empreintes.some(x => x.s === s && x.t >= t && x.t - t <= 35 * MIN);
+    return !s || !empreintes.some(x => x.s === s && x.t >= t && x.t - t <= TROIS_HEURES);
   });
   return trier([...acc, ...cmd]);
 }
