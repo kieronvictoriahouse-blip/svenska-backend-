@@ -43,8 +43,12 @@ test('Conversion : interrupteurs commerciaux journalisés', async t => {
   });
 
   await t.test('journal : une ligne par changement réel, avec l’état d’avant', async () => {
-    await db.query(`UPDATE public.conversion_interrupteurs SET actif = true, motif = 'Branchement de la lecture Growth', decision = 'go', modifie_par = 'titulaire', modifie_le = now()
-                     WHERE boutique_id = 'sc' AND code = 'lecture_growth'`);
+    // Une date envoyée par l'application (ici antidatée) est remplacée par l'heure de la base.
+    await db.query(`UPDATE public.conversion_interrupteurs SET actif = true, motif = 'Branchement de la lecture Growth', decision = 'go', modifie_par = 'titulaire',
+                           modifie_le = '2020-01-01T00:00:00Z' WHERE boutique_id = 'sc' AND code = 'lecture_growth'`);
+    const recent = `> now() - interval '1 hour'`;
+    assert.equal((await valeur(db, `SELECT modifie_le ${recent} AS ok FROM public.conversion_interrupteurs WHERE code = 'lecture_growth'`)).ok, true, 'interrupteur : heure de la base');
+    assert.equal((await valeur(db, `SELECT bool_and(le ${recent}) AS ok FROM public.conversion_interrupteurs_journal`)).ok, true, 'journal : jamais antidaté');
     await db.query(`UPDATE public.conversion_interrupteurs SET modifie_le = now() WHERE code = 'lecture_growth'`);
     await db.query(`UPDATE public.conversion_interrupteurs SET actif = false, motif = NULL, decision = NULL, modifie_par = 'titulaire' WHERE code = 'lecture_growth'`);
     const j = (await db.query(`SELECT code, actif, avant, motif, decision, par FROM public.conversion_interrupteurs_journal ORDER BY id`)).rows;

@@ -78,6 +78,22 @@ CREATE TRIGGER conversion_interrupteurs_journal
   AFTER INSERT OR UPDATE ON public.conversion_interrupteurs
   FOR EACH ROW EXECUTE FUNCTION public.conversion_interrupteurs_journaliser();
 
+-- L'heure vient de la base, jamais de l'application : une écriture ne peut
+-- pas être antidatée, ni sur l'interrupteur ni dans le journal (contre-audit
+-- Supply n° 2 du 07/12/2026).
+CREATE OR REPLACE FUNCTION public.conversion_interrupteurs_horodater()
+RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+  NEW.modifie_le := now();
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.conversion_interrupteurs_horodater() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS conversion_interrupteurs_horodatage ON public.conversion_interrupteurs;
+CREATE TRIGGER conversion_interrupteurs_horodatage
+  BEFORE INSERT OR UPDATE ON public.conversion_interrupteurs
+  FOR EACH ROW EXECUTE FUNCTION public.conversion_interrupteurs_horodater();
+
 -- Un interrupteur ne s'efface pas : on l'éteint (le journal garde l'historique).
 CREATE OR REPLACE FUNCTION public.conversion_interrupteurs_immuable()
 RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
