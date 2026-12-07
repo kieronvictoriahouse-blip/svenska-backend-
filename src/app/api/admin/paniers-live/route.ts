@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { BOUTIQUE_DEFAUT } from '@/lib/boutique';
-import { COLONNES_COMMANDE, chiffres, depuisCommande, depuisOperationnel, trier, type Fiche, type PanierLive } from '@/lib/paniers-live';
+import { COLONNES_COMMANDE, anonymes, assembler, chiffres, depuisCommande, depuisOperationnel, type Fiche, type PanierLive } from '@/lib/paniers-live';
 
 export const dynamic = 'force-dynamic';
 
@@ -68,20 +68,20 @@ export async function GET(req: NextRequest) {
 
   /* Un panier sous accord arrivé à « Payer » n'est plus montré : sa commande
      le remplace. Cela évite de rapprocher à l'œil le détail sous accord (ses
-     hésitations) d'une commande, donc d'une identité. */
-  const paniers: PanierLive[] = trier([
-    ...lignesOps.filter(o => o.statut !== 'paiement').map(o => depuisOperationnel(o, fiche)).filter(p => p.items.length),
-    ...((commandes.error ? [] : commandes.data || []) as any[]).map(depuisCommande).filter((p): p is PanierLive => !!p && p.items.length > 0),
-  ]);
+     hésitations) d'une commande, donc d'une identité. Règles : assembler(). */
+  const paniers: PanierLive[] = assembler(
+    lignesOps.map(o => depuisOperationnel(o, fiche)).filter(p => p.items.length),
+    ((commandes.error ? [] : commandes.data || []) as any[]).map(depuisCommande).filter((p): p is PanierLive => !!p && p.items.length > 0),
+  );
 
-  const m = (resume.error ? null : resume.data) as any;
+  const mode = bases.length === 2 ? 'tous' : bases.length ? 'accord' : 'off';
   return NextResponse.json({
     genere_le: new Date(maintenant).toISOString(),
     heures: h,
-    mode: bases.length === 2 ? 'tous' : bases.length ? 'accord' : 'off',
+    mode,
     chiffres: chiffres(paniers, maintenant),
-    // Tous les visiteurs, sans détail (mesure anonyme exemptée) : ouverts depuis moins de 35 min, et en sommeil.
-    anonymes: m ? { ouverts: Number(m.actifs) || 0, en_sommeil: Number(m.en_sommeil) || 0 } : null,
+    // Mesure anonyme exemptée, sans détail : ouverts depuis moins de 35 min, en sommeil sur 30 jours.
+    anonymes: anonymes(resume.error ? null : (resume.data as any), lignesOps, mode, maintenant),
     erreurs: [ops.error && 'paniers sous accord', commandes.error && 'commandes', resume.error && 'compteurs anonymes'].filter(Boolean),
     paniers,
   });

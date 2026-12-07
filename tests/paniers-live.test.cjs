@@ -10,11 +10,13 @@ const MIN = 60_000;
 const T0 = Date.parse('2026-12-07T12:00:00Z');
 const il_y_a = (min) => new Date(T0 - min * MIN).toISOString();
 
+/* Brouillon tel que /api/checkout l'écrit en production (contre-audit
+   Conversion du 7/12) : ni tentative ni jeton Snipcart, la langue seule. */
 const commandeWeb = (o = {}) => ({
   order_number: 'SD-0400', status: 'pending', total: 12.4, currency: 'EUR', total_eur: null,
-  lines: [{ qty: 2, name: 'Daim', price: 2.9, image_url: '/img/daim.jpg', product_id: 'p1' }, { qty: 1, name: 'Kexchoklad', price: 6.6 }],
+  lines: [{ qty: 2, name: 'Daim', price: 2.9, image_url: '/img/daim.jpg', product_id: 'p1' }, { qty: 1, name: 'Kexchoklad', price: 6.6, product_id: 'p2' }],
   lang: 'en', created_at: il_y_a(3), notes: null, is_test: false, exclude_from_stats: false,
-  conversion_attempt_id: 'a1', snipcart_token: null, ...o,
+  conversion_attempt_id: null, snipcart_token: null, ...o,
 });
 
 const op = (o = {}) => ({
@@ -46,9 +48,18 @@ test('commandes : seulement le web passé par « Payer », sans identité du cli
   assert.equal(lib.depuisCommande(commandeWeb({ is_test: true })), null, 'essai exclu');
   assert.equal(lib.depuisCommande(commandeWeb({ exclude_from_stats: true })), null);
   assert.equal(lib.depuisCommande(commandeWeb({ status: 'cancelled' })), null, 'brouillon annulé exclu');
-  assert.equal(lib.depuisCommande(commandeWeb({ conversion_attempt_id: null })), null, 'hors « Payer » exclu');
-  assert.equal(lib.depuisCommande(commandeWeb({ notes: '[CAISSE] QR code' })), null, 'caisse exclue');
+  assert.ok(lib.depuisCommande(commandeWeb()), 'brouillon de production (langue seule) gardé');
+  assert.ok(lib.depuisCommande(commandeWeb({ status: 'paid' })), 'commande payée de production gardée');
+  assert.equal(lib.depuisCommande(commandeWeb({ lang: null })), null, 'saisie manuelle (sans langue) exclue');
+  assert.equal(lib.depuisCommande(commandeWeb({ lang: 'fr', notes: '[CAISSE] QR code' })), null, 'caisse exclue, même avec une langue');
+  assert.equal(lib.depuisCommande(commandeWeb({ lang: 'fr', notes: '[CAISSE] Carte sans contact (Tap to Pay) · ticket 4' })), null);
+  assert.ok(lib.depuisCommande(commandeWeb({ lang: null, conversion_attempt_id: 'a1' })), 'ancienne commande avec tentative gardée');
+  assert.ok(lib.depuisCommande(commandeWeb({ lang: null, snipcart_token: 'tok' })), 'ancienne commande Snipcart gardée');
+  const enTexte = lib.depuisCommande(commandeWeb({ lines: JSON.stringify([{ qty: 1, name: 'Daim', price: 2.9, product_id: 'p1' }]) }));
+  assert.equal(enTexte.nb, 1, 'lignes enregistrées en texte JSON relues');
+  assert.equal(lib.depuisCommande(commandeWeb({ lang: null, lines: JSON.stringify([{ qty: 1, name: 'Daim', price: 2.9 }]) })), null, 'texte JSON sans langue : toujours exclu');
   const p = lib.depuisCommande(commandeWeb({ customer_name: 'X', customer_email: 'x@example.com', customer_phone: '0600000000' }));
+  assert.ok(p);
   assert.equal(p.ref, 'SD-0400');
   assert.equal(p.nb, 3);
   assert.equal(p.items[0].price, 2.9, 'prix unitaire gardé');
@@ -81,6 +92,46 @@ test('chiffres : un panier sous accord au paiement n’est pas compté deux fois
   assert.equal(k.paiement, 3);
   assert.equal(k.payes, 1);
   assert.equal(k.enJeu, 5.8 + 9 + 7, 'ouvert + commande en attente + abandonnée ; le panier au paiement est déjà sa commande');
+});
+
+test('assembler : double clic sur « Payer » fusionné, détail sous accord jamais à côté de sa commande', () => {
+  const c = (o) => lib.depuisCommande(commandeWeb(o));
+  // Deux brouillons au même contenu, puis le paiement : on ne garde que le payé.
+  const r1 = lib.assembler([], [
+    c({ order_number: 'SD-0500', status: 'abandoned', created_at: il_y_a(50) }),
+    c({ order_number: 'SD-0501', status: 'abandoned', created_at: il_y_a(40) }),
+    c({ order_number: 'SD-0502', status: 'paid', created_at: il_y_a(30) }),
+  ]);
+  assert.deepEqual(r1.map(p => p.ref), ['SD-0502']);
+  // Contenu différent, ou plus de 3 h d'écart : deux paniers distincts.
+  const r2 = lib.assembler([], [
+    c({ order_number: 'SD-0510', status: 'abandoned', created_at: il_y_a(300) }),
+    c({ order_number: 'SD-0511', status: 'paid', created_at: il_y_a(30) }),
+    c({ order_number: 'SD-0512', status: 'abandoned', created_at: il_y_a(20), lines: [{ qty: 1, name: 'Daim', price: 2.9, product_id: 'p1' }] }),
+  ]);
+  assert.deepEqual(r2.map(p => p.ref).sort(), ['SD-0510', 'SD-0511', 'SD-0512']);
+  // Un cadeau offert (0 €) ajouté à la commande ne change pas l'empreinte.
+  const avecCadeau = c({ lines: [...commandeWeb().lines, { qty: 1, name: 'Cadeau (offert)', price: 0, product_id: 'g1' }] });
+  assert.equal(lib.signature(avecCadeau), lib.signature(c()));
+
+  // Panier sous accord resté « ouvert » mais suivi d'une commande au même contenu : caché.
+  const ouvert = lib.depuisOperationnel(op({ lignes: { p1: { q: 2, p: 2.9 }, p2: { q: 1, p: 6.6 } }, modifie_le: il_y_a(10) }), () => ({ nom: 'x', photo: null }));
+  assert.deepEqual(lib.assembler([ouvert], [c({ created_at: il_y_a(8) })]).map(p => p.source), ['commande']);
+  // Commande antérieure au dernier mouvement, ou autre contenu : le panier reste.
+  assert.equal(lib.assembler([ouvert], [c({ created_at: il_y_a(30) })]).length, 2);
+  // Panier sous accord au paiement : toujours remplacé par sa commande.
+  assert.equal(lib.assembler([{ ...ouvert, statut: 'paiement' }], []).length, 0);
+});
+
+test('anonymes : retrait des paniers sous accord récents (ouverts ou au paiement), portée selon la voie', () => {
+  const resume = { actifs: 5, en_sommeil: 9 };
+  const brut = [
+    { statut: 'ouvert', modifie_le: il_y_a(5) }, { statut: 'paiement', modifie_le: il_y_a(10) }, { statut: 'ouvert', modifie_le: il_y_a(50) },
+  ];
+  assert.deepEqual(lib.anonymes(resume, brut, 'accord', T0), { ouverts: 3, en_sommeil: 9, portee: 'sans_accord' });
+  assert.deepEqual(lib.anonymes(resume, brut, 'off', T0), { ouverts: 5, en_sommeil: 9, portee: 'visiteurs' });
+  assert.deepEqual(lib.anonymes({ actifs: 1 }, brut, 'accord', T0), { ouverts: 0, en_sommeil: 0, portee: 'sans_accord' });
+  assert.equal(lib.anonymes(null, brut, 'accord', T0), null);
 });
 
 /* Route : base simulée qui note chaque appel. */
@@ -139,7 +190,7 @@ test('route : voie sous accord fermée → aucun panier anonyme lu ; commandes s
   assert.deepEqual(appels.filter(a => a.rpc).map(a => a.rpc), ['paniers_mesure_resume_v1'], 'seule fonction appelée : le résumé anonyme');
   assert.equal(r.paniers.length, 1);
   assert.ok(!JSON.stringify(r).includes('notes'), 'notes jamais renvoyées');
-  assert.deepEqual(r.anonymes, { ouverts: 4, en_sommeil: 2 });
+  assert.deepEqual(r.anonymes, { ouverts: 4, en_sommeil: 2, portee: 'visiteurs' }, 'voie fermée : tous les visiteurs');
 });
 
 test('route : mode « accord » → seulement la base accord ; période bornée à 2 h, 24 h ou 7 jours', async () => {

@@ -96,16 +96,31 @@ export function depuisOperationnel(o: any, fiche: (id: string) => Fiche): Panier
   };
 }
 
-/** Commande web : seulement si c'est un passage par « Payer » (tentative
- *  Conversion ou jeton Snipcart), hors caisse, hors essais, hors brouillons
- *  annulés (doublons d'une même tentative). Sinon null. */
+/** Lignes d'une commande : tableau jsonb, ou texte JSON (caisse, saisie
+ *  manuelle et reprise sans brouillon les enregistrent ainsi). */
+function lignesCommande(v: unknown): any[] {
+  if (Array.isArray(v)) return v;
+  if (typeof v === 'string') {
+    try { const x = JSON.parse(v); return Array.isArray(x) ? x : []; } catch { return []; }
+  }
+  return [];
+}
+
+/** Commande web, c'est-à-dire un passage par « Payer » sur la boutique :
+ *  - la vitrine envoie toujours sa langue à /api/checkout et le brouillon
+ *    la garde ; une commande saisie à la main n'en a pas (contre-audit
+ *    Conversion du 7/12 : en production, ni tentative ni jeton Snipcart
+ *    ne sont écrits, la langue est le seul repère) ;
+ *  - ou, pour les anciennes, tentative Conversion ou jeton Snipcart.
+ *  Hors caisse (marqueur, même avec une langue), hors essais, hors
+ *  brouillons annulés. Sinon null. */
 export function depuisCommande(o: any): PanierLive | null {
   if (!o || o.is_test === true || o.exclude_from_stats === true || o.status === 'cancelled') return null;
-  const web = o.conversion_attempt_id != null || o.snipcart_token != null;
+  const web = o.conversion_attempt_id != null || o.snipcart_token != null || ['fr', 'en', 'sv'].includes(o.lang);
   if (!web || CAISSE.test(String(o.notes || ''))) return null;
-  const lignes = Array.isArray(o.lines) ? o.lines : [];
+  const lignes = lignesCommande(o.lines);
   const items: Article[] = lignes.map((l: any, i: number) => ({
-    id: String(l?.product_id ?? l?.id ?? `l${i}`),
+    id: String(l?.product_id ?? l?.id ?? l?.name ?? `l${i}`),
     qty: Math.max(0, Math.trunc(nombre(l?.qty ?? l?.quantity))),
     name: String(l?.name ?? 'Article'),
     price: nombre(l?.price),
@@ -137,6 +152,61 @@ export function chiffres(paniers: PanierLive[], maintenant: number) {
     .filter(p => (p.commande ? !PAYE.includes(p.commande.status) && p.commande.status !== 'refunded' : p.statut === 'ouvert'))
     .reduce((s, p) => s + p.total, 0);
   return { actifs: actifs.length, total: paniers.length, paiement: paiement.length, payes: payes.length, enJeu: arrondi(enJeu) };
+}
+
+/** Empreinte d'un panier : articles payants (les cadeaux à 0 € sont ajoutés
+ *  à la commande, pas au panier) et quantités, triés. Aucune identité. */
+export function signature(p: PanierLive): string {
+  return p.items.filter(a => a.price > 0).map(a => `${a.id}:${a.qty}`).sort().join('|');
+}
+
+const TROIS_HEURES = 180 * MIN;
+
+/** Assemble ce que l'écran montre (contre-audit Conversion du 7/12) :
+ *  - un panier sous accord au paiement est remplacé par sa commande ;
+ *  - un panier sous accord encore « ouvert » disparaît aussi si une commande
+ *    au même contenu a été créée dans les 35 min qui suivent son dernier
+ *    mouvement (la vitrine n'a pas pu le passer « au paiement ») : jamais
+ *    le détail sous accord à côté d'une commande ;
+ *  - un brouillon non payé suivi, dans les 3 h, d'une autre commande au
+ *    même contenu est un double clic sur « Payer » (sans tentative, chaque
+ *    clic crée un brouillon) : on ne garde que le dernier.
+ *  Deux clients au panier identique dans les 3 h ne comptent alors qu'une
+ *  fois : sous-compte rare, accepté. */
+export function assembler(accord: PanierLive[], commandes: PanierLive[]): PanierLive[] {
+  const empreintes = commandes.map(c => ({ c, s: signature(c), t: Date.parse(c.created_at) }));
+  const cmd = empreintes.filter(({ c, s, t }) => {
+    if (PAYE.includes(c.commande!.status) || c.commande!.status === 'refunded' || !s) return true;
+    return !empreintes.some(x => x.c !== c && x.s === s && x.t > t && x.t - t <= TROIS_HEURES);
+  }).map(x => x.c);
+  const acc = accord.filter(p => {
+    if (p.statut === 'paiement') return false;
+    const s = signature(p);
+    const t = Date.parse(p.updated_at);
+    return !s || !empreintes.some(x => x.s === s && x.t >= t && x.t - t <= 35 * MIN);
+  });
+  return trier([...acc, ...cmd]);
+}
+
+/** Compteurs anonymes de la mesure P1 (tous les visiteurs, sans détail).
+ *  Voie sous accord ouverte : on retire les paniers sous accord vus depuis
+ *  moins de 35 min (ouverts ou au paiement), déjà montrés en détail.
+ *  Voie fermée : rien à retirer, ce sont tous les visiteurs. */
+export function anonymes(
+  resume: { actifs?: unknown; en_sommeil?: unknown } | null,
+  accordBrut: Array<{ statut?: string | null; modifie_le?: string | null }>,
+  mode: 'off' | 'accord' | 'tous',
+  maintenant: number,
+): { ouverts: number; en_sommeil: number; portee: 'visiteurs' | 'sans_accord' } | null {
+  if (!resume) return null;
+  const actifs = Number(resume.actifs) || 0;
+  const recents = mode === 'off' ? 0 : accordBrut.filter(o =>
+    (o.statut === 'ouvert' || o.statut === 'paiement') && maintenant - Date.parse(String(o.modifie_le)) < 35 * MIN).length;
+  return {
+    ouverts: Math.max(0, actifs - recents),
+    en_sommeil: Number(resume.en_sommeil) || 0,
+    portee: mode === 'off' ? 'visiteurs' : 'sans_accord',
+  };
 }
 
 /** Plus récent en tête, comme avant. */

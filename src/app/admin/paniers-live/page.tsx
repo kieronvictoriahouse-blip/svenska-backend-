@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { adminFetch } from '@/lib/auth-client';
 import { T, BADGE, eur } from '@/lib/admin-theme';
 import { etat, type PanierLive } from '@/lib/paniers-live';
@@ -23,7 +23,7 @@ type Reponse = {
   heures: number;
   mode: 'off' | 'accord' | 'tous';
   chiffres: { actifs: number; total: number; paiement: number; payes: number; enJeu: number };
-  anonymes: { ouverts: number; en_sommeil: number } | null;
+  anonymes: { ouverts: number; en_sommeil: number; portee: 'visiteurs' | 'sans_accord' } | null;
   erreurs: string[];
   paniers: PanierLive[];
 };
@@ -95,11 +95,7 @@ export default function PaniersLive() {
 
   const paniers = r?.paniers || [];
   const k = r?.chiffres || { actifs: 0, total: 0, paiement: 0, payes: 0, enJeu: 0 };
-  const anonymes = useMemo(() => {
-    if (!r?.anonymes) return null;
-    const accord = paniers.filter(p => !p.commande && p.statut === 'ouvert' && maintenant - Date.parse(p.updated_at) < 35 * 60000).length;
-    return { ouverts: Math.max(0, r.anonymes.ouverts - accord), en_sommeil: r.anonymes.en_sommeil };
-  }, [r, paniers, maintenant]);
+  const anonymes = r?.anonymes || null;
 
   return (
     <>
@@ -140,9 +136,9 @@ export default function PaniersLive() {
 
       {anonymes && (
         <div className="pc-note">
-          Visiteurs sans accord : {anonymes.ouverts} panier{anonymes.ouverts > 1 ? 's' : ''} ouvert{anonymes.ouverts > 1 ? 's' : ''} en ce moment
-          {anonymes.en_sommeil ? ` et ${anonymes.en_sommeil} en sommeil` : ''}, comptés sans détail.
-          Leur panier apparaît ici dès qu’ils cliquent sur « Payer ».
+          {anonymes.portee === 'visiteurs' ? 'Visiteurs' : 'Visiteurs sans accord'} : {anonymes.ouverts} panier{anonymes.ouverts > 1 ? 's' : ''} ouvert{anonymes.ouverts > 1 ? 's' : ''} en ce moment, comptés sans détail
+          {anonymes.en_sommeil ? ` (et ${anonymes.en_sommeil} en sommeil sur 30 jours, tous visiteurs)` : ''}.
+          Leur panier apparaît ici dès qu’ils cliquent sur « Payer ». Deux clics sur « Payer » pour le même panier ne comptent qu’une fois.
         </div>
       )}
 
