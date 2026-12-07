@@ -180,5 +180,6 @@ test('§ 9 : la route est en lecture seule et gardée', () => {
   assert.match(src, /export async function GET/);
   assert.doesNotMatch(src, /export async function (POST|PUT|PATCH|DELETE)/);
   assert.doesNotMatch(src, /\.(insert|update|upsert|delete|rpc)\(/);
-  assert.ok(src.indexOf('garde(req)') < src.indexOf('supplyDb()'), 'garde avant toute lecture');
+  // Lecture partagée avec le serveur MCP (lib/supply/lecture.ts, lecture seule, vérifiée par lecture.test.cjs).
+  assert.ok(src.indexOf('garde(req)') >= 0 && src.indexOf('garde(req)') < src.indexOf('lireDirection('), 'garde avant toute lecture');
 });
