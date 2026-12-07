@@ -68,12 +68,15 @@ export async function POST(req: NextRequest) {
   const candidats = candidatsSupply(res.produits, res.aujourdhui, joursVente, lancements);
   const prop = proposer(candidats, budget, repartition, minimum);
   const opportunites = candidats.filter(x => x.opportunite === 'lancement_epuise').map(x => x.id);
+  const saisonDe = new Map(candidats.filter(x => x.saison).map(x => [x.id, x.saison as string]));
+  // Lancements de saison déjà passée : écartés du réassort forcé, gardés en note pour le titulaire.
+  const saisonsPassees = Array.from(lancements.values()).filter(l => l.saison?.passee).map(l => ({ product_id: l.product_id, saison: l.saison!.nom }));
 
   const { data: cree, error } = await supplyDb().from('propositions_achat').insert({
     boutique_id: g.boutique, statut: prop.statut,
     budget_minor: prop.budget === null ? null : versMinor(prop.budget), depense_minor: versMinor(prop.depense),
     parametres: { repartition, minimum_tournee_eur: minimum, origine_budget: origine, enveloppes: prop.enveloppes, exclus: prop.exclus.length,
-      lancements_epuises: opportunites.slice(0, 60) },
+      lancements_epuises: opportunites.slice(0, 60), lancements_saison_passee: saisonsPassees.slice(0, 60) },
     motif: prop.motif, decide_par: 'moteur',
   }).select('id').single();
   if (error) return reponse({ error: error.message }, 500);
@@ -95,5 +98,6 @@ export async function POST(req: NextRequest) {
   const noms: Record<string, string> = {};
   for (const a of res.produits) noms[a.id] = a.nom;
   const lancement = new Set(opportunites);
-  return reponse({ ok: true, id: cree.id, ...prop, choix: prop.choix.map(x => ({ ...x, nom: noms[x.id] || x.id, ...(lancement.has(x.id) ? { opportunite: 'lancement_epuise' } : {}) })) }, 201);
+  return reponse({ ok: true, id: cree.id, ...prop, choix: prop.choix.map(x => ({ ...x, nom: noms[x.id] || x.id, ...(lancement.has(x.id) ? { opportunite: 'lancement_epuise' } : {}),
+    ...(saisonDe.has(x.id) ? { saison: saisonDe.get(x.id) } : {}) })) }, 201);
 }

@@ -34,7 +34,9 @@ export function enveloppeDe(a: Pick<AnalyseProduit, 'unites_90j' | 'cree_le'>, a
 }
 
 /** Premier lot d'un produit vendu à 100 % en 14 jours d'exposition ou moins (S01, fait stock.lancements_epuises). */
-export type LancementEpuise = { product_id: string; quantite: number; joursExposes: number; plancherJour: number };
+export type LancementEpuise = { product_id: string; quantite: number; joursExposes: number; plancherJour: number;
+  /** Saison du produit (calendrier) : passée → plus de réassort forcé, PIE décide seule (revue Growth du 7/12, L4). */
+  saison?: { code: string; nom: string; pic: string; passee: boolean } | null };
 
 /**
  * Mission du titulaire du 7/12, § 5 : « un produit nouvellement référencé et rapidement épuisé
@@ -50,11 +52,13 @@ export function candidatsSupply(produits: AnalyseProduit[], aujourdhui: string, 
   for (const a of produits) {
     const l = lancements?.get(a.id);
     const pack = Math.max(1, Math.floor(a.pack) || 1);
-    if (l && (a.quantite.finale > 0 || a.position <= 0)) {
+    // Saison passée (Noël vendu en décembre, proposé en janvier) : pas de réassort forcé ; PIE seule décide.
+    if (l && !l.saison?.passee && (a.quantite.finale > 0 || a.position <= 0)) {
       const plancher = Math.ceil(l.quantite / pack) * pack;
       out.push({ id: a.id, pack: a.pack, coutAchat: a.cout_achat, margeUnit: a.marge_unit,
         moyenne: Math.max(a.prevision.moyenne_horizon, l.quantite), vmr: a.prevision.vmr, position: a.position,
-        qteMax: Math.max(a.quantite.finale, plancher), enveloppe: 'croissance', opportunite: 'lancement_epuise' });
+        qteMax: Math.max(a.quantite.finale, plancher), enveloppe: 'croissance', opportunite: 'lancement_epuise',
+        ...(l.saison ? { saison: l.saison.nom } : {}) });
       continue;
     }
     if (!(a.quantite.finale > 0)) continue;
@@ -71,7 +75,10 @@ export function lancementsDuFait(detail: unknown): Map<string, LancementEpuise> 
   const m = new Map<string, LancementEpuise>();
   for (const x of liste) {
     if (!x || typeof x.product_id !== 'string' || !(Number(x.quantite) > 0)) continue;
-    m.set(x.product_id, { product_id: x.product_id, quantite: Number(x.quantite), joursExposes: Number(x.joursExposes) || 0, plancherJour: Number(x.plancherJour) || 0 });
+    const s = x.saison;
+    const saison = s && typeof s === 'object' && typeof s.code === 'string' && typeof s.pic === 'string'
+      ? { code: s.code, nom: String(s.nom || s.code), pic: s.pic, passee: s.passee === true } : null;
+    m.set(x.product_id, { product_id: x.product_id, quantite: Number(x.quantite), joursExposes: Number(x.joursExposes) || 0, plancherJour: Number(x.plancherJour) || 0, saison });
   }
   return m;
 }

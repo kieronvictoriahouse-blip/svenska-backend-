@@ -36,6 +36,8 @@ export type EntreeDirection = {
   opportunitesMie: Array<{ opportunite_id: string; type: string; sujet: string | null; product_id: string | null; demande_niveau: string | null;
     confiance: number | null; marge_unitaire_estimee_eur: number | null; decision: string | null }> | null;
   moteurs: Array<{ code: string; engine: string; enabled: boolean; last_run_at: string | null; last_status: string | null; last_message: string | null }>;
+  /** Alertes ouvertes de l'orchestrateur (growth.alerts, resolved_at nul : santé de l'infra, tâches en échec ou en retard). */
+  alertes?: Array<{ severity: string; source: string; message: string; opened_at: string }>;
 };
 export type Action = { priorite: 'haute' | 'moyenne' | 'info'; texte: string; ou: string };
 
@@ -129,7 +131,9 @@ export function construireDirection(e: EntreeDirection) {
   // ─── Stock, achats, opportunités
   const rupturesFait = f('stock.ruptures_imminentes');
   const lancementsFait = f('stock.lancements_epuises');
-  const lancements: any[] = lancementsFait && !estPerime(lancementsFait, e.maintenant) && Array.isArray(lancementsFait.detail?.produits) ? lancementsFait.detail.produits : [];
+  const lancementsTous: any[] = lancementsFait && !estPerime(lancementsFait, e.maintenant) && Array.isArray(lancementsFait.detail?.produits) ? lancementsFait.detail.produits : [];
+  // Un lancement dont la saison est passée (Noël en janvier) n'est plus une opportunité de réassort.
+  const lancements = lancementsTous.filter(l => !l?.saison?.passee);
   const mie = e.opportunitesMie === null ? null : e.opportunitesMie
     .filter(o => !o.decision || o.decision === 'a_etudier')
     .sort((a, b) => (NIVEAU[b.demande_niveau || ''] || 0) - (NIVEAU[a.demande_niveau || ''] || 0) || (Number(b.confiance) || 0) - (Number(a.confiance) || 0));
@@ -163,8 +167,16 @@ export function construireDirection(e: EntreeDirection) {
   const hautes = e.anomalies.filter(a => a.gravite === 'haute');
   const perimes = e.faits.filter(x => estPerime(x, e.maintenant)).map(x => x.cle);
 
+  // ─── Alertes ouvertes de l'orchestrateur (infra, tâches) : critiques d'abord
+  const RANG: Record<string, number> = { critique: 0, attention: 1, info: 2 };
+  const alertes = (e.alertes || []).slice().sort((a, b) => (RANG[a.severity] ?? 3) - (RANG[b.severity] ?? 3) || (a.opened_at < b.opened_at ? 1 : -1));
+
   // ─── Actions recommandées : règles fixes, chacune dit d'où elle vient
   const actions: Action[] = [];
+  const critiques = alertes.filter(a => a.severity === 'critique');
+  if (critiques.length) actions.push({ priorite: 'haute', texte: `${critiques.length} alerte(s) critique(s) ouverte(s) : ${critiques.slice(0, 2).map(a => a.message.slice(0, 80)).join(' ; ')}${critiques.length > 2 ? '…' : ''}`, ou: 'Croissance › Vue d’ensemble' });
+  const attention = alertes.filter(a => a.severity === 'attention').length;
+  if (attention) actions.push({ priorite: 'moyenne', texte: `${attention} alerte(s) à surveiller (infra, tâches)`, ou: 'Croissance › Vue d’ensemble' });
   if (moteurs.erreurs) actions.push({ priorite: 'haute', texte: `${moteurs.erreurs} tâche(s) en erreur au dernier passage`, ou: 'Croissance › Vue d’ensemble' });
   if (hautes.length) actions.push({ priorite: 'haute', texte: `${hautes.length} anomalie(s) haute(s) à traiter (${hautes.slice(0, 2).map(a => a.objet).join(' ; ')}${hautes.length > 2 ? '…' : ''})`, ou: 'Supply › Anomalies' });
   const dispo = c('tresorerie.disponible_prudent');
@@ -208,10 +220,12 @@ export function construireDirection(e: EntreeDirection) {
       mieAbsente: mie === null,
     },
     aDevelopper: {
-      lancements: lancements.slice(0, 6).map(l => ({ product_id: l.product_id, nom: l.nom ?? null, quantite: l.quantite, jours: l.joursExposes, parJour: l.plancherJour })),
+      lancements: lancements.slice(0, 6).map(l => ({ product_id: l.product_id, nom: l.nom ?? null, quantite: l.quantite, jours: l.joursExposes, parJour: l.plancherJour,
+        saison: l.saison?.nom ?? null })),
+      saisonPassee: lancementsTous.filter(l => l?.saison?.passee).slice(0, 6).map(l => ({ product_id: l.product_id, nom: l.nom ?? null, saison: l.saison.nom })),
       demande: mie === null ? [] : mie.filter(o => o.product_id).slice(0, 6),
     },
-    moteurs,
+    moteurs: { ...moteurs, alertes: alertes.slice(0, 10).map(a => ({ gravite: a.severity, source: a.source, message: a.message.slice(0, 200), le: a.opened_at })) },
     paliers: { base: { ...base.c, libelle: base.libelle }, paliers, prochain_eur: prochain,
       ecartProchainMinor: prochain === null || base.c.minor === null ? null : prochain * 100 - base.c.minor,
       note: 'paliers de chiffre d’affaires mensuel (hypothèse provisoire : CA, pas bénéfice)' },

@@ -57,7 +57,8 @@ function route(autorise = true) {
   const r = chargerTs('src/app/api/supply/odoo-agregats/route.ts', {
     'next/server': { NextResponse: { json: (body, init = {}) => ({ status: init.status ?? 200, body }) } },
     '@/lib/odoo/acces': { jetonConnecteur: async () => autorise },
-    '@/lib/boutique': { boutiqueDeRequete: () => 'sc' },
+    // L1 : la boutique est celle du connecteur, jamais lue dans la requête.
+    '@/lib/boutique': { BOUTIQUE_DEFAUT: 'sc', boutiqueDeRequete: () => 'zz' },
     '@/lib/supply/db': { supplyDb: () => supply },
   });
   return { r, ecrits };
@@ -83,6 +84,47 @@ test('route /api/supply/odoo-agregats : jeton du connecteur exigé, écriture pa
   const g = await r.GET(requete(null));
   assert.equal(g.body.attendu.mois_demandes.length, 13);
   assert.equal(g.body.dernier_envoi, '2026-12-07T05:40:00Z');
+});
+
+test('revue Growth M1 : écriture reclassée dans Odoo → seul le dernier envoi du mois compte (50, pas 100)', () => {
+  const ligne = (cle, montant_minor, recu_le) => ({ cle, montant_minor, au: '2026-12-07', libelle: null, recu_le });
+  const envoi1 = '2026-12-06T05:40:00.000Z', envoi2 = '2026-12-07T05:40:00.000Z';
+  const ag = [
+    ligne('charges:2026-12:606100', 5000, envoi1),          // envoi 1 : 50 € en fournitures
+    ligne('charges:2026-12:613200', 5000, envoi2),          // envoi 2 : reclassé en locations, 606100 à zéro n'est plus renvoyé
+    ligne('charges:2026-11:606100', 700, envoi1),           // novembre : pas renvoyé le 7/12, garde son dernier envoi
+    ligne('charges:2026-11:646000', 9000, envoi1), ligne('charges:2026-12:645100', 3000, envoi1), ligne('charges:2026-12:646000', 3000, envoi2),
+    ligne('banque.solde', 12345, envoi1), ligne('achat_reste:PO-1', 100, envoi1),
+  ];
+  const dec = S.chargesOdooDuMois(ag, '2026-12');
+  assert.equal(dec.totalMinor, 5000 + 3000, '613200 et 646000 du 7/12 seulement');
+  assert.equal(dec.comptes, 2);
+  assert.equal(S.chargesOdooDuMois(ag, '2026-11').totalMinor, 9700, 'mois non renvoyé : son dernier envoi');
+  // Cotisations : 645100 → 646000 reclassé ; décembre (payé) → période novembre, comptée une fois.
+  assert.deepEqual(S.urssafPayeeOdoo(ag), { '2026-10': 9000, '2026-11': 3000 });
+  const courants = S.agregatsCourants(ag);
+  assert.ok(courants.some(a => a.cle === 'banque.solde') && courants.some(a => a.cle === 'achat_reste:PO-1'), 'banque et restes dus intacts');
+  // recu_le en formats différents (PostgREST « +00:00 », ISO « Z ») : comparés comme des instants.
+  const formats = [ligne('charges:2026-12:606100', 5000, '2026-12-06T05:40:00+00:00'), ligne('charges:2026-12:613200', 5000, '2026-12-07T05:40:00.123Z')];
+  assert.equal(S.chargesOdooDuMois(formats, '2026-12').totalMinor, 5000);
+});
+
+test('revue Growth L2 et L3 : IBAN en minuscules ou en groupes courts ; seulement les 13 mois annoncés', () => {
+  const lib = (libelle) => validerAgregats({ charges: [{ mois: '2026-12', compte: '627', libelle, montant: 1 }] }, '2026-12-07').lignes[0].libelle;
+  assert.equal(lib('fr76 3000 6000 0112 3456 7890 189'), null, 'minuscules, groupes de 4');
+  assert.equal(lib('FR76 3000 6000 0112 3456 7890 189'), null);
+  assert.equal(lib('fr7630006000011234567890189'), null, 'minuscules, collé');
+  assert.equal(lib('Virement de jean.dupont@example.org'), null, 'adresse e-mail');
+  assert.equal(lib('Appel 06 12 34 56 78'), null, 'téléphone');
+  assert.equal(lib('TVA 20 sur achats importés'), 'TVA 20 sur achats importés', 'libellé de compte ordinaire gardé');
+  assert.equal(lib('Cotisations sociales 2026'), 'Cotisations sociales 2026');
+  const { moisAcceptes } = chargerTs('src/lib/supply/finance/odoo-agregats.ts');
+  const m = moisAcceptes('2026-12-07');
+  assert.equal(m.length, 13);
+  assert.deepEqual([m[0], m[12]], ['2026-12', '2025-12']);
+  const r = validerAgregats({ charges: [{ mois: '2025-12', compte: '606100', montant: 1 }, { mois: '2025-11', compte: '606100', montant: 1 }] }, '2026-12-07');
+  assert.deepEqual(r.lignes.map(l => l.cle), ['charges:2025-12:606100']);
+  assert.ok(r.rejets.some(x => /2025-11 : hors des 13 mois/.test(x)));
 });
 
 test('familles de comptes et charges Odoo du mois', () => {

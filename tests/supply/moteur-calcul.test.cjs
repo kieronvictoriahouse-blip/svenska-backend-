@@ -215,6 +215,34 @@ test('§ 5 (7/12) : un lancement vite épuisé est une opportunité, même avec 
   assert.ok(p.choix.some(x => x.id === 'k1' && x.enveloppe === 'croissance'), 'retenu dans l’enveloppe croissance');
 });
 
+test('revue Growth L4 : un lancement de saison passée n’est plus reproposé ; en saison, il l’est avec sa saison', () => {
+  const val = S('stock/valeur.ts');
+  const ev = [
+    { code: 'jul', nom: 'Noël suédois', debut: '2026-12-01', pic: '2026-12-24', tags: ['noel'] },
+    { code: 'jul', nom: 'Noël suédois', debut: '2027-12-01', pic: '2027-12-24', tags: ['noel'] },
+    { code: 'midsommar', nom: 'Midsommar', debut: '2027-06-12', pic: '2027-06-25', tags: ['midsommar'] },
+  ];
+  assert.deepEqual(val.saisonDe(['noel'], ev, '2026-12-07'), { code: 'jul', nom: 'Noël suédois', pic: '2026-12-24', passee: false }, 'en saison');
+  assert.deepEqual(val.saisonDe(['NOEL', 'x'], ev, '2027-01-10'), { code: 'jul', nom: 'Noël suédois', pic: '2026-12-24', passee: true }, 'saison passée depuis moins de 120 jours');
+  assert.equal(val.saisonDe(['noel'], ev, '2027-05-10').pic, '2027-12-24', 'loin de toute saison : la prochaine');
+  assert.equal(val.saisonDe(['kaviar'], ev, '2026-12-07'), null, 'produit ordinaire');
+  assert.equal(val.saisonDe([], ev, '2026-12-07'), null);
+
+  const a = (id) => ({ id, pack: 6, cout_achat: 2, marge_unit: 1.5, prevision: { moyenne_horizon: 0.8, vmr: 1 }, position: 0,
+    quantite: { finale: 0 }, unites_90j: 2, cree_le: '2026-11-20' });
+  const l = cand.lancementsDuFait({ produits: [
+    { product_id: 'julmust', quantite: 24, joursExposes: 5, plancherJour: 4.8, saison: { code: 'jul', nom: 'Noël suédois', pic: '2026-12-24', passee: true } },
+    { product_id: 'pepparkakor', quantite: 12, joursExposes: 4, plancherJour: 3, saison: { code: 'jul', nom: 'Noël suédois', pic: '2026-12-24', passee: false } },
+    { product_id: 'kaviar', quantite: 10, joursExposes: 3, plancherJour: 3.33, saison: null },
+  ] });
+  assert.equal(l.get('julmust').saison.passee, true);
+  const c = cand.candidatsSupply([a('julmust'), a('pepparkakor'), a('kaviar')], '2027-01-05', undefined, l);
+  assert.equal(c.find(x => x.id === 'julmust'), undefined, 'Noël passé : pas de réassort forcé (PIE ne recommande rien)');
+  assert.equal(c.find(x => x.id === 'pepparkakor').saison, 'Noël suédois', 'en saison : opportunité, saison dite au titulaire');
+  assert.equal(c.find(x => x.id === 'kaviar').opportunite, 'lancement_epuise');
+  assert.equal(c.find(x => x.id === 'kaviar').saison, undefined);
+});
+
 test('contre-audit Growth (6/12) : réassort sur 3 jours de vente, budget jamais dépassé au centime, semaines exposées', () => {
   // 7 : une seule commande de 6 unités (1 jour de vente) n'est pas une demande prouvée.
   assert.equal(cand.enveloppeDe({ unites_90j: 6, cree_le: '2026-01-01' }, AUJ, 1), 'croissance');

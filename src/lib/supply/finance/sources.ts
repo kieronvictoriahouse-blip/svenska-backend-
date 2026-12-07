@@ -91,9 +91,27 @@ export function familleCompte(compte: string): string {
   return 'autres';
 }
 
-/** Charges du mois par famille, depuis les agrégats Odoo « charges:AAAA-MM:compte ». */
+/**
+ * Charges d'un mois : seulement celles du DERNIER envoi qui a couvert ce mois (revue Growth du 7/12, M1).
+ * Les lignes « charges:AAAA-MM:compte » ne sont jamais effacées : une écriture reclassée dans Odoo
+ * (606100 → 613200) ferait sinon compter deux fois la même charge, l'ancien compte n'étant plus
+ * renvoyé une fois à zéro. Toutes les lignes d'un envoi partagent le même recu_le. Les autres clés
+ * (banque, restes dus) passent telles quelles.
+ */
+export function agregatsCourants(agregats: AgregatOdoo[]): AgregatOdoo[] {
+  const t = (a: AgregatOdoo) => Date.parse(a.recu_le) || 0;
+  const dernier = new Map<string, number>();
+  for (const a of agregats) {
+    if (!a.cle.startsWith('charges:')) continue;
+    const mois = a.cle.split(':')[1];
+    dernier.set(mois, Math.max(dernier.get(mois) ?? 0, t(a)));
+  }
+  return agregats.filter(a => !a.cle.startsWith('charges:') || t(a) === dernier.get(a.cle.split(':')[1]));
+}
+
+/** Charges du mois par famille, depuis les agrégats Odoo « charges:AAAA-MM:compte » (dernier envoi seulement). */
 export function chargesOdooDuMois(agregats: AgregatOdoo[], mois: string): { totalMinor: number; parFamille: Record<string, number>; comptes: number; au: string | null } | null {
-  const du = agregats.filter(a => a.cle.startsWith(`charges:${mois}:`));
+  const du = agregatsCourants(agregats).filter(a => a.cle.startsWith(`charges:${mois}:`));
   if (!du.length) return null;
   const parFamille: Record<string, number> = {};
   for (const a of du) {
@@ -109,7 +127,7 @@ export function chargesOdooDuMois(agregats: AgregatOdoo[], mois: string): { tota
  */
 export function urssafPayeeOdoo(agregats: AgregatOdoo[]): Record<string, number> {
   const parPeriode: Record<string, number> = {};
-  for (const a of agregats) {
+  for (const a of agregatsCourants(agregats)) {
     const [, m, compte] = a.cle.split(':');
     if (!a.cle.startsWith('charges:') || familleCompte(compte) !== 'cotisations' || !(a.montant_minor > 0)) continue;
     const [an, mo] = m.split('-').map(Number);

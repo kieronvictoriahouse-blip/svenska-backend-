@@ -119,7 +119,7 @@ test('§ 9 : actions recommandées tirées des règles fixes', () => {
   // Les moteurs coupés ne comptent pas.
   assert.deepEqual([d.moteurs.actifs, d.moteurs.ok, d.moteurs.erreurs, d.moteurs.jamais], [3, 1, 1, 1]);
   assert.equal(d.moteurs.dernierPassage, '2026-12-11T04:10:00Z');
-  assert.deepEqual(d.aDevelopper.lancements, [{ product_id: 'p2', nom: 'Produit B', quantite: 24, jours: 6, parJour: 4 }]);
+  assert.deepEqual(d.aDevelopper.lancements, [{ product_id: 'p2', nom: 'Produit B', quantite: 24, jours: 6, parJour: 4, saison: null }]);
   assert.equal(d.tresorerie.dettes.aLettrer, 2);
   assert.equal(d.depenses.lignes[2].c.partielMinor, 5200);
 });
@@ -147,6 +147,27 @@ test('§ 9 : opportunités MIE triées, décidées écartées, vue absente dite 
   const absente = t.construireDirection(entree([], { opportunitesMie: null }));
   assert.equal(absente.opportunites.mieAbsente, true);
   assert.equal(absente.opportunites.nouveaux, null);
+});
+
+test('§ 9 (revue Growth) : alertes ouvertes de l’orchestrateur ; lancement de saison passée écarté du réassort', () => {
+  const d = t.construireDirection(entree([
+    fait('stock.lancements_epuises', null, { quantite: 2, detail: { produits: [
+      { product_id: 'j1', nom: 'Julmust', quantite: 24, joursExposes: 5, plancherJour: 4.8, saison: { code: 'jul', nom: 'Noël suédois', pic: '2026-12-24', passee: true } },
+      { product_id: 'k1', nom: 'Produit K', quantite: 10, joursExposes: 3, plancherJour: 3.3, saison: null },
+    ] } }),
+  ], { alertes: [
+    { severity: 'attention', source: 'orc.sante_infra', message: 'Base à 80 % du quota', opened_at: '2026-12-11T05:00:00Z' },
+    { severity: 'critique', source: 'orc.sante_infra', message: 'Sauvegarde absente depuis 48 h', opened_at: '2026-12-11T04:00:00Z' },
+  ] }));
+  const textes = d.actions.map(a => a.texte);
+  assert.ok(textes.some(x => /1 alerte\(s\) critique\(s\) ouverte\(s\) : Sauvegarde absente/.test(x)));
+  assert.ok(textes.some(x => /1 alerte\(s\) à surveiller/.test(x)));
+  assert.equal(d.actions[0].priorite, 'haute');
+  assert.deepEqual(d.moteurs.alertes.map(a => a.gravite), ['critique', 'attention'], 'critiques d’abord');
+  assert.ok(textes.some(x => /^1 lancement\(s\) épuisé\(s\)/.test(x)), 'le lancement de Noël passé ne compte pas');
+  assert.deepEqual(d.aDevelopper.lancements.map(l => l.product_id), ['k1']);
+  assert.deepEqual(d.aDevelopper.saisonPassee, [{ product_id: 'j1', nom: 'Julmust', saison: 'Noël suédois' }]);
+  assert.deepEqual(t.construireDirection(entree([])).moteurs.alertes, [], 'sans alertes : liste vide');
 });
 
 test('§ 9 : la route est en lecture seule et gardée', () => {

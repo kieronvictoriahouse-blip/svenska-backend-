@@ -5,7 +5,8 @@ import { chargerDonneesPie } from '@/lib/growth/moteurs/pie/donnees';
 import type { ContexteTache, ResultatTache, Tache } from '@/lib/growth/types';
 import { categoriser } from '@/lib/mouvements';
 import { ajouterJours, estime, manquant, REGLE_VERSION } from '../commun';
-import { agePlusAncien, capitalParAge, lancementsEpuises, peremptionConnue, risquePeremption, stockDormant } from '../stock/valeur';
+import { growthDb } from '@/lib/growth/db';
+import { agePlusAncien, capitalParAge, type EvenementSaison, lancementsEpuises, peremptionConnue, risquePeremption, saisonDe, stockDormant } from '../stock/valeur';
 import { ecrireFaits, mesure, remplacerDerivee, supplyDb, toutLire, verifier } from '../db';
 import { erreurs } from '../prevision/scenarios';
 import { calculerDisponibilite, calculerScenarios, HORIZON_ERREUR, lundi, mouvementsParProduit, ventesSemaine } from '../stock/calcul';
@@ -52,6 +53,20 @@ async function lireLots(boutique: string, d: DonneesPie): Promise<Record<string,
     ajoute(id, { ref: 'ajustement-' + jour, jour, quantite: q });
   }
   return out;
+}
+
+/** Événements du calendrier (growth.calendar_events, 116) autour de l'année : table absente ou illisible → aucun. */
+async function lireEvenements(boutique: string, aujourdhui: string): Promise<EvenementSaison[]> {
+  const an = Number(aujourdhui.slice(0, 4));
+  try {
+    const { data, error } = await growthDb().from('calendar_events').select('code, name_fr, date_debut, date_pic, products_tags')
+      .eq('boutique_id', boutique).eq('actif', true).gte('year', an - 1).lte('year', an + 1).limit(500);
+    if (error || !Array.isArray(data)) return [];
+    return data.map((e: any) => ({ code: String(e.code), nom: String(e.name_fr || e.code), debut: String(e.date_debut).slice(0, 10),
+      pic: String(e.date_pic).slice(0, 10), tags: Array.isArray(e.products_tags) ? e.products_tags.map(String) : [] }));
+  } catch {
+    return [];
+  }
 }
 
 type Prepa = { d: DonneesPie; r: ReglagesPie; pubs: Record<string, Publication[]>; lots: Record<string, Lot[]> };
@@ -123,6 +138,11 @@ const scenariosDemande: Tache = async (ctx) => {
   const peremption = risquePeremption(res.produits);
   const lancements = lancementsEpuises(dispo.ecoulements, 14, ajouterJours(res.aujourdhui, -120));
   const noms = new Map(res.produits.map(a => [a.id, a.nom]));
+  // Saison de chaque lancement (étiquettes + slug de catégorie × calendrier) : un produit de Noël n'est pas reproposé après Noël.
+  const evenements = lancements.length ? await lireEvenements(ctx.boutique, res.aujourdhui) : [];
+  const slugs = new Map(p.d.categories.map(c => [c.id, c.slug]));
+  const clesProduit = new Map(p.d.produits.map(x => [x.id, [...x.tags, ...(x.categorie_id && slugs.get(x.categorie_id) ? [String(slugs.get(x.categorie_id))] : [])]]));
+  const saisons = new Map(lancements.map(l => [l.product_id, saisonDe(clesProduit.get(l.product_id) || [], evenements, res.aujourdhui)]));
   const compteurs = { lignes: lignes.length, produits: res.produits.length, ruptures, dormants, lancements_epuises: lancements.length };
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };
   const calcule = debut.toISOString();
@@ -145,7 +165,7 @@ const scenariosDemande: Tache = async (ctx) => {
         unites_avec_dluo: peremption.unitesAvecDluo, unites_stock: peremption.unitesStock, produits: peremption.liste.slice(0, 20) } },
     mesure('stock', 'stock.lancements_epuises', lancements.length, 'S01 écoulement des lots', 'B',
       // Liste reprise par les propositions d'achat (S03) : 60 au plus, les plus fortes demandes plancher d'abord.
-      { produits: lancements.slice(0, 60).map(l => ({ ...l, nom: noms.get(l.product_id) || null })) }, res.aujourdhui),
+      { produits: lancements.slice(0, 60).map(l => ({ ...l, nom: noms.get(l.product_id) || null, saison: saisons.get(l.product_id) ?? null })) }, res.aujourdhui),
   ], ctx.maintenant);
   return { statut: 'ok', compteurs };
 };

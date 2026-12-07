@@ -246,10 +246,14 @@ function Contenu({ d }: { d: any }) {
               <table style={table}>
                 <thead><tr><th style={th}>Produit</th><th style={thNum}>Lot</th><th style={thNum}>Écoulé en</th></tr></thead>
                 <tbody>{d.aDevelopper.lancements.map((l: any) => (
-                  <tr key={l.product_id}><td style={td}>{l.nom || l.product_id}</td><td style={tdNum}>{l.quantite}</td><td style={tdNum}>{l.jours} j</td></tr>
+                  <tr key={l.product_id}><td style={td}>{l.nom || l.product_id}{l.saison && <div style={{ fontSize: 11, color: T.text3 }}>saisonnier : {l.saison}</div>}</td>
+                    <td style={tdNum}>{l.quantite}</td><td style={tdNum}>{l.jours} j</td></tr>
                 ))}</tbody>
               </table>
             </>
+          )}
+          {d.aDevelopper.saisonPassee?.length > 0 && (
+            <p style={{ ...note, margin: '8px 0 0' }}>Saison passée, pas de réassort forcé : {d.aDevelopper.saisonPassee.map((l: any) => `${l.nom || l.product_id} (${l.saison})`).join(', ')}.</p>
           )}
           {d.aDevelopper.demande.length > 0 && (
             <>
@@ -270,6 +274,9 @@ function Contenu({ d }: { d: any }) {
       {/* ─── Moteurs */}
       <Carte titre="Résultats des moteurs" droite={<Badge tone={d.moteurs.erreurs ? 'red' : 'green'}>{d.moteurs.erreurs ? `${d.moteurs.erreurs} en erreur` : 'aucune erreur'}</Badge>}>
         <p style={note}>{d.moteurs.actifs} tâche(s) actives · {d.moteurs.ok} ok · {d.moteurs.partiels} partielle(s) · {d.moteurs.jamais} jamais passée(s) · dernier passage {quand(d.moteurs.dernierPassage)}</p>
+        {(d.moteurs.alertes || []).map((a: any, i: number) => (
+          <Alerte key={'a' + i} gravite={a.gravite === 'critique' ? 'haute' : a.gravite === 'attention' ? 'moyenne' : 'info'}>{a.source} ({quand(a.le)}) : {a.message}</Alerte>
+        ))}
         {d.moteurs.enErreur.map((m: any) => (
           <Alerte key={m.code} gravite="haute">{m.code} ({quand(m.le)}) : {m.message || 'sans message'}</Alerte>
         ))}

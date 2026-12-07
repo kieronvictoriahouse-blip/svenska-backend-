@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
   const g = await garde(req);
   if (estReponse(g)) return g;
   const maintenant = new Date();
-  const [faits, tres, anomalies, prop, mie, decisions, jobs] = await Promise.all([
+  const [faits, tres, anomalies, prop, mie, decisions, jobs, alertes] = await Promise.all([
     supplyDb().from('faits').select('cle, montant_minor, quantite, statut, fiabilite, source, source_ref, periode_debut, periode_fin, detail, maj_le')
       .eq('boutique_id', g.boutique).eq('regle_version', REGLE_VERSION).in('cle', FAITS),
     supplyDb().from('tresorerie_instantanes').select('au, projection, manquants').eq('boutique_id', g.boutique).order('au', { ascending: false }).limit(1),
@@ -36,6 +36,9 @@ export async function GET(req: NextRequest) {
       .eq('boutique_id', g.boutique).limit(200),
     supplyDb().from('decisions_opportunites').select('opportunite_id, decision').eq('boutique_id', g.boutique),
     growthDb().from('jobs').select('code, engine, enabled, last_run_at, last_status, last_message').eq('boutique_id', g.boutique),
+    // Alertes ouvertes de l'orchestrateur (orc.sante_infra : RLS, sauvegarde, taille de base, tâches en échec ou en retard).
+    growthDb().from('alerts').select('severity, source, message, opened_at').eq('boutique_id', g.boutique).is('resolved_at', null)
+      .order('opened_at', { ascending: false }).limit(50),
   ]);
   if (faits.error) return reponse({ error: 'faits : ' + faits.error.message }, 500);
   const decision = new Map((decisions.data || []).map((d: any) => [d.opportunite_id, d.decision]));
@@ -48,7 +51,9 @@ export async function GET(req: NextRequest) {
     opportunitesMie: mie.error ? null : (mie.data || []).filter((o: any) => o.version_contrat === 1)
       .map((o: any) => ({ ...o, confiance: o.confiance === null ? null : Number(o.confiance), decision: decision.get(o.opportunite_id) ?? null })),
     moteurs: jobs.error ? [] : (jobs.data || []) as any[],
+    alertes: alertes.error ? [] : (alertes.data || []) as any[],
   });
-  const illisibles = [tres.error && 'trésorerie', anomalies.error && 'anomalies', prop.error && 'propositions', decisions.error && 'décisions', jobs.error && 'tâches'].filter(Boolean);
+  const illisibles = [tres.error && 'trésorerie', anomalies.error && 'anomalies', prop.error && 'propositions', decisions.error && 'décisions', jobs.error && 'tâches',
+    alertes.error && 'alertes'].filter(Boolean);
   return reponse({ ...direction, sources_illisibles: illisibles });
 }

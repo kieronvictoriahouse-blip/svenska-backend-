@@ -150,3 +150,25 @@ export function lancementsEpuises(ecoulements: Array<Ecoulement & { product_id: 
   }
   return out.sort((a, b) => b.plancherJour - a.plancherJour);
 }
+
+export type EvenementSaison = { code: string; nom: string; debut: string; pic: string; tags: string[] };
+export type Saison = { code: string; nom: string; pic: string; passee: boolean };
+
+/**
+ * Saison d'un produit (revue Growth du 7/12, L4) : ses étiquettes et le slug de sa catégorie
+ * croisés avec les étiquettes produits des événements du calendrier (growth.calendar_events,
+ * Noël → « noel »…). Un lancement de saison vite épuisé ne doit pas être reproposé une fois la
+ * saison passée. Choix : la saison en cours (début ≤ aujourd'hui ≤ pic), sinon la dernière
+ * passée depuis moins de 120 jours, sinon la prochaine. Aucune correspondance → null.
+ */
+export function saisonDe(cles: string[], evenements: EvenementSaison[], aujourdhui: string): Saison | null {
+  const k = new Set(cles.filter(Boolean).map(x => String(x).toLowerCase()));
+  if (!k.size) return null;
+  const lies = evenements.filter(e => e.tags.some(t => k.has(String(t).toLowerCase())));
+  if (!lies.length) return null;
+  const parPic = [...lies].sort((a, b) => (a.pic < b.pic ? -1 : a.pic > b.pic ? 1 : 0));
+  const enCours = parPic.find(e => e.debut <= aujourdhui && aujourdhui <= e.pic);
+  const passees = parPic.filter(e => e.pic < aujourdhui && ecartJours(e.pic, aujourdhui) <= 120);
+  const choix = enCours ?? passees[passees.length - 1] ?? parPic.find(e => e.pic > aujourdhui);
+  return choix ? { code: choix.code, nom: choix.nom, pic: choix.pic, passee: choix.pic < aujourdhui } : null;
+}

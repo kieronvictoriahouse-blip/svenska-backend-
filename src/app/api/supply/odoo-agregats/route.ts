@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { boutiqueDeRequete } from '@/lib/boutique';
+import { BOUTIQUE_DEFAUT } from '@/lib/boutique';
 import { jetonConnecteur } from '@/lib/odoo/acces';
 import { jourDe } from '@/lib/growth/moteurs/pie/commun';
 import { supplyDb } from '@/lib/supply/db';
-import { validerAgregats } from '@/lib/supply/finance/odoo-agregats';
+import { moisAcceptes, validerAgregats } from '@/lib/supply/finance/odoo-agregats';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -20,20 +20,22 @@ export const maxDuration = 30;
 
 const repondre = (corps: unknown, status = 200) => NextResponse.json(corps, { status, headers: { 'Cache-Control': 'no-store' } });
 
+/* Le jeton du connecteur est unique (company_settings), lié à l'Odoo de la
+   boutique : on n'accepte pas d'autre boutique par ?boutique= ou en-tête
+   (revue Growth du 7/12, L1). */
+const boutique = BOUTIQUE_DEFAUT;
+
 export async function GET(req: NextRequest) {
   if (!await jetonConnecteur(req)) return repondre({ error: 'Non autorisé' }, 401);
-  const boutique = boutiqueDeRequete(req);
   const { data, error } = await supplyDb().from('odoo_agregats').select('cle, au, recu_le').eq('boutique_id', boutique)
     .order('recu_le', { ascending: false }).limit(1);
   if (error) return repondre({ error: error.message }, 500);
-  const auj = jourDe(new Date());
-  const mois: string[] = [];
-  for (let i = 0; i < 13; i++) { const d = new Date(Date.UTC(Number(auj.slice(0, 4)), Number(auj.slice(5, 7)) - 1 - i, 1)); mois.push(d.toISOString().slice(0, 7)); }
+  const mois = moisAcceptes(jourDe(new Date()));
   return repondre({
     dernier_envoi: data?.[0]?.recu_le ?? null,
     attendu: {
       banque: '{ "solde": nombre en euros, "au": "AAAA-MM-JJ" } : solde du journal Banque, rien d’autre',
-      charges: '[{ "mois": "AAAA-MM", "compte": "6xxxxx", "libelle": "nom du compte", "montant": débit − crédit en euros }]',
+      charges: '[{ "mois": "AAAA-MM", "compte": "6xxxxx", "libelle": "nom du compte", "montant": débit − crédit en euros }] : les 13 mois, en un seul envoi (le dernier envoi d’un mois remplace les précédents)',
       achats: '[{ "numero": "PO-AAAA-NNN", "reste_du": euros }] : pièces d’achat validées non soldées',
       mois_demandes: mois,
     },
@@ -42,7 +44,6 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   if (!await jetonConnecteur(req)) return repondre({ error: 'Non autorisé' }, 401);
-  const boutique = boutiqueDeRequete(req);
   const corps = await req.json().catch(() => null);
   const { lignes, rejets } = validerAgregats(corps, jourDe(new Date()));
   if (!lignes.length) return repondre({ ok: false, lignes: 0, rejets }, 400);
