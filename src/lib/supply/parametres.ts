@@ -94,6 +94,23 @@ export function validerParametre(cle: string, valeur: any, aujourdhui: string): 
       }
       return { ok: true, valeur: out };
     }
+    case 'conversion.garde_fou_rentabilite': {
+      // Plancher du garde-fou de rentabilité des offres (Conversion § 4, lu par lireReglageGardeFou) : contribution minimale
+      // d'une commande APRÈS l'offre, et taux minimal facultatif. Absent = toute offre refusée. Bornes identiques à la lecture.
+      if (!valeur || typeof valeur !== 'object' || Array.isArray(valeur)) return { ok: false, erreur: 'objet { plancher_contribution_eur, taux_contribution_min? } attendu' };
+      const eur = Number(valeur.plancher_contribution_eur);
+      if (!Number.isFinite(eur) || eur <= 0 || eur >= 1000 || Math.abs(eur * 100 - Math.round(eur * 100)) > 1e-6) {
+        return { ok: false, erreur: 'plancher : euros positifs au centime, moins de 1 000 €' };
+      }
+      const out: Record<string, number> = { plancher_contribution_eur: eur };
+      const t = valeur.taux_contribution_min;
+      if (t !== undefined && t !== null && t !== '') {
+        const n = Number(t);
+        if (!Number.isFinite(n) || n <= 0 || n >= 1) return { ok: false, erreur: 'taux minimal : entre 0 et 1 (0,25 = 25 %)' };
+        out.taux_contribution_min = n;
+      }
+      return { ok: true, valeur: out };
+    }
     case 'fiscal.franchise_tva':
       return typeof valeur === 'boolean' ? { ok: true, valeur } : { ok: false, erreur: 'vrai ou faux attendu' };
     case 'stripe.ecarts_expliques': {

@@ -560,6 +560,7 @@ function Reglages({ d, recharger, dire }: { d: any; recharger: () => void; dire:
   const [banque, setBanque] = useState({ eur: '', au: auj });
   const [dettes, setDettes] = useState({ eur: '', au: auj });
   const [reserve, setReserve] = useState('');
+  const [plancher, setPlancher] = useState({ eur: '', taux: '' });
   async function enregistrer(cle: string, valeur: unknown) {
     try { await appel('/api/supply/parametres', { method: 'POST', body: JSON.stringify({ cle, valeur }) }); dire('Enregistré : ' + cle); recharger(); }
     catch (e: any) { dire(e.message); }
@@ -618,6 +619,18 @@ function Reglages({ d, recharger, dire }: { d: any; recharger: () => void; dire:
         <input style={champ} placeholder="€" value={reserve} onChange={e => setReserve(e.target.value)} />{' '}
         <button style={boutonPlein} onClick={() => enregistrer('tresorerie.reserve_eur', Number(reserve.replace(',', '.')))}>Enregistrer</button>
         <div style={{ fontSize: 12, marginTop: 6 }}>Actuelle : {p['tresorerie.reserve_eur'] != null ? eur(p['tresorerie.reserve_eur']) : 'non réglée (0)'}</div>
+      </Carte>
+      <Carte titre="Plancher des offres (garde-fou de rentabilité)">
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Une offre (remise, livraison offerte) n’est permise que si la commande, après l’offre, garde au moins cette contribution, calculée avec les coûts de la rentabilité S06. Sans plancher, toute offre est refusée. Le taux minimal est facultatif (0,25 = 25 % de l’encaissement).</p>
+        <input style={champ} inputMode="decimal" placeholder="Plancher en €" value={plancher.eur} onChange={e => setPlancher({ ...plancher, eur: e.target.value })} />{' '}
+        <input style={champ} inputMode="decimal" placeholder="Taux minimal (facultatif)" value={plancher.taux} onChange={e => setPlancher({ ...plancher, taux: e.target.value })} />{' '}
+        <button style={boutonPlein} onClick={() => enregistrer('conversion.garde_fou_rentabilite', {
+          plancher_contribution_eur: Number(plancher.eur.replace(',', '.')),
+          ...(plancher.taux.trim() ? { taux_contribution_min: Number(plancher.taux.replace(',', '.')) } : {}),
+        })}>Enregistrer</button>
+        <div style={{ fontSize: 12, marginTop: 6 }}>Actuel : {p['conversion.garde_fou_rentabilite']
+          ? `${eur(p['conversion.garde_fou_rentabilite'].plancher_contribution_eur)}${p['conversion.garde_fou_rentabilite'].taux_contribution_min != null ? ` et ${Math.round(p['conversion.garde_fou_rentabilite'].taux_contribution_min * 100)} % minimum` : ''}`
+          : 'non fixé : toute offre est refusée'}</div>
       </Carte>
       <Carte titre="Sources et règles fiscales">
         <table style={table}><tbody>{(d.sources || []).map((s: any) => (

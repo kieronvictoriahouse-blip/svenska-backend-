@@ -191,6 +191,17 @@ test('§ 3 : répartition comptable, médianes, derniers tickets, 12 mois, régl
   assert.equal(par.validerParametre('economie.hypotheses', { temps_titulaire_non_compte: 'non' }, '2026-12-07').ok, false);
 });
 
+test('réglage du plancher des offres (garde-fou Conversion § 4) : bornes de la lecture, rien par défaut', () => {
+  const v = (x) => par.validerParametre('conversion.garde_fou_rentabilite', x, '2026-12-07');
+  assert.deepEqual(v({ plancher_contribution_eur: 4.5 }), { ok: true, valeur: { plancher_contribution_eur: 4.5 } });
+  assert.deepEqual(v({ plancher_contribution_eur: 4.5, taux_contribution_min: 0.25 }), { ok: true, valeur: { plancher_contribution_eur: 4.5, taux_contribution_min: 0.25 } });
+  assert.deepEqual(v({ plancher_contribution_eur: 4.5, taux_contribution_min: '' }).valeur, { plancher_contribution_eur: 4.5 }, 'taux vide : absent');
+  for (const mauvais of [null, 'x', [], {}, { plancher_contribution_eur: 0 }, { plancher_contribution_eur: -1 }, { plancher_contribution_eur: 1000 },
+    { plancher_contribution_eur: 4.505 }, { plancher_contribution_eur: 4.5, taux_contribution_min: 1 }, { plancher_contribution_eur: 4.5, taux_contribution_min: 0 }]) {
+    assert.equal(v(mauvais).ok, false, JSON.stringify(mauvais));
+  }
+});
+
 test('S06 : réglage des forfaits par commande, agrégat produit avant acquisition', () => {
   assert.deepEqual(par.validerParametre('economie.couts_par_commande', { preparation_eur: 0.5, emballage_caisse_eur: 0.1 }, '2026-12-06'),
     { ok: true, valeur: { preparation_eur: 0.5, emballage_caisse_eur: 0.1 } });
