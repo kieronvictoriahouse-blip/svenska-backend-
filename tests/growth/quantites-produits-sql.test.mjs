@@ -62,6 +62,16 @@ const CAS = [
   ['240 g (6 × 40 g)', 240, 'g', null, 240, null],
   ['125 g (79 g égoutté)', 125, 'g', 79, 125, null],
   ['185 g, égoutté : 130 g', 185, 'g', 130, 185, null],
+  // N2 : le poids net se lit hors de la mention du poids égoutté.
+  ['égoutté : 79 g, 125 g', 125, 'g', 79, 125, null],
+  ['79 g égoutté', null, null, null, null, 'illisible'],
+  // N3 : une addition est ambiguë ; N1 : nombre de pièces devant un lot lisible, laissé ambigu (rien d'inventé).
+  ['2 x 150 g + 1 x 100 g', null, null, null, null, 'ambigu'],
+  ['500 g + 20 % offert', null, null, null, null, 'ambigu'],
+  ['Daim 3-pack 3 x 28 g', null, null, null, null, 'ambigu'],
+  ['7up 33 cl', 330, 'ml', null, 330, null],
+  ['Coca-Cola 6 x 33 cl', 1980, 'ml', null, 1980, null],
+  ['Marabou 3 smaker 200 g', 200, 'g', null, 200, null],
   ['1,2 kg', 1200, 'g', null, 1200, null],
   ['1.5 kg', 1500, 'g', null, 1500, null],
   ['0,5 g', 0.5, 'g', null, 0.5, null],
@@ -106,6 +116,11 @@ const ECARTS_SUPPLY = {
   '200 grammes': null, '200 gr': null, '5 dl': null, '1 litre': null,
   '2000 kg': 2000000,
   '40 g × 6 × 3': 240, // un seul multiplicateur lu après le poids
+  'égoutté : 79 g, 125 g': 79, // N2 : Supply lit le poids égoutté comme poids net
+  '79 g égoutté': 79, // base : pas de poids net indiqué, illisible
+  '2 x 150 g + 1 x 100 g': 300, // N3 : Supply ignore l'addition ; base : ambigu
+  '500 g + 20 % offert': 500, // base : ambigu
+  'Daim 3-pack 3 x 28 g': 84, // N1 : Supply lit 84 g (juste ici) ; base : ambigu, à vérifier, rien d'inventé
 };
 test('parité : poids brut de la base = lecteur logistique de Supply, écarts listés', () => {
   const ecarts = {};

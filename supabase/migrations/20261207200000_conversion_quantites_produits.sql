@@ -92,12 +92,14 @@ COMMENT ON COLUMN public.products.poids_brut_origine IS 'Calculé : fiche (weigh
               illisible ou ambiguë.
    nette    : brute, sauf poids approximatif (NULL).
    egouttee : poids net égoutté en g s'il est indiqué (« 125 g (79 g
-              égoutté) », « égoutté : 79 g »).
+              égoutté) », « égoutté : 79 g, 125 g »). Le poids net (brute)
+              se lit hors de cette mention ; sans autre poids : illisible.
    motif    : sans_poids, illisible, ambigu ou approximatif quand nette est
               NULL. « Ambigu » : un nombre de pièces (≥ 2) précède le poids
               sans multiplicateur (« 16 sachets de 22 g », « 6-pack 40 g ») ;
               poids d'une unité ou du lot ? Inconnu : à vérifier, plutôt
               qu'un prix au kilo 16 fois trop haut (contre-audit Supply R2).
+              Une addition (« 2 x 150 g + 1 x 100 g ») l'est aussi (N3).
    Règles partagées avec lireQuantite (veille, textes des concurrents) :
    tests/growth/quantites-produits-sql.test.mjs les compare, avec les cas
    du lecteur logistique de Supply (poidsNetGrammes). */
@@ -110,7 +112,13 @@ DECLARE
   nombre constant text := '(\d+(?:\.\d+)?)';
   unites constant text := '(kg|grammes|gramme|gramm|gram|gr|g|ml|cl|dl|litres|litre|liter|l)';
   pieces constant text := '(?:pack|stk|st|pcs|pièces?|pieces?|sachets?|påsar|bitar|portions?)';
+  -- Mention du poids égoutté (« 79 g égoutté », « égoutté : 79 g ») : 1-2 ou 3-4.
+  egoutte constant text := nombre || '\s*(kg|g)\s*(?:net\s+)?(?:[ée]goutt|drained|avrunn)'
+                           || '|(?:[ée]goutt[ée]?s?|drained|avrunnen(?:\s+vikt)?)\s*:?\s*' || nombre || '\s*(kg|g)(?![a-zà-ÿ])';
   t text;
+  s text;
+  avant text;
+  apres text;
   m text[];
   e text[];
   u text;
@@ -124,15 +132,23 @@ BEGIN
   t := translate(lower(texte), '×*' || chr(160) || chr(8239), 'xx  ');
   t := regexp_replace(t, '(\d),(\d)', '\1.\2', 'g');
 
+  -- Le poids net se cherche hors de la mention du poids égoutté : dans
+  -- « égoutté : 79 g, 125 g », il vaut 125 g (contre-audit Supply N2).
+  s := regexp_replace(t, egoutte, ' ', 'g');
   -- 1 : tout, 2 : multiplicateurs avant, 3 : nombre, 4 : unité, 5 : multiplicateurs après.
-  m := regexp_match(t, '(((?:(?<![\d.])\d{1,3}\s*' || pieces || '?\.?\s*x\s*)*)' || nombre || '\s*' || unites
+  m := regexp_match(s, '(((?:(?<![\d.])\d{1,3}\s*' || pieces || '?\.?\s*x\s*)*)' || nombre || '\s*' || unites
                        || '(?![a-zà-ÿ])((?:\s*x\s*\d{1,3}(?![\d.]))*))');
   IF m IS NULL THEN
     motif := 'illisible';
     RETURN;
   END IF;
-  -- Un nombre de pièces avant le poids, sans multiplicateur lisible : ambigu.
-  IF substr(t, 1, strpos(t, m[1]) - 1) ~ ('(?:^|[^\d.])(?:[2-9]|\d{2,3})\s*-?\s*(?:' || pieces || '|x)(?![a-zà-ÿ])') THEN
+  avant := substr(s, 1, strpos(s, m[1]) - 1);
+  apres := substr(s, strpos(s, m[1]) + length(m[1]));
+  -- Ambigu : un nombre de pièces avant le poids sans multiplicateur lisible,
+  -- ou une addition (« 2 x 150 g + 1 x 100 g », « 500 g + 20 % offert ») :
+  -- à vérifier plutôt qu'un total faux (contre-audit Supply R2, N3).
+  IF avant ~ ('(?:^|[^\d.])(?:[2-9]|\d{2,3})\s*-?\s*(?:' || pieces || '|x)(?![a-zà-ÿ])')
+     OR avant ~ '\+\s*$' OR apres ~ '^\s*\+' THEN
     motif := 'ambigu';
     RETURN;
   END IF;
@@ -156,8 +172,7 @@ BEGIN
   END IF;
   nette := brute;
   IF unite = 'g' THEN
-    e := regexp_match(t, nombre || '\s*(kg|g)\s*(?:net\s+)?(?:[ée]goutt|drained|avrunn)'
-                         || '|(?:[ée]goutt[ée]?s?|drained|avrunnen(?:\s+vikt)?)\s*:?\s*' || nombre || '\s*(kg|g)(?![a-zà-ÿ])');
+    e := regexp_match(t, egoutte);
     IF e IS NOT NULL THEN
       egouttee := round(coalesce(e[1], e[3])::numeric * CASE coalesce(e[2], e[4]) WHEN 'kg' THEN 1000 ELSE 1 END, 1);
       IF egouttee <= 0 OR egouttee > nette THEN
