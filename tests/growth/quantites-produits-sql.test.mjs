@@ -72,6 +72,12 @@ const CAS = [
   ['7up 33 cl', 330, 'ml', null, 330, null],
   ['Coca-Cola 6 x 33 cl', 1980, 'ml', null, 1980, null],
   ['Marabou 3 smaker 200 g', 200, 'g', null, 200, null],
+  // N6 : addition avant le poids ; N5 : « + pant » ignoré ; N4 : lot avec poids égoutté.
+  ['+ 500 g', null, null, null, null, 'ambigu'],
+  ['33 cl + pant', 330, 'ml', null, 330, null],
+  ['Coca-Cola 6 x 33 cl + pant', 1980, 'ml', null, 1980, null],
+  ['3 x 125 g (79 g égoutté)', 375, 'g', null, 375, 'ambigu'],
+  ['1 kg (égoutté 600 g)', 1000, 'g', 600, 1000, null],
   ['1,2 kg', 1200, 'g', null, 1200, null],
   ['1.5 kg', 1500, 'g', null, 1500, null],
   ['0,5 g', 0.5, 'g', null, 0.5, null],
@@ -121,6 +127,7 @@ const ECARTS_SUPPLY = {
   '2 x 150 g + 1 x 100 g': 300, // N3 : Supply ignore l'addition ; base : ambigu
   '500 g + 20 % offert': 500, // base : ambigu
   'Daim 3-pack 3 x 28 g': 84, // N1 : Supply lit 84 g (juste ici) ; base : ambigu, à vérifier, rien d'inventé
+  '+ 500 g': 500, // N6 : base : ambigu
 };
 test('parité : poids brut de la base = lecteur logistique de Supply, écarts listés', () => {
   const ecarts = {};
@@ -132,8 +139,8 @@ test('parité : poids brut de la base = lecteur logistique de Supply, écarts li
 });
 
 test('parité : lireQuantite (textes des concurrents) suit la même règle que la base', () => {
-  for (const [texte, nette, unite, egouttee] of CAS) {
-    const attendu = nette === null ? null : { quantite: egouttee ?? nette, unite };
+  for (const [texte, nette, unite, egouttee, , motif] of CAS) {
+    const attendu = nette === null || motif !== null ? null : { quantite: egouttee ?? nette, unite };
     const q = Q.lireQuantite(texte);
     assert.deepEqual(q && { quantite: q.quantite, unite: q.unite }, attendu, String(texte));
   }
@@ -151,6 +158,11 @@ test('produit simple : fiche lue, égoutté pour le prix à l’unité, approxim
   assert.deepEqual(await etat(D), { net: null, unite: null, origine: null, pu: null, motif: 'approximatif', brut: 1100, brutOrigine: 'fiche', weight: '≈ 1,1 kg' });
   const vide = await produit('Sans poids', null);
   assert.deepEqual(await etat(vide), { net: null, unite: null, origine: null, pu: null, motif: 'sans_poids', brut: null, brutOrigine: null, weight: null });
+  const lotEgoutte = await produit('Lot de conserves', '3 x 125 g (79 g égoutté)');
+  assert.deepEqual(await etat(lotEgoutte), { net: 375, unite: 'g', origine: 'fiche', pu: null, motif: 'ambigu', brut: 375, brutOrigine: 'fiche', weight: '3 x 125 g (79 g égoutté)' },
+    'N4 : poids net et brut gardés, pas de prix à l’unité (égoutté par boîte ou pour le lot ?)');
+  const pack = await produit('Pack de ce lot', null, { lot: [[lotEgoutte, 2]] });
+  assert.deepEqual([(await etat(pack)).net, (await etat(pack)).pu, (await etat(pack)).motif], [750, null, 'ambigu'], 'le motif suit dans un lot du même produit');
 });
 
 let BOX, PACK;

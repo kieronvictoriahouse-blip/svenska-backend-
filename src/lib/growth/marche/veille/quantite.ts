@@ -16,7 +16,9 @@
    - un poids approximatif (« ≈ 1,1 kg », « environ », « ca 300 g ») : rien ;
    - une conserve : le poids net égoutté (« 125 g (79 g égoutté) » → 79 g),
      base du prix au kilo (arrêté du 16/11/1999, art. 4) ; le poids net se
-     lit hors de cette mention, et sans autre poids il n'y a rien.
+     lit hors de cette mention, et sans autre poids il n'y a rien ; un lot
+     avec un poids égoutté (« 3 x 125 g (79 g égoutté) ») : rien, ambigu ;
+   - « + pant » (consigne suédoise) est ignoré.
 
    Les liquides sont en millilitres : le prix rapporté est alors au litre. */
 
@@ -45,7 +47,8 @@ const arrondi = (x: number) => Math.round(x * 10) / 10;
 
 export function lireQuantite(texte: string | null | undefined): Quantite | null {
   if (!texte) return null;
-  const t = String(texte).toLowerCase().replace(/[×*]/g, 'x').replace(/[  ]/g, ' ').replace(/(\d),(\d)/g, '$1.$2');
+  const t = String(texte).toLowerCase().replace(/[×*]/g, 'x').replace(/[  ]/g, ' ').replace(/(\d),(\d)/g, '$1.$2')
+    .replace(/\+\s*pant\b/g, ' '); // consigne suédoise, pas une quantité ajoutée
   // Poids net cherché hors de la mention du poids égoutté (« égoutté : 79 g, 125 g » → 125 g).
   const s = t.replace(EGOUTTE_TOUS, ' ');
   const m = QUANTITE.exec(s);
@@ -62,7 +65,8 @@ export function lireQuantite(texte: string | null | undefined): Quantite | null 
     const e = EGOUTTE.exec(t);
     if (e) {
       const egouttee = arrondi(Number(e[1] ?? e[3]) * ((e[2] ?? e[4]) === 'kg' ? 1000 : 1));
-      if (egouttee > 0 && egouttee <= brute) return { quantite: egouttee, unite, unites };
+      // Lot avec un poids égoutté : par boîte ou pour le lot ? Inconnu, pas de prix au kilo.
+      if (egouttee > 0 && egouttee <= brute) return unites > 1 ? null : { quantite: egouttee, unite, unites };
     }
   }
   return { quantite: brute, unite, unites };

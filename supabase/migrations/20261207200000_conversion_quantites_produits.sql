@@ -99,7 +99,11 @@ COMMENT ON COLUMN public.products.poids_brut_origine IS 'Calculé : fiche (weigh
               sans multiplicateur (« 16 sachets de 22 g », « 6-pack 40 g ») ;
               poids d'une unité ou du lot ? Inconnu : à vérifier, plutôt
               qu'un prix au kilo 16 fois trop haut (contre-audit Supply R2).
-              Une addition (« 2 x 150 g + 1 x 100 g ») l'est aussi (N3).
+              Une addition (« 2 x 150 g + 1 x 100 g ») l'est aussi (N3),
+              sauf « + pant » (consigne suédoise, ignorée). Un lot avec un
+              poids égoutté (« 3 x 125 g (79 g égoutté) ») garde nette et
+              brute mais reçoit « ambigu » : égoutté par boîte ou pour le
+              lot ? Pas de prix à l'unité (N4).
    Règles partagées avec lireQuantite (veille, textes des concurrents) :
    tests/growth/quantites-produits-sql.test.mjs les compare, avec les cas
    du lecteur logistique de Supply (poidsNetGrammes). */
@@ -131,6 +135,8 @@ BEGIN
   END IF;
   t := translate(lower(texte), '×*' || chr(160) || chr(8239), 'xx  ');
   t := regexp_replace(t, '(\d),(\d)', '\1.\2', 'g');
+  -- « + pant » (consigne suédoise) n'est pas une quantité ajoutée (contre-audit Supply N5).
+  t := regexp_replace(t, '\+\s*pant\M', ' ', 'g');
 
   -- Le poids net se cherche hors de la mention du poids égoutté : dans
   -- « égoutté : 79 g, 125 g », il vaut 125 g (contre-audit Supply N2).
@@ -177,6 +183,13 @@ BEGIN
       egouttee := round(coalesce(e[1], e[3])::numeric * CASE coalesce(e[2], e[4]) WHEN 'kg' THEN 1000 ELSE 1 END, 1);
       IF egouttee <= 0 OR egouttee > nette THEN
         egouttee := NULL;
+      END IF;
+      -- Lot (multiplicateur) avec un poids égoutté : par boîte ou pour le lot ?
+      -- Inconnu : pas de prix à l'unité, plutôt qu'un prix au kilo 3 fois trop
+      -- haut ; poids net et brut gardés (contre-audit Supply N4).
+      IF egouttee IS NOT NULL AND k > 1 THEN
+        egouttee := NULL;
+        motif := 'ambigu';
       END IF;
     END IF;
   END IF;
@@ -275,7 +288,11 @@ BEGIN
       quantite_nette := q.nette;
       quantite_unite := q.unite;
       quantite_origine := 'fiche';
-      quantite_prix_unitaire := coalesce(q.egouttee, q.nette);
+      IF q.motif IS NULL THEN
+        quantite_prix_unitaire := coalesce(q.egouttee, q.nette);
+      ELSE
+        prix_unitaire_motif := q.motif; -- poids net connu, base du prix à l'unité incertaine
+      END IF;
     ELSE
       prix_unitaire_motif := q.motif;
     END IF;
