@@ -105,6 +105,22 @@ test('reformuler : passerelle en erreur ou trop lente → texte calculé', async
   assert.ok(Date.now() - debut < 2000, `délai non tenu : ${Date.now() - debut} ms`);
 });
 
+test('reformuler : exception hors passerelle commune → type d’erreur seul, jamais son message', async () => {
+  const fausseCle = 'sk-ant-api03-' + 'x'.repeat(24);
+  class ErreurBizarre extends Error { constructor(m) { super(m); this.name = `cle=${fausseCle}`; } }
+  const cas = [
+    [{ reserver: async () => { throw new Error(`clé ${fausseCle} refusée`); }, appeler: async () => ({ disponible: false, raison: 'x' }) }, 'erreur : Error'],
+    [{ reserver: async () => ({ ok: true, reservation: 'r' }), appeler: async () => { throw new TypeError(`IA_ANTHROPIC_KEY=${fausseCle}`); } }, 'erreur : TypeError'],
+    [{ reserver: async () => ({ ok: true, reservation: 'r' }), appeler: async () => { throw fausseCle; } }, 'erreur : string'],
+    [{ reserver: async () => ({ ok: true, reservation: 'r' }), appeler: async () => { throw new ErreurBizarre('x'); } }, 'erreur : Error'],
+  ];
+  for (const [p, motif] of cas) {
+    const r = await ia.reformuler(p, INVESTIR, {});
+    assert.deepEqual(r, { texte: INVESTIR, ia: false, coutUsd: 0, motif });
+    assert.doesNotMatch(JSON.stringify(r), /sk-ant|KEY/);
+  }
+});
+
 test('reformuler : texte avec donnée sensible, vide ou trop long → aucun appel', async () => {
   for (const t of [INVESTIR + '\nIBAN FR76 3000 6000 0112 3456 7890 189', INVESTIR + '\ncontact a@b.fr', '', 'x'.repeat(ia.SOURCE_MAX + 1)]) {
     const journal = [];
