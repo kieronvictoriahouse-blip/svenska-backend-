@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
   if (!admin || boutiqueExplicite(req)) q = q.eq('boutique_id', boutiqueDeRequete(req));
   const { data, error } = await q.order('sort_order', { ascending: true });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return cacheSelon(NextResponse.json({ categories: data }), admin, CDN_FICHE);
+  return cacheSelon(req, NextResponse.json({ categories: data }), admin, CDN_FICHE);
 }
 
 export async function POST(req: NextRequest) {

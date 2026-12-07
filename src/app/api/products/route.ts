@@ -123,7 +123,7 @@ export async function GET(req: NextRequest) {
 
   /* Vitrine : quelques minutes au CDN (src/lib/cache-public.ts) au lieu
      d'une lecture du catalogue et des commandes à chaque page vue. */
-  return cacheSelon(NextResponse.json({ products: produits }), isAdmin, CDN_CATALOGUE);
+  return cacheSelon(req, NextResponse.json({ products: produits }), isAdmin, CDN_CATALOGUE);
 }
 
 export async function POST(req: NextRequest) {

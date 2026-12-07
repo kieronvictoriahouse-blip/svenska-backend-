@@ -115,7 +115,7 @@ export async function GET(req: NextRequest) {
      Swedish Cravings, et `key` reste unique sur toute la table : leur
      insertion échouerait, et le tampon de version est celui de « sc ». */
   if (b !== BOUTIQUE_DEFAUT) {
-    return cacheSelon(NextResponse.json({ cms: existing.filter((r: any) => r.key !== '_seed_version') }), admin, CDN_FICHE);
+    return cacheSelon(req, NextResponse.json({ cms: existing.filter((r: any) => r.key !== '_seed_version') }), admin, CDN_FICHE);
   }
   const existingMap = new Map(existing.map((r: any) => [r.key, r]));
 
@@ -152,7 +152,7 @@ export async function GET(req: NextRequest) {
   /* Textes identiques pour tous les visiteurs : 2 minutes au CDN
      (src/lib/cache-public.ts). L'écran « Textes d'accueil » lit avec
      son jeton, donc toujours en direct. */
-  return cacheSelon(NextResponse.json({ cms: existing.filter((r: any) => r.key !== '_seed_version') }), admin, CDN_FICHE);
+  return cacheSelon(req, NextResponse.json({ cms: existing.filter((r: any) => r.key !== '_seed_version') }), admin, CDN_FICHE);
 }
 
 export async function PUT(req: NextRequest) {

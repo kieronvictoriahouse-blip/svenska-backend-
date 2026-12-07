@@ -70,7 +70,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       if (d !== null) { (data as any).track_stock = true; (data as any).stock = d; }
       pourVitrine(data);
     }
-    return cacheSelon(NextResponse.json({ product: data }), isAdmin, CDN_FICHE);
+    return cacheSelon(req, NextResponse.json({ product: data }), isAdmin, CDN_FICHE);
   }
 
   if (!isAdmin) pourVitrine(data);
@@ -82,7 +82,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     (data as any).stock = (data as any).stock - (r[params.id] || 0);
   }
 
-  return cacheSelon(NextResponse.json({ product: data }), isAdmin, CDN_FICHE);
+  return cacheSelon(req, NextResponse.json({ product: data }), isAdmin, CDN_FICHE);
 }
 
 // ─── PUT /api/products/[id] ───────────────────────────────────────
