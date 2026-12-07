@@ -12,6 +12,7 @@ BEGIN
     END LOOP;
   END IF;
 END $$;
+DROP FUNCTION IF EXISTS public.paniers_mesure_imports_v1(text);
 DROP FUNCTION IF EXISTS public.paniers_mesure_retirer_import_v1(text, text);
 DROP FUNCTION IF EXISTS public.paniers_mesure_importer_v1(text, text, text, jsonb, text);
 DROP FUNCTION IF EXISTS public.paniers_mesure_recalculer_jours_v1(text, date[]);

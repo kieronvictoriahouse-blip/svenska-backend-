@@ -252,3 +252,20 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.paniers_mesure_retirer_import_v1(text, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.paniers_mesure_retirer_import_v1(text, text) TO service_role;
+
+-- Lecture pour l'écran Paniers : imports actifs, période et totaux seulement
+-- (jamais leurs lignes), pour signaler la part d'historique reconstitué.
+CREATE OR REPLACE FUNCTION public.paniers_mesure_imports_v1(p_boutique text)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+  SELECT coalesce(jsonb_agg(jsonb_build_object('import_id', import_id, 'source', source, 'debut', debut, 'fin', fin,
+           'totaux', totaux, 'importe_le', importe_le) ORDER BY debut), '[]'::jsonb)
+  FROM public.mesure_paniers_imports
+  WHERE boutique_id = p_boutique AND retire_le IS NULL;
+$$;
+REVOKE ALL ON FUNCTION public.paniers_mesure_imports_v1(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.paniers_mesure_imports_v1(text) TO service_role;

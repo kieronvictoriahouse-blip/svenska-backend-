@@ -69,6 +69,11 @@ test('import nominal : heures versées, jours recalculés, registre et journal',
   assert.deepEqual([l.demarres, l.abandonnes, Number(l.v)], [2, 1, 5.4]);
   assert.equal(await nombre(`select count(*) from public.mesure_paniers_imports where import_id = 'live-carts-test' and retire_le is null`), 1);
   assert.equal(await nombre(`select count(*) from public.system_events where source = 'paniers-mesure' and level = 'info'`), 1);
+  // Lecture pour l'écran : période et totaux, jamais les lignes ; une autre boutique ne voit rien.
+  const lus = (await valeur(db, `select public.paniers_mesure_imports_v1('sc') r`)).r;
+  assert.deepEqual(lus.map(i => [i.import_id, i.totaux.demarres]), [['live-carts-test', 3]]);
+  assert.ok(!('lignes' in lus[0]) && !('empreinte' in lus[0]));
+  assert.deepEqual((await valeur(db, `select public.paniers_mesure_imports_v1('se') r`)).r, []);
 });
 
 test('une seule fois par identifiant ; empreinte vérifiée', async () => {
@@ -152,6 +157,7 @@ test('retrait exact : heures importées soustraites, mesure en place intacte, jo
   assert.ok((await valeur(db, `select retire_le from public.mesure_paniers_imports where import_id = 'live-carts-test'`)).retire_le);
   const again = (await valeur(db, `select public.paniers_mesure_retirer_import_v1('sc', 'live-carts-test') r`)).r;
   assert.ok(again.deja_retire_le);
+  assert.deepEqual((await valeur(db, `select public.paniers_mesure_imports_v1('sc') r`)).r, [], 'un import retiré n’est plus signalé');
   // Un retrait ne rouvre pas l'identifiant.
   await refus('live-carts-test', lignesTypes(), /déjà passé/);
 });
@@ -172,6 +178,7 @@ test('droits : rôle de service seulement', async () => {
     assert.equal((await valeur(db, `select has_table_privilege($1, 'public.mesure_paniers_imports', 'select') ok`, [role])).ok, false);
     for (const f of ['public.paniers_mesure_importer_v1(text, text, text, jsonb, text)',
                      'public.paniers_mesure_retirer_import_v1(text, text)',
+                     'public.paniers_mesure_imports_v1(text)',
                      'public.paniers_mesure_recalculer_jours_v1(text, date[])']) {
       assert.equal((await valeur(db, `select has_function_privilege($1, $2, 'execute') ok`, [role, f])).ok, false, role + ' ' + f);
     }
