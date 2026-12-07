@@ -210,6 +210,10 @@ function Contenu({ d }: { d: any }) {
             <Tuile libelle="Ruptures ou sous 7 jours" valeur={d.stock.ruptures.nombre ?? 'manquant'} statut={d.stock.ruptures.nombre === null ? 'manquant' : 'mesure'} />
             <Tuile libelle="Dormants" valeur={d.stock.dormants ?? 'manquant'} statut={d.stock.dormants === null ? 'manquant' : 'mesure'}
                    sous={<>sans vente depuis 60 j · valeur {valeur(d.stock.valeurDormante)}{d.stock.valeurDormante.perime && <> <b style={{ color: T.ink }}>(périmée)</b></>}</>} />
+            {d.stock.attente && (
+              <Tuile libelle="Clients en attente" valeur={d.stock.attente.demandes ?? 'manquant'} statut={d.stock.attente.demandes === null ? 'manquant' : 'mesure'}
+                     sous={<>« prévenez-moi » sur des produits sans stock{d.stock.attente.horsSuivi ? ` · ${d.stock.attente.horsSuivi} sur des produits retirés` : ''}</>} />
+            )}
           </div>
           {d.stock.ruptures.produits.length > 0 && (
             <table style={table}>
@@ -217,6 +221,15 @@ function Contenu({ d }: { d: any }) {
               <tbody>{d.stock.ruptures.produits.map((x: any) => (
                 <tr key={x.product_id}><td style={td}>{x.nom || x.product_id}</td>
                   <td style={tdNum}>{x.rupture ? 'en rupture' : x.couverture_j === null ? '—' : `${x.couverture_j.toLocaleString('fr-FR')} j`}</td></tr>
+              ))}</tbody>
+            </table>
+          )}
+          {d.stock.attente?.produits?.length > 0 && (
+            <table style={table}>
+              <thead><tr><th style={th}>Attendu par des clients</th><th style={thNum}>Demandes</th><th style={thNum}>En route</th></tr></thead>
+              <tbody>{d.stock.attente.produits.map((x: any) => (
+                <tr key={x.product_id}><td style={td}>{x.nom || x.product_id}{x.masque && <div style={{ fontSize: 11, color: T.text3 }}>masqué pour rupture</div>}</td>
+                  <td style={tdNum}>{x.demandes}</td><td style={tdNum}>{x.en_route > 0 ? x.en_route : '—'}</td></tr>
               ))}</tbody>
             </table>
           )}
