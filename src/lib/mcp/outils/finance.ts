@@ -2,7 +2,7 @@ import { GET as routeRentabilite } from '@/app/api/supply/rentabilite/route';
 import { GET as routeTransport } from '@/app/api/supply/transport/route';
 import { S } from '../schema';
 import type { Outil } from '../types';
-import { euros, lu, statutDeFaits, viaRoute } from './communs';
+import { euros, lu, perime, statutDeFaits, statutFait, viaRoute } from './communs';
 
 /* F. Finance — faits du moteur Supply (réel / estimé / manquant, jamais 0
    pour un manquant), rentabilité par axe, transport, anomalies. Aucun
@@ -30,16 +30,16 @@ export const outilsFinance: Outil[] = [
       if (a.domaine) q = q.eq('domaine', a.domaine);
       if (a.prefixe) q = q.like('cle', a.prefixe.replace(/[%_]/g, '') + '%');
       const faits = (lu(await q, 'faits') as any[]) || [];
-      const perime = Date.now() - 36 * 3600_000;
+      // Règle des 36 h du moteur (estPerime, N2 de Supply) : un fait périmé compte « manquant » dans le statut global.
       return {
         donnees: faits.map(f => ({
           cle: f.cle, domaine: f.domaine, montant_eur: euros(f.montant_minor), quantite: f.quantite,
           statut: f.statut, fiabilite: f.fiabilite, source: f.source, periode: [f.periode_debut, f.periode_fin],
-          maj_le: f.maj_le, perime: Date.parse(f.maj_le) < perime,
+          maj_le: f.maj_le, perime: f.statut !== 'manquant' && perime(f.maj_le, ctx.maintenant),
         })),
-        statut_donnees: statutDeFaits(faits.map(f => f.statut)),
+        statut_donnees: statutDeFaits(faits.map(f => statutFait(f, ctx.maintenant))),
         sources: ['supply.faits'],
-        avertissements: ['Un fait « manquant » n’a pas de montant : ne pas le lire comme 0. Un fait de plus de 36 h est marqué « perime ».'],
+        avertissements: ['Un fait « manquant » n’a pas de montant : ne pas le lire comme 0. Un fait de plus de 36 h est marqué « perime » : le dire, ne pas le présenter comme la valeur du jour.'],
       };
     },
   },
@@ -54,11 +54,16 @@ export const outilsFinance: Outil[] = [
     async executer(ctx) {
       const r = lu(await ctx.db.schema('supply').from('tresorerie_instantanes').select('au, projection, manquants').eq('boutique_id', 'sc').order('au', { ascending: false }).limit(1), 'trésorerie') as any[];
       const t = r?.[0] || null;
+      // Âge de l'instantané (N2 de Supply) : au-delà de 36 h, il est périmé et présenté « manquant ».
+      const vieux = !!t && perime(t.au, ctx.maintenant);
       return {
-        donnees: t,
-        statut_donnees: !t ? 'manquant' : (Array.isArray(t.manquants) && t.manquants.length ? 'mixte' : 'estime'),
+        donnees: t ? { ...t, perime: vieux } : null,
+        statut_donnees: !t || vieux ? 'manquant' : (Array.isArray(t.manquants) && t.manquants.length ? 'mixte' : 'estime'),
         sources: ['supply.tresorerie_instantanes'],
-        avertissements: ['Une projection est une estimation : la présenter comme telle.'],
+        avertissements: [
+          'Une projection est une estimation : la présenter comme telle.',
+          ...(vieux ? [`Instantané du ${String(t.au).slice(0, 16)} : plus de 36 h, périmé. Ne pas le présenter comme la trésorerie du jour.`] : []),
+        ],
       };
     },
   },

@@ -1,10 +1,11 @@
 import { GET as routeDirection } from '@/app/api/supply/direction/route';
-import { repondreQuestion, statutErreur } from '@/lib/supply/lecture';
+import { faitsCites, statutErreur } from '@/lib/supply/lecture';
+import { reconnaitre, repondre } from '@/lib/supply/direction/questions';
 import { GET as routeEtatCroissance } from '@/app/api/growth/etat/route';
 import { S } from '../schema';
 import type { Outil } from '../types';
 import { ErreurOutil } from '../types';
-import { lu, viaRoute } from './communs';
+import { lu, masquerMontants, statutDeFaits, viaRoute, voirFinance } from './communs';
 
 /* A. Direction générale — lit le tableau de direction du moteur Supply
    (/admin/direction) et sa réponse aux questions, sans rien recalculer. */
@@ -39,18 +40,25 @@ export const outilsDirection: Outil[] = [
     description: 'Pose une question en français au moteur Supply (« quel est mon bénéfice ce mois-ci ? », « combien puis-je réinvestir ? », « quelle est ma trésorerie ? »). La réponse cite les faits datés utilisés et dit ce qui manque ; un fait de plus de 36 heures est signalé périmé et n’est pas utilisé. Aucune IA n’est appelée côté serveur ; rien n’est écrit, le texte de la question n’est pas gardé.',
     entree: S.objet({ question: S.texte('Question en langage naturel', 500, { minLength: 3 }) }, ['question']),
     async executer(ctx, a) {
-      let r: Awaited<ReturnType<typeof repondreQuestion>>;
-      try { r = await repondreQuestion('sc', a.question, ctx.maintenant); } catch (e) {
-        const s = statutErreur(e);
-        if (s === 400) throw new ErreurOutil('Question refusée par le moteur Supply.');
-        if (s === 500) throw new ErreurOutil('Faits Supply illisibles : pas de réponse (jamais de réponse partielle).', 'indisponible');
+      // Même calcul que repondreQuestion (lecture.ts) : faitsCites + reconnaitre + repondre, pour garder sous la main
+      // le statut de chaque fait cité (N3 de Supply : la réponse n'est « réelle » que si tous ses faits le sont).
+      const q = String(a.question || '').slice(0, 500);
+      if (q.trim().length < 3) throw new ErreurOutil('Question vide.');
+      let faits: Awaited<ReturnType<typeof faitsCites>>;
+      try { faits = await faitsCites('sc'); } catch (e) {
+        if (statutErreur(e) === 500) throw new ErreurOutil('Faits Supply illisibles : pas de réponse (jamais de réponse partielle).', 'indisponible');
         throw e;
       }
-      const manquants = (r.reponse as any)?.manquants;
+      const intention = reconnaitre(q);
+      const reponse = repondre(intention, faits, ctx.maintenant);
+      const parId = new Map(faits.map(f => [String(f.id), f]));
+      const cites = (reponse.faits || []).map(id => parId.get(String(id))).filter(Boolean) as typeof faits;
+      const statuts = cites.map(f => f.statut);
+      if ((reponse.manquants || []).length) statuts.push('manquant');
       return {
-        donnees: r,
-        statut_donnees: Array.isArray(manquants) && manquants.length ? 'mixte' : 'reel',
-        sources: ['supply.faits (version de règle courante)', 'moteur Supply (repondreQuestion, src/lib/supply/lecture.ts)'],
+        donnees: { intention, reponse, faits_cites: cites.map(f => ({ id: f.id, cle: f.cle, statut: f.statut, source: f.source, maj_le: f.maj_le })) },
+        statut_donnees: statutDeFaits(statuts),
+        sources: ['supply.faits (version de règle courante)', 'moteur Supply (faitsCites + repondre, comme repondreQuestion)'],
       };
     },
   },
@@ -75,9 +83,18 @@ export const outilsDirection: Outil[] = [
         ctx.db.from('order_line_choices').select('id, status, created_at').in('status', ['pending', 'sent']).limit(50),
       ]);
       const poids: Record<string, number> = { critique: 0, haute: 1, attention: 2, moyenne: 2, basse: 3, info: 4 };
+      const fin = voirFinance(ctx);
       const signaux: Array<{ gravite: number; type: string; libelle: string; source: string; depuis: string | null }> = [];
-      for (const x of (lu(alertes, 'alertes') as any[]) || []) signaux.push({ gravite: poids[x.severity] ?? 2, type: 'alerte', libelle: `${x.source} : ${String(x.message).slice(0, 160)}`, source: 'growth.alerts', depuis: x.opened_at });
-      for (const x of (anomalies.error ? [] : anomalies.data || []) as any[]) signaux.push({ gravite: poids[x.gravite] ?? 2, type: 'anomalie', libelle: `${x.type} — ${String(x.objet).slice(0, 120)}${x.montant_minor != null && ctx.acteur.domaines.has('finance') ? ` (${(Number(x.montant_minor) / 100).toFixed(2)} €)` : ''}`, source: 'supply.anomalies', depuis: x.vue_derniere });
+      // Sans la portée finance, un montant écrit dans un message d'alerte est masqué.
+      for (const x of (lu(alertes, 'alertes') as any[]) || []) signaux.push({ gravite: poids[x.severity] ?? 2, type: 'alerte', libelle: `${x.source} : ${fin ? String(x.message).slice(0, 160) : masquerMontants(String(x.message).slice(0, 160))}`, source: 'growth.alerts', depuis: x.opened_at });
+      const listeAnomalies = (anomalies.error ? [] : anomalies.data || []) as any[];
+      if (fin) {
+        for (const x of listeAnomalies) signaux.push({ gravite: poids[x.gravite] ?? 2, type: 'anomalie', libelle: `${x.type} — ${String(x.objet).slice(0, 120)}${x.montant_minor != null ? ` (${(Number(x.montant_minor) / 100).toFixed(2)} €)` : ''}`, source: 'supply.anomalies', depuis: x.vue_derniere });
+      } else if (listeAnomalies.length) {
+        // N7 de Supply : sans la portée finance, ni objet ni type (un titre de dépense est déjà un signal financier), seulement le nombre.
+        const pire = Math.min(...listeAnomalies.map(x => poids[x.gravite] ?? 2));
+        signaux.push({ gravite: pire, type: 'anomalies', libelle: `${listeAnomalies.length} anomalie(s) Supply ouverte(s) — détail réservé à la portée finance (écran Supply → Anomalies).`, source: 'supply.anomalies', depuis: listeAnomalies[0]?.vue_derniere ?? null });
+      }
       for (const j of (lu(jobs, 'tâches') as any[]) || []) if (j.enabled && (j.last_status === 'erreur' || j.last_status === 'partiel')) signaux.push({ gravite: j.last_status === 'erreur' ? 1 : 2, type: 'tache_en_erreur', libelle: `${j.code} (${j.engine}) : ${j.last_status} — ${String(j.last_message || '').slice(0, 120)}`, source: 'growth.jobs', depuis: j.last_run_at });
       for (const x of (actions.error ? [] : actions.data || []) as any[]) signaux.push({ gravite: x.risk === 'R3' || x.risk === 'R2' ? 2 : 3, type: 'action_a_valider', libelle: `${x.engine} : ${String(x.title).slice(0, 140)} (${x.action_type}, risque ${x.risk})`, source: 'growth.actions', depuis: x.created_at });
       for (const o of (lu(nonExpediees, 'commandes') as any[]) || []) signaux.push({ gravite: 1, type: 'commande_non_expediee', libelle: `${o.order_number} (${o.status}) depuis le ${String(o.created_at).slice(0, 10)}`, source: 'public.orders', depuis: o.created_at });

@@ -54,14 +54,43 @@ function luhn(chiffres: string): boolean {
   return s % 10 === 0;
 }
 
+/* IBAN : clé ISO 13616 (mod 97 = 1). Sans elle, « SE » suivi de 16 chiffres
+   (une référence, un numéro de lot) était pris pour un IBAN (N1 de Supply). */
+function ibanValide(brut: string): boolean {
+  const s = brut.replace(/\s/g, '').toUpperCase();
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(s)) return false;
+  const r = s.slice(4) + s.slice(0, 4);
+  let reste = 0;
+  for (let i = 0; i < r.length; i++) {
+    const c = r[i];
+    const v = c >= 'A' && c <= 'Z' ? String(c.charCodeAt(0) - 55) : c;
+    for (let j = 0; j < v.length; j++) reste = (reste * 10 + Number(v[j])) % 97;
+  }
+  return reste === 1;
+}
+
+/* Clés et jetons : formats réels seulement (préfixe avec tiret bas, JWT à
+   trois segments). « sk »/« pk » suivis de lettres (skatteavdrag_…,
+   skumtomtar-original-100g, pkg-…) ne sont pas des secrets (N1 de Supply). */
+const SECRETS = new RegExp([
+  '\\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}',
+  '\\bwhsec_[A-Za-z0-9+/=]{16,}',
+  '\\bsbp_[A-Za-z0-9]{16,}',
+  '\\bsb_(?:secret|publishable)_[A-Za-z0-9_-]{16,}',
+  '\\bsk-(?:ant|proj)-[A-Za-z0-9_-]{16,}',
+  '\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}',
+  '\\bsc[aprcs]_[A-Za-z0-9]{16,}',
+].join('|'), 'g');
+
 const MOTIFS_SENSIBLES: Array<[RegExp, string | ((m: string) => string)]> = [
   [/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[e-mail]'],
-  // Pas de \b devant « + » : il n'y a jamais de limite de mot entre une espace et « + ».
-  [/\+\d[\d\s.-]{7,}\d\b/g, '[téléphone]'],
+  // International : « + », indicatif, puis 7 à 12 chiffres séparés au plus par UN espace, point ou tiret.
+  // « +1 234.56 - 2 500 € » (un calcul) n'en est pas un (N1 de Supply). Pas de \b devant « + ».
+  [/\+\d{1,3}(?:[\s.-]?\d){7,12}\b(?!\s?(?:€|kr|%|[.,]\d))/g, '[téléphone]'],
   [/\b0[1-9](?:[\s.-]?\d{2}){4}\b/g, '[téléphone]'],
-  [/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/gi, (m: string) => (/\d{4}/.test(m) && /^[A-Z]{2}\d{2}/i.test(m) && m.replace(/\s/g, '').length >= 15 ? '[iban]' : m)],
+  [/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/gi, (m: string) => (ibanValide(m) ? '[iban]' : m)],
   [/\b(?:\d[ -]?){15,19}\b/g, (m: string) => (luhn(m.replace(/\D/g, '')) ? '[numéro]' : m)],
-  [/\b(?:sk|rk|pk|whsec|sbp?|eyJ|sc[aprcs]_)[A-Za-z0-9_-]{16,}/g, '[secret]'],
+  [SECRETS, '[secret]'],
 ];
 
 /** Retire ce qui ressemble à une donnée personnelle ou à un secret dans un texte libre. */
@@ -91,12 +120,16 @@ const IDENTIFIANT = /^(?:[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
    mcp:finance). La clé est découpée en mots (snake_case et camelCase) ;
    un mot qui commence par l'un de ces radicaux la fait retirer. */
 const RADICAUX_FINANCE = ['cout', 'coût', 'cost', 'marge', 'margin', 'contribution', 'tresor', 'trésor', 'treasur', 'benefice', 'bénéfice', 'profit', 'cotisation', 'dette', 'debt', 'budget', 'plancher', 'depense', 'dépense', 'spend', 'cash', 'rentabilit'];
-const MOTS_FINANCE = ['fee', 'fees', 'frais', 'charges', 'roi', 'roas', 'cpa'];
-const COMPOSES_FINANCE = ['prix_achat', 'purchase_price', 'unit_price_eur_achat', 'resultat_net', 'resultat_mensuel'];
+const MOTS_FINANCE = ['fee', 'fees', 'frais', 'charges', 'roi', 'roas', 'cpa', 'summa', 'delsumma'];
+// Achats (B1 de Supply) : totaux de ticket, change, minimum de tournée — prix d'achat, jamais prix de vente.
+const COMPOSES_FINANCE = ['prix_achat', 'purchase_price', 'unit_price_eur_achat', 'resultat_net', 'resultat_mensuel',
+  'total_ocr', 'total_lines', 'goods_eur', 'exchange_rate', 'change_estime', 'change_realise', 'minimum_tournee'];
 export function cleFinanciere(cle: string): boolean {
   const mots = cle.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-zà-ÿ0-9]+/).filter(Boolean);
   const joint = mots.join('_');
-  return COMPOSES_FINANCE.some(c => joint.indexOf(c) >= 0)
+  // Un prix en couronnes est un prix d'achat (la boutique vend en euros) : prix_sek, prix_max_sek, dernierPrixSek, senaste_pris_sek…
+  const prixSek = mots.indexOf('sek') >= 0 && mots.some(m => m === 'prix' || m === 'pris' || m === 'price' || m === 'total');
+  return prixSek || COMPOSES_FINANCE.some(c => joint.indexOf(c) >= 0)
     || mots.some(m => MOTS_FINANCE.indexOf(m) >= 0 || RADICAUX_FINANCE.some(r => m.indexOf(r) === 0));
 }
 export function retirerFinance<T>(v: T, profondeur = 0): T {

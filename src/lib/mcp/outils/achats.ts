@@ -7,7 +7,7 @@ import { coutTournee, grille, PARAMS_DEFAUT } from '@/lib/supply/transport/tourn
 import { S } from '../schema';
 import type { Outil } from '../types';
 import { ErreurOutil } from '../types';
-import { arrondi, euros, lu, statutDeFaits, UUID_RE, viaRoute } from './communs';
+import { arrondi, euros, lu, masquerMontants, statutDeFaits, statutFait, UUID_RE, viaRoute, voirFinance } from './communs';
 
 /* E. Achats et supply chain — propositions, budget, simulations et liste
    d'achat Gekås. La proposition est celle du moteur Supply (même calcul,
@@ -27,12 +27,25 @@ export const outilsAchats: Outil[] = [
     domaine: 'achats',
     niveau: 1,
     lectureSeule: true,
-    description: 'Dernières propositions d’achat (réassort, croissance, tests) avec leurs lignes, budget, dépense, statut et motif. Les décisions restent au titulaire dans le back-office.',
+    description: 'Dernières propositions d’achat (réassort, croissance, tests) avec leurs lignes (produit, enveloppe, quantité), statut et motif. Budget, dépense, coûts, marges attendues et prix plafond en couronnes seulement avec la portée finance. Les décisions restent au titulaire dans le back-office.',
     entree: S.objet({ limite: S.entier('Nombre de propositions', 1, 10, 3) }),
     async executer(ctx, a) {
       const r = await viaRoute(ctx, routeAchatsLire, { chemin: '/api/supply/achats' });
-      const props = Array.isArray(r?.propositions) ? r.propositions.slice(0, a.limite) : [];
-      return { donnees: props, statut_donnees: 'estime', sources: ['supply.propositions_achat', 'supply.proposition_lignes'] };
+      const fin = voirFinance(ctx);
+      // Recopie clé par clé (la lecture Supply fait select('*')) : une colonne ajoutée plus tard ne sort pas d'elle-même.
+      const props = (Array.isArray(r?.propositions) ? r.propositions.slice(0, a.limite) : []).map((p: any) => ({
+        id: p.id, calcule_le: p.calcule_le, statut: p.statut, decide_par: p.decide_par, decide_le: p.decide_le,
+        motif: fin ? p.motif ?? null : masquerMontants(p.motif),
+        ...(fin ? { budget_eur: euros(p.budget_minor), depense_eur: euros(p.depense_minor), parametres: p.parametres ?? null } : {}),
+        lignes: (Array.isArray(p.lignes) ? p.lignes : []).map((l: any) => ({
+          product_id: l.product_id, enveloppe: l.enveloppe, quantite: l.quantite,
+          ...(fin ? { cout_eur: euros(l.cout_minor), marge_attendue_eur: euros(l.marge_attendue_minor), prix_max_sek: l.prix_max_sek ?? null } : {}),
+        })),
+      }));
+      return {
+        donnees: props, statut_donnees: 'estime', sources: ['supply.propositions_achat', 'supply.proposition_lignes'],
+        avertissements: fin ? undefined : ['Sans la portée finance : budget, dépense, coûts, marges, prix plafond et minimum de tournée sont retirés, et les montants cités dans un motif sont masqués.'],
+      };
     },
   },
   {
@@ -46,11 +59,23 @@ export const outilsAchats: Outil[] = [
     entree: S.objet({}),
     async executer(ctx) {
       const cles = ['achats.budget', 'achats.dettes_fournisseurs', 'tresorerie.disponible_prudent', 'tresorerie.solde_banque', 'cotisations.provision'];
-      const r = lu(await ctx.db.schema('supply').from('faits').select('cle, montant_minor, statut, fiabilite, source, maj_le').eq('boutique_id', 'sc').in('cle', cles), 'faits') as any[];
+      const r = (lu(await ctx.db.schema('supply').from('faits').select('cle, montant_minor, statut, fiabilite, source, maj_le').eq('boutique_id', 'sc').in('cle', cles), 'faits') as any[]) || [];
+      // Règle des 36 h du moteur (N2 de Supply) : un budget périmé est « manquant », son montant n'est pas rendu.
+      const lignes = r.map(f => {
+        const statut = statutFait(f, ctx.maintenant);
+        const vieux = statut === 'manquant' && f.statut !== 'manquant';
+        return { cle: f.cle, montant_eur: vieux ? null : euros(f.montant_minor), statut, perime: vieux, fiabilite: f.fiabilite, source: f.source, maj_le: f.maj_le };
+      });
+      const absents = cles.filter(c => !r.some(f => f.cle === c));
+      const avert = [
+        ...(lignes.some(f => f.perime) ? ['Fait de plus de 36 h : périmé, présenté « manquant » (règle du moteur Supply). Relancer le calcul du matin avant de décider.'] : []),
+        ...(absents.length ? [`Faits absents : ${absents.join(', ')}.`] : []),
+      ];
       return {
-        donnees: (r || []).map(f => ({ cle: f.cle, montant_eur: euros(f.montant_minor), statut: f.statut, fiabilite: f.fiabilite, source: f.source, maj_le: f.maj_le })),
-        statut_donnees: statutDeFaits((r || []).map(f => f.statut)),
+        donnees: lignes,
+        statut_donnees: absents.length ? (lignes.length ? 'mixte' : 'manquant') : statutDeFaits(lignes.map(f => f.statut)),
         sources: ['supply.faits'],
+        avertissements: avert.length ? avert : undefined,
       };
     },
   },
@@ -60,7 +85,7 @@ export const outilsAchats: Outil[] = [
     domaine: 'achats',
     niveau: 2,
     lectureSeule: true,
-    description: 'Simule la proposition d’achat du moteur Supply pour un budget donné (en SEK ou en EUR) chez UN magasin (Gekås par défaut : ses coûts et conditionnements, les produits qu’il ne fournit pas écartés), SANS l’enregistrer, puis rend la liste pour l’acheteuse en Suède : noms suédois, quantités, dernier prix relevé et total estimé en couronnes, triés par enveloppe (réassort, croissance, tests). Dire tel quel à l’utilisateur : un produit sans coût est écarté ; un panier sous le minimum de tournée donne « attendre ». À utiliser pour « prépare une liste Gekås avec 10 000 SEK ».',
+    description: 'Simule la proposition d’achat du moteur Supply pour un budget donné (en SEK ou en EUR) chez UN magasin (Gekås par défaut : ses coûts et conditionnements, les produits qu’il ne fournit pas écartés), SANS l’enregistrer, puis rend la liste pour l’acheteuse en Suède : noms suédois, EAN, quantités (dernier prix relevé et total estimé en couronnes seulement avec la portée finance), triés par enveloppe (réassort, croissance, tests). Dire tel quel à l’utilisateur : un produit sans coût est écarté ; un panier sous le minimum de tournée donne « attendre ». À utiliser pour « prépare une liste Gekås avec 10 000 SEK ».',
     entree: S.objet({
       budget_sek: S.entier('Budget en couronnes suédoises', 500, 200_000),
       budget_eur: S.nombre('Budget en euros (si pas de SEK)', 50, 20_000),
@@ -99,6 +124,8 @@ export const outilsAchats: Outil[] = [
         if (String(l.magasin).toLowerCase().startsWith(cible)) dernierPrix.set(l.product_id, { prix: Number(l.prix_sek), magasin: l.magasin, le: l.releve_le });
       }
       const ENV: Record<string, string> = { reassort: 'Påfyllning', croissance: 'Tillväxt', tests: 'Test' };
+      // Sans la portée finance (B1 de Supply) : produits, EAN et quantités seulement — ni prix d'achat, ni sommes, ni budget.
+      const fin = voirFinance(ctx);
       let totalSek = 0, sansPrix = 0;
       const lignes = choix.map(c => {
         const p: any = nom.get(String(c.id)) || {};
@@ -106,34 +133,38 @@ export const outilsAchats: Outil[] = [
         const sousTotal = pr ? Math.round(pr.prix * Number(c.quantite) * 100) / 100 : null;
         if (sousTotal === null) sansPrix++; else totalSek += sousTotal;
         return {
-          enveloppe: c.enveloppe, avdelning: ENV[c.enveloppe] || c.enveloppe,
+          enveloppe: c.enveloppe as string, avdelning: ENV[c.enveloppe] || c.enveloppe,
           produkt: p.name_sv || c.nom || p.name_fr || c.id, nom_fr: p.name_fr || c.nom || null, ean: p.ean || null,
-          antal: c.quantite, senaste_pris_sek: pr?.prix ?? null, pris_datum: pr?.le ?? null, delsumma_sek: sousTotal,
-          cout_estime_eur: arrondi(c.cout), marge_attendue_eur: arrondi(c.margeAttendue),
-        };
+          antal: c.quantite,
+          ...(fin ? { senaste_pris_sek: pr?.prix ?? null, pris_datum: pr?.le ?? null, delsumma_sek: sousTotal, cout_estime_eur: arrondi(c.cout), marge_attendue_eur: arrondi(c.margeAttendue) } : {}),
+        } as Record<string, any>;
       });
       const texte = [
-        `Inköpslista – ${a.magasin || 'Gekås'} – budget ${a.budget_sek ?? Math.round(budgetEur * change.taux)} kr`,
+        `Inköpslista – ${a.magasin || 'Gekås'}${fin ? ` – budget ${a.budget_sek ?? Math.round(budgetEur * change.taux)} kr` : ''}`,
         ...['reassort', 'croissance', 'tests'].flatMap(env => {
           const l = lignes.filter(x => x.enveloppe === env);
-          return l.length ? [``, `## ${ENV[env]}`, ...l.map(x => `- ${x.antal} × ${x.produkt}${x.ean ? ` (EAN ${x.ean})` : ''}${x.senaste_pris_sek ? ` — ca ${x.senaste_pris_sek} kr/st` : ''}`)] : [];
+          return l.length ? [``, `## ${ENV[env]}`, ...l.map(x => `- ${x.antal} × ${x.produkt}${x.ean ? ` (EAN ${x.ean})` : ''}${fin && x.senaste_pris_sek ? ` — ca ${x.senaste_pris_sek} kr/st` : ''}`)] : [];
         }),
-        ``, `Uppskattad summa: ${Math.round(totalSek)} kr${sansPrix ? ` (+ ${sansPrix} varor utan registrerat pris)` : ''}`,
+        ...(fin ? [``, `Uppskattad summa: ${Math.round(totalSek)} kr${sansPrix ? ` (+ ${sansPrix} varor utan registrerat pris)` : ''}`] : []),
       ].join('\n');
       const avert = [
         'Simulation NON enregistrée : aucune proposition, aucune commande, aucun envoi. Pour l’enregistrer et la valider : Supply → Achats.',
-        'Les prix en couronnes sont les derniers relevés (tickets) : estimation, les prix en magasin peuvent avoir changé.',
-        `Change : ${change.taux} kr/€, règle du titulaire (pas le taux BCE).`,
+        ...(fin ? [
+          'Les prix en couronnes sont les derniers relevés (tickets) : estimation, les prix en magasin peuvent avoir changé.',
+          `Change : ${change.taux} kr/€, règle du titulaire (pas le taux BCE).`,
+        ] : ['Sans la portée finance : liste sans prix d’achat, sans sommes ni budget (produits, EAN et quantités seulement).']),
       ];
       if (prop.exclus.length) avert.push(`${prop.exclus.length} produit(s) écarté(s) (motif par ligne dans « exclus », par ex. coût d’achat inconnu).`);
-      if (prop.statut === 'attendre') avert.push(`Statut « attendre » : panier sous le minimum de tournée (${sim.minimum} €). Ce minimum est une hypothèse du moteur Supply, pas encore validée par le titulaire.`);
+      if (prop.statut === 'attendre') avert.push(fin
+        ? `Statut « attendre » : panier sous le minimum de tournée (${sim.minimum} €). Ce minimum est une hypothèse du moteur Supply, pas encore validée par le titulaire.`
+        : 'Statut « attendre » : panier sous le minimum de tournée. Ce minimum est une hypothèse du moteur Supply, pas encore validée par le titulaire.');
       if (prop.statut === 'budget_inconnu') avert.push('Budget inconnu : aucune liste chiffrée (jamais de budget inventé).');
       return {
         donnees: {
-          statut_proposition: prop.statut, motif: prop.motif, fournisseur: fs[0].company, minimum_tournee_eur: sim.minimum,
-          budget_eur: budgetEur, change_sek_par_eur: change.taux, change_source: change.source,
-          total_estime_sek: Math.round(totalSek), lignes_sans_prix: sansPrix, lignes, liste_suedois: texte,
-          exclus: prop.exclus.map(x => ({ produit: sim.noms[x.id] || x.id, quantite: x.quantite, motif: x.motif, enveloppe: x.enveloppe })),
+          statut_proposition: prop.statut, motif: fin ? prop.motif : masquerMontants(prop.motif), fournisseur: fs[0].company,
+          ...(fin ? { minimum_tournee_eur: sim.minimum, budget_eur: budgetEur, change_sek_par_eur: change.taux, change_source: change.source, total_estime_sek: Math.round(totalSek), lignes_sans_prix: sansPrix } : {}),
+          lignes, liste_suedois: texte,
+          exclus: prop.exclus.map(x => ({ produit: sim.noms[x.id] || x.id, quantite: x.quantite, motif: fin ? x.motif : masquerMontants(x.motif), enveloppe: x.enveloppe })),
         },
         statut_donnees: prop.statut === 'proposee' ? 'estime' : 'manquant',
         sources: ['moteur Supply (simulerAchat, src/lib/supply/lecture.ts, sans écriture)', 'supply.prix_fournisseurs', 'public.products', 'public.contacts (fournisseur)'],
@@ -147,7 +178,8 @@ export const outilsAchats: Outil[] = [
     domaine: 'achats',
     niveau: 1,
     lectureSeule: true,
-    description: 'Comparaison des prix relevés par produit et magasin suédois (meilleur magasin, variation depuis le premier relevé), d’après les tickets et l’assistant d’achat.',
+    finance: true,
+    description: 'Comparaison des prix d’achat relevés par produit et magasin suédois (meilleur magasin, variation depuis le premier relevé), d’après les tickets et l’assistant d’achat.',
     entree: S.objet({ limite: S.entier('Nombre de produits', 1, 100, 40) }),
     async executer(ctx, a) {
       const r = await viaRoute(ctx, routePrix, { chemin: '/api/supply/prix' });
@@ -229,11 +261,13 @@ export const outilsAchats: Outil[] = [
     domaine: 'achats',
     niveau: 1,
     lectureSeule: true,
-    description: 'Derniers tickets de caisse d’achat (magasin, date, devise, total) et réceptions de marchandises (numéro, statut, fournisseur).',
+    description: 'Derniers tickets de caisse d’achat (magasin, date, devise, statut ; totaux et change seulement avec la portée finance) et réceptions de marchandises (numéro, statut, fournisseur).',
     entree: S.objet({ limite: S.entier('Nombre de lignes de chaque type', 1, 50, 10) }),
     async executer(ctx, a) {
+      // Totaux de ticket et change = dépenses d'achat : colonnes lues seulement avec la portée finance (B1 de Supply).
+      const colonnes = 'id, store, purchased_at, currency, status, purchase_order_id, reception_id' + (voirFinance(ctx) ? ', exchange_rate, total_ocr, total_lines, goods_eur_ht' : '');
       const [t, r] = await Promise.all([
-        ctx.db.from('purchase_tickets').select('id, store, purchased_at, currency, exchange_rate, total_ocr, total_lines, goods_eur_ht, status, purchase_order_id, reception_id').order('purchased_at', { ascending: false }).limit(a.limite),
+        ctx.db.from('purchase_tickets').select(colonnes).order('purchased_at', { ascending: false }).limit(a.limite),
         ctx.db.from('receptions').select('id, number, supplier_name, status, received_at, purchase_order_id').order('created_at', { ascending: false }).limit(a.limite),
       ]);
       return { donnees: { tickets: lu(t, 'tickets'), receptions: lu(r, 'réceptions') }, statut_donnees: 'reel', sources: ['public.purchase_tickets', 'public.receptions'] };

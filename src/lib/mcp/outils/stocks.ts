@@ -3,7 +3,7 @@ import { declarerTypeAction, preparerAction } from '../actions';
 import { S } from '../schema';
 import type { ContexteOutil, Outil } from '../types';
 import { ErreurOutil } from '../types';
-import { ajouterJours, jourParis, lu, UUID_RE } from './communs';
+import { ajouterJours, euros, jourParis, lu, statutDeFaits, statutFait, UUID_RE, voirFinance } from './communs';
 
 /* D. Stocks — stock réel (products.stock, seul compteur), lots datés
    (growth.stock_lots), disponibilité et prévisions du moteur Supply (vues
@@ -73,18 +73,25 @@ export const outilsStocks: Outil[] = [
         ctx.db.from('products').select('id, name_fr, stock, is_active').eq('track_stock', true).limit(2000),
       ]);
       const previsions = new Map(((lu(prev, 'prévisions') as any[]) || []).map(p => [p.product_id, p]));
-      const lignes = ((lu(prod, 'produits') as any[]) || []).flatMap(p => {
+      const suivis = (lu(prod, 'produits') as any[]) || [];
+      // N5 de Supply : les produits sans prévision ne sont pas « sans risque » ; leur nombre est rendu.
+      let sansPrevision = 0, demandeNulle = 0;
+      const lignes = suivis.flatMap(p => {
         const f = previsions.get(p.id) as any;
-        if (!f || !(Number(f.central) > 0)) return [];
+        if (!f) { sansPrevision++; return []; }
+        if (!(Number(f.central) > 0)) { demandeNulle++; return []; }
         const parJour = Number(f.central) / COUV_HORIZON;
         const couverture = Math.max(0, Number(p.stock) || 0) / parJour;
         if (couverture >= a.jours) return [];
         return [{ id: p.id, nom: p.name_fr, actif: p.is_active, stock: p.stock, ventes_prevues_30j: { prudent: f.prudent, central: f.central, optimiste: f.optimiste }, couverture_jours: Math.round(couverture * 10) / 10, confiance: f.confiance, demande_censuree: f.censure, prevision_du: f.calcule_le }];
       }).sort((x, y) => x.couverture_jours - y.couverture_jours);
       return {
-        donnees: { seuil_jours: a.jours, nombre: lignes.length, produits: lignes.slice(0, a.limite) },
-        statut_donnees: 'estime', sources: ['supply.v_demand_v1', 'public.products'],
-        avertissements: ['Couverture = stock ÷ ventes prévues par jour : estimation. Une demande « censurée » a été sous-observée (ruptures passées).'],
+        donnees: { seuil_jours: a.jours, nombre: lignes.length, produits_suivis: suivis.length, sans_prevision: sansPrevision, demande_prevue_nulle: demandeNulle, produits: lignes.slice(0, a.limite) },
+        statut_donnees: sansPrevision ? 'mixte' : 'estime', sources: ['supply.v_demand_v1', 'public.products'],
+        avertissements: [
+          'Couverture = stock ÷ ventes prévues par jour : estimation. Une demande « censurée » a été sous-observée (ruptures passées).',
+          ...(sansPrevision ? [`${sansPrevision} produit(s) suivi(s) sans prévision à 30 jours : leur risque de rupture est inconnu, pas nul.`] : []),
+        ],
       };
     },
   },
@@ -119,22 +126,35 @@ export const outilsStocks: Outil[] = [
     domaine: 'stocks',
     niveau: 1,
     lectureSeule: true,
-    description: 'Produits en stock sans aucune sortie de vente (mouvement « picking » : la sortie de stock d’une commande expédiée ou remise) depuis N jours, d’après le journal des mouvements de stock.',
-    entree: S.objet({ jours: S.entier('Jours sans vente', 7, 365, 60), limite: S.entier('Nombre maximum', 1, 200, 50) }),
+    description: 'Stock dormant depuis 60 jours tel que le moteur Supply le calcule chaque matin (S01 × PIE : aucune vente tous canaux depuis 60 jours, nouveautés de moins de 60 jours exclues par l’âge des lots) — le même chiffre que l’écran Direction. Liste des 20 premiers produits ; valeur immobilisée seulement avec la portée finance. Rien n’est recalculé ici.',
+    entree: S.objet({ limite: S.entier('Nombre maximum (20 au plus : la liste publiée par Supply)', 1, 20, 20) }),
     async executer(ctx, a) {
-      const depuis = new Date(ctx.maintenant.getTime() - a.jours * 86_400_000).toISOString();
-      const [prod, mvts] = await Promise.all([
-        ctx.db.from('products').select('id, name_fr, stock, is_active, created_at').eq('track_stock', true).gt('stock', 0).limit(2000),
-        ctx.db.from('stock_movements').select('product_id').lt('delta', 0).eq('reason', 'picking').gte('created_at', depuis).limit(20000),
-      ]);
-      const vendus = new Set(((lu(mvts, 'mouvements') as any[]) || []).map(m => m.product_id));
-      const dormants = ((lu(prod, 'produits') as any[]) || [])
-        .filter(p => !vendus.has(p.id) && String(p.created_at) < depuis)
-        .sort((x, y) => Number(y.stock) - Number(x.stock));
+      // B2 de Supply : lire les faits du moteur, jamais une autre définition (mouvements « picking ») qui contredirait l'écran Direction.
+      const r = (lu(await ctx.db.schema('supply').from('faits').select('cle, montant_minor, quantite, statut, fiabilite, source, maj_le, detail')
+        .eq('boutique_id', 'sc').in('cle', ['stock.dormants_60j', 'stock.valeur_dormante_60j']), 'faits stock') as any[]) || [];
+      const nombre = r.find(f => f.cle === 'stock.dormants_60j');
+      const valeur = r.find(f => f.cle === 'stock.valeur_dormante_60j');
+      const fin = voirFinance(ctx);
+      const st = (f: any) => (f ? statutFait(f, ctx.maintenant) : 'manquant');
+      const utilisable = (f: any) => st(f) !== 'manquant';
+      const liste: any[] = utilisable(valeur) && Array.isArray(valeur.detail?.produits) ? valeur.detail.produits : [];
       return {
-        donnees: { jours: a.jours, nombre: dormants.length, produits: dormants.slice(0, a.limite).map(p => ({ id: p.id, nom: p.name_fr, stock: p.stock, actif: p.is_active })) },
-        statut_donnees: 'reel', sources: ['public.stock_movements', 'public.products'],
-        avertissements: ['Une vente sans mouvement de stock (produit non suivi, box) n’est pas vue ici.'],
+        donnees: {
+          jours: 60,
+          nombre: utilisable(nombre) ? Number(nombre.quantite) : null,
+          unites: utilisable(valeur) ? valeur.quantite ?? null : null,
+          ...(fin ? { valeur_eur: utilisable(valeur) ? euros(valeur.montant_minor) : null, unites_sans_cout: utilisable(valeur) ? valeur.detail?.unites_sans_cout ?? null : null } : {}),
+          produits: liste.slice(0, a.limite).map(p => ({ id: p.id, nom: p.nom, unites: p.unites, jours_sans_vente: p.joursSansVente ?? null, masque: !!p.masque, ...(fin ? { valeur_eur: euros(p.minor) } : {}) })),
+          calcule_le: nombre?.maj_le ?? valeur?.maj_le ?? null,
+        },
+        statut_donnees: statutDeFaits([st(nombre), ...(fin ? [st(valeur)] : [])]),
+        sources: ['supply.faits stock.dormants_60j et stock.valeur_dormante_60j (moteur Supply S01 × PIE)'],
+        avertissements: [
+          'Définition du moteur Supply : aucune vente tous canaux depuis 60 jours ; un produit jamais vendu n’est dormant que si son stock a au moins 60 jours.',
+          ...(!nombre || !valeur ? ['Fait absent : le calcul du matin n’a pas encore publié ce chiffre.'] : []),
+          ...([nombre, valeur].some(f => f && f.statut !== 'manquant' && !utilisable(f)) ? ['Fait de plus de 36 h : périmé, non utilisé (règle du moteur Supply).'] : []),
+          ...(fin ? ['Valeur au coût catalogue : estimation (fiabilité C), les unités sans coût sont comptées à part, jamais à 0.'] : []),
+        ],
       };
     },
   },

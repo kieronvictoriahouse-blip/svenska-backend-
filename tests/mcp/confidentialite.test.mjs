@@ -38,6 +38,23 @@ test('texte de tiers : caviardé, borné, caractères invisibles retirés, étiq
   assert.deepEqual(conf.nettoyer({ a: 1, email: EMAIL, l: [{ phone: TEL, ok: true, shipping_address: RUE }] }), { a: 1, l: [{ ok: true }] });
 });
 
+test('garde de sortie (N1 de Supply) : valeurs Supply intactes, vrais secrets, téléphones et IBAN caviardés', () => {
+  const intacts = [
+    'skatteavdrag_sans_fskatt', 'skumtomtar-original-100g', 'pkg-carton-12-sachets-standard', 'rkp_reception_2026_11_lot_42',
+    'https://swedishcravings.fr/produits/skumtomtar-original-100g', 'sbx-tournee-gekas-novembre-2026',
+    '+1 234.56 - 2 500 €', 'écart +12 345.67 €', 'SE1234567890123456', 'SE12 3456 7890 1234 5678 9012',
+    '07310350118663', 'PO-2026-031', 'rev:odoo:12345', 'ml:42', 'pi_3Q2b8cKx0abcdefghijkl', 'cs_test_a1',
+  ];
+  for (const v of intacts) assert.equal(conf.caviarder(v), v, v);
+  const caches = {
+    'clé sk_live_51Habcdefghijklmnop': 'sk_live', 'pk_test_51Habcdefghijklmnop': 'pk_test', 'rk_live_51Habcdefghijklmnop': 'rk_live',
+    'whsec_abcdefghijklmnopqrstuv': 'whsec', 'sbp_0123456789abcdef0123': 'sbp_', 'sb_secret_abcdefghijklmnopqr': 'sb_secret',
+    'sk-ant-api03-abcdefghijklmnopqrst': 'sk-ant', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U': 'eyJ',
+    'IBAN FR76 3000 6000 0112 3456 7890 189': 'FR76', 'IBAN SE4550000000058398257466': 'SE45', 'appeler le +46 70 123 45 67': '70 123', 'tél. +33612345678': '612345678',
+  };
+  for (const [v, temoin] of Object.entries(caches)) assert.ok(!conf.caviarder(v).includes(temoin), `${v} → ${conf.caviarder(v)}`);
+});
+
 test('garde de sortie : identifiants, dates, GTIN, montants et numéros de commande intacts', () => {
   const entree = { id: '12345678-1234-4234-8234-123456789012', le: '2026-11-02T10:00:00.000Z', jour: '2026-11-02', gtin: '7310350118663', gtin14: '07310350118663',
     numero: 'SD-0238-2', ref: 'PO-2026-031', prix: '4,90 €', texte: 'Commande SD-0001 du 2026-11-02, 3 articles, total 12,50 €', customer_name: NOM,
@@ -60,14 +77,31 @@ const ligne = () => ({
   total: 12.5, total_minor: 1250, price: 4.9, cost_price: 2.17, stock: 3,
   marge_eur: 913.37, contributionMinor: 91337, tresorerie_disponible: 77341, estimated_cost_eur: 6543.21, transport_cost_real: 4321.09, montant_minor: 55511, is_active: true, name_fr: 'Produit', created_at: '2026-11-02T10:00:00Z',
   stripe_session_id: 'cs_test_123', recovery_token: 'jeton-secret-de-reprise', ip: '203.0.113.9',
+  // Formes réelles de sortie des achats (B1 de Supply) : prix d'achat en couronnes, totaux de ticket, change, montants dans un texte.
+  prix_max_sek: 7777.77, dernierPrixSek: 6666.66, meilleurPrixSek: 5555.55, total_ocr: 4444.44, total_lines: 3333.33, goods_eur_ht: 2222.22, exchange_rate: 11.1111,
+  parametres: { minimum_tournee_eur: 8888.88 }, budget_minor: 99999, depense_minor: 88888, cout_minor: 77777, marge_attendue_minor: 66666,
+  motif: 'panier optimal 612,40 € sous le minimum de tournée 575 €, ca 34,90 kr/st', objet: 'Dépense inhabituelle de 1 234,56 € chez Fournisseur',
 });
 
 function fausseBaseRemplie() {
   const chaine = () => {
-    let unique = false;
+    let unique = false, colonnes = null;
+    // Une liste simple de colonnes est respectée (comme PostgREST) ; « * » ou une jointure rend la ligne entière.
+    const l = () => {
+      const x = ligne();
+      if (!colonnes) return x;
+      const o = {};
+      for (const c of colonnes) if (c in x) o[c] = x[c];
+      return o;
+    };
     const r = new Proxy(function () {}, {
       get(_c, p) {
-        if (p === 'then') return (ok) => ok({ data: unique ? ligne() : [ligne(), ligne()], error: null, count: 2 });
+        if (p === 'then') return (ok) => ok({ data: unique ? l() : [l(), l()], error: null, count: 2 });
+        if (p === 'select') return (cols) => {
+          const liste = typeof cols === 'string' ? cols.split(',').map(s => s.trim()) : [];
+          colonnes = liste.length && liste.every(c => /^[a-z_]+$/.test(c)) ? liste : null;
+          return r;
+        };
         if (p === 'single' || p === 'maybeSingle') return () => { unique = true; return r; };
         return () => r;
       },
@@ -81,7 +115,7 @@ function fausseBaseRemplie() {
 const pontRempli = {
   async appeler() {
     const l = ligne();
-    return { statut: 200, json: { ...l, order: l, orders: [l, l], product: l, products: [l], items: [l], data: [l], rows: [l], paniers: [l], direct: [l], lignes: [l], avis: [l], reviews: [l], messages: [l], clients: [l], action: l, evenements: [l], brouillons: [l], actions: [l], opportunites: [l], decisions: [l] } };
+    return { statut: 200, json: { ...l, order: l, orders: [l, l], product: l, products: [l], produits: [l], items: [l], data: [l], rows: [l], paniers: [l], direct: [l], lignes: [l], avis: [l], reviews: [l], messages: [l], clients: [l], action: l, evenements: [l], brouillons: [l], actions: [l], opportunites: [l], decisions: [l], propositions: [{ ...l, lignes: [l, l] }] } };
   },
 };
 
@@ -125,7 +159,8 @@ test('balayage : aucun outil ne renvoie e-mail, téléphone, nom complet, rue ou
 
 /* ── Portée finance ─────────────────────────────────────────────── */
 test('clés financières reconnues, le reste intact', () => {
-  for (const k of ['cost_price', 'costPrice', 'cout_transport_reel', 'marge_eur', 'contributionMinor', 'tresorerie', 'benefice_mois', 'stripe_fee', 'frais', 'plancher_eur', 'budget_mensuel', 'prix_achat_sek', 'ad_spend', 'roas', 'cotisations'])
+  for (const k of ['cost_price', 'costPrice', 'cout_transport_reel', 'marge_eur', 'contributionMinor', 'tresorerie', 'benefice_mois', 'stripe_fee', 'frais', 'plancher_eur', 'budget_mensuel', 'prix_achat_sek', 'ad_spend', 'roas', 'cotisations',
+    'prix_max_sek', 'dernierPrixSek', 'meilleurPrixSek', 'senaste_pris_sek', 'delsumma_sek', 'total_ocr', 'total_lines', 'goods_eur_ht', 'exchange_rate', 'minimum_tournee_eur', 'change_realise'])
     assert.ok(conf.cleFinanciere(k), k);
   for (const k of ['price', 'prix', 'total', 'total_minor', 'stock', 'feed', 'merchant_feed', 'statut', 'resultat', 'code', 'achats_recommandes', 'chargement', 'quantite', 'poids_net_g', 'ca_mois'])
     assert.ok(!conf.cleFinanciere(k), k);
@@ -139,9 +174,11 @@ test('sans portée finance : outils financiers refusés et aucun champ financier
   const env = { acteur, outils: OUTILS, desactives: new Set(), arret: false, limiteOctets: 200000, contexte: { magasin: m, config: configMcp({ MCP_ACTIF: '1', MCP_ORIGINE: 'https://admin.exemple.test' }), reglages: await m.reglages(), pont: pontRempli, maintenant: new Date('2026-12-07T10:00:00Z'), db: fausseBaseRemplie() } };
   const liste = (await proto.traiterMessage({ jsonrpc: '2.0', id: 0, method: 'tools/list', params: {} }, env)).result.tools.map(t => t.name);
   const financiers = OUTILS.filter(o => o.finance || o.domaine === 'finance').map(o => o.nom);
-  assert.ok(financiers.length >= 13, financiers.join(', '));
+  assert.ok(financiers.length >= 15, financiers.join(', '));
+  for (const n of ['achats_comparer_fournisseurs', 'achats_budget', 'achats_historique_couts', 'direction_tableau_du_jour', 'direction_question']) assert.ok(financiers.includes(n), n);
   for (const n of financiers) assert.ok(!liste.includes(n), `${n} listé sans finance`);
   const fuites = [];
+  const textesVerifies = new Set();
   let executes = 0;
   const cles = (v, chemin, outil) => {
     if (!v || typeof v !== 'object') return;
@@ -154,11 +191,20 @@ test('sans portée finance : outils financiers refusés et aucun champ financier
       const texte = r.content.map(c => c.text).join('\n');
       if (financiers.includes(o.nom)) { assert.ok(r.isError && /financ/i.test(texte), `${o.nom} non refusé`); continue; }
       if (!r.isError) { executes++; cles(r.structuredContent?.donnees, 'donnees', o.nom); }
-      for (const s of ['2.17', '913.37', '91337', '77341', '6543.21', '4321.09', '555.11']) if (texte.includes(s)) fuites.push(`${o.nom} → valeur ${s}`);
+      for (const s of ['2.17', '913.37', '91337', '77341', '6543.21', '4321.09', '555.11',
+        '7777.77', '6666.66', '5555.55', '4444.44', '3333.33', '2222.22', '11.1111', '8888.88', '999.99', '888.88', '777.77', '666.66']) if (texte.includes(s)) fuites.push(`${o.nom} → valeur ${s}`);
+      // Outils qui rendent du texte Supply (motifs, objets d'anomalie, messages d'alerte) : aucun montant écrit (le filet par clé ne lit pas les textes).
+      if (!r.isError && ['achats_propositions', 'achats_preparer_liste_gekas', 'achats_tickets_receptions', 'direction_priorites', 'stocks_dormants'].includes(o.nom)) {
+        textesVerifies.add(o.nom);
+        for (const s of ['612,40', '575 €', '34,90', '1 234,56']) if (texte.includes(s)) fuites.push(`${o.nom} → texte ${s}`);
+        if (/Dépense inhabituelle/.test(texte)) fuites.push(`${o.nom} → titre d’anomalie de dépense`);
+      }
     }
   } finally { console.error = erreurConsole; }
   assert.deepEqual(fuites, []);
   assert.ok(executes >= 30, `outils exécutés : ${executes}`);
+  // Le contrôle des textes a vraiment porté sur ces outils (ils se sont exécutés sur les données témoins).
+  assert.deepEqual([...textesVerifies].sort(), ['achats_propositions', 'achats_tickets_receptions', 'direction_priorites', 'stocks_dormants']);
 });
 
 /* ── Pont : authentification par l'objet, jamais par l'en-tête ──── */

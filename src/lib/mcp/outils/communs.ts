@@ -1,3 +1,4 @@
+import { estPerime } from '@/lib/supply/direction/questions';
 import { nettoyer } from '../confidentialite';
 import type { AppelRoute, ContexteOutil, RouteHandler } from '../types';
 import { ErreurOutil } from '../types';
@@ -48,4 +49,22 @@ export function statutDeFaits(statuts: Array<string | null | undefined>): 'reel'
   return 'mixte';
 }
 
-export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/* Fraîcheur des faits Supply : même règle que le moteur (estPerime, 36 h).
+   Un fait périmé est présenté « manquant », jamais comme une valeur du jour. */
+export function statutFait(f: { statut?: string | null; maj_le?: string | null }, maintenant: Date): string | null {
+  if (!f.statut || f.statut === 'manquant') return f.statut ?? null;
+  return !f.maj_le || estPerime({ maj_le: f.maj_le }, maintenant) ? 'manquant' : f.statut;
+}
+export const perime = (maj_le: string | null | undefined, maintenant: Date): boolean => !maj_le || estPerime({ maj_le }, maintenant);
+
+/** La personne a-t-elle la portée finance pour cet appel ? (même règle que voirCouts du catalogue) */
+export const voirFinance = (ctx: ContexteOutil): boolean => ctx.acteur.domaines.has('finance');
+
+/* Montants écrits dans un texte (« 575 € », « ca 34,90 kr/st », « 1 200 SEK ») :
+   remplacés quand la portée finance manque — le filet par nom de clé ne lit pas les textes. */
+const MONTANT_TEXTE = new RegExp('[-+−]?\\d[\\d\\s\\u00a0\\u202f.,]*\\s?(?:€|eur\\b|euros?\\b|kr\\b|sek\\b|kronor\\b|:-)', 'gi');
+export function masquerMontants(s: unknown): string | null {
+  return typeof s === 'string' ? s.replace(MONTANT_TEXTE, '[montant]') : null;
+}
+
+export const UUID_RE =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
