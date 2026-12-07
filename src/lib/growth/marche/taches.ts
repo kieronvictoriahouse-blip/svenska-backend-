@@ -20,9 +20,9 @@ import { evenementsAVenir, type EvenementCalendrier } from './calendrier';
 import { ORDRE_SOURCES_SAISON, detecterSaisons, lundiDe, profilSujet, reglagesSaison, type ProfilSaisonnier, type SerieSource } from './saisons';
 import { articlesSuivis, lireArticle, type FetchWiki } from './sources/wikipedia';
 import { detecterConcurrence, eansDuCatalogue, reglagesConcurrence, type ObservationConnue } from './concurrence';
-// Veille concurrentielle (mie.veille, mie.veille_rapport). Import circulaire voulu et sans risque :
-// veille/taches n'utilise resoudreSujets et CHAMPS_PRODUITS qu'à l'exécution, jamais au chargement.
-import { TACHES_VEILLE } from './veille/taches';
+// Veille concurrentielle (mie.veille, mie.veille_rapport) : TACHES_VEILLE est inscrit au registre
+// dans growth/jobs/index.ts, pas ici. veille/taches importe ce module ; l'inverse recréerait un cycle
+// qui casse au chargement quand veille/taches est lu en premier (route /api/growth/marche/veille).
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHES DU MOTEUR MIE (G07)
@@ -387,5 +387,4 @@ export const TACHES_MIE: Record<string, Tache> = {
   'mie.wikipedia': creerTacheWikipedia(),
   'mie.trends_api': creerTacheTrendsApi(),
   'mie.detection': detection,
-  ...TACHES_VEILLE,
 };
