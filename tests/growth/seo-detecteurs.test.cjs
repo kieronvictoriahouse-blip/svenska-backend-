@@ -7,6 +7,7 @@ const { chargerTs } = require('./charger-ts.cjs');
 const D = chargerTs('src/lib/growth/moteurs/seo/detecteurs.ts');
 const {
   ctrAttendu, economie, valeurClics, agregerPages, problemeIndex, detecterSeo, detecterShp, reglagesSeo, REGLAGES_SEO_DEFAUT, urlPage,
+  produitDePage, indexerProduits, collisionsPrefixe,
 } = D;
 
 const SITE = 'https://www.example.com';
@@ -24,7 +25,9 @@ const GA4 = [
   { channel_group: 'Organic Shopping', sessions: 10, purchase_revenue: 40 },
 ];
 const R = REGLAGES_SEO_DEFAUT;
-const ECO = economie(GA4, PRODUITS, R);
+// Supply : 40 lignes web réalisées, 100 € de recette, 40 € de contribution → taux 0,4.
+const SUPPLY = { lignes: 40, recette_minor: 10000, contribution_minor: 4000 };
+const ECO = economie(GA4, SUPPLY, R);
 const JOUR = '2026-12-07';
 const PERIODE = { du: '2026-11-08', au: '2026-12-05' };
 const page = (chemin) => SITE + chemin;
@@ -40,17 +43,35 @@ test('taux de clic attendu : courbe, positions 11 à 20, au-delà nul', () => {
   assert.equal(ctrAttendu(null, R.ctrCourbe), 0);
 });
 
-test('économie : CA par session par canal (repli Organic Search sous 30 sessions), marge médiane', () => {
+test('économie : CA par session par canal (repli Organic Search sous 30 sessions), contribution réelle de Supply', () => {
   assert.equal(ECO.caParSession['Organic Search'], 0.5);
   assert.equal(ECO.caParSession['Organic Shopping'], 0.5, '10 sessions Shopping : repli sur Organic Search');
-  assert.equal(ECO.tauxMarge, 0.4, 'A 0,4 · B 0,4 · D 0,5 (C masqué, E sans coût exclus)');
+  assert.equal(ECO.tauxContribution, 0.4, 'Σ contribution / Σ recette des ventes web réalisées');
   const v = valeurClics(10, 'Organic Search', ECO);
   assert.equal(v.eur, 6.43);
   assert.equal(v.signal.statut, 'estimée');
-  const sans = valeurClics(10, 'Organic Search', economie([], PRODUITS, R));
+  assert.equal(v.signal.taux_contribution, 0.4);
+  assert.match(v.signal.base, /hors port/);
+  const sans = valeurClics(10, 'Organic Search', economie([], SUPPLY, R));
   assert.equal(sans.eur, 0);
   assert.equal(sans.signal.statut, 'manquante');
   assert.deepEqual(sans.signal.manque, ['CA par session GA4 (Organic Search)']);
+});
+
+test('économie : sous le seuil de lignes Supply, valeur manquante, jamais de repli sur la marge du catalogue', () => {
+  for (const supply of [null, { lignes: 29, recette_minor: 10000, contribution_minor: 4000 }, { lignes: 40, recette_minor: 0, contribution_minor: 0 }]) {
+    const e = economie(GA4, supply, R);
+    assert.equal(e.tauxContribution, null);
+    const v = valeurClics(10, 'Organic Search', e);
+    assert.equal(v.eur, 0);
+    assert.equal(v.signal.statut, 'manquante');
+    assert.match(v.signal.manque[0], /contribution réelle Supply : \d+ lignes? de vente web réalisées? sur 90 jours, 30 exigées/);
+  }
+  // Contribution négative : aucune valeur négative proposée.
+  const perte = valeurClics(10, 'Organic Search', economie(GA4, { lignes: 40, recette_minor: 10000, contribution_minor: -500 }, R));
+  assert.equal(perte.eur, 0);
+  assert.equal(perte.signal.taux_contribution, -0.05);
+  assert.equal(reglagesSeo({ 'seo.contribution_lignes_min': 5 }).contributionLignesMin, 5);
 });
 
 test('pages : requêtes de marque écartées, fragments regroupés, position pondérée', () => {
@@ -65,7 +86,39 @@ test('pages : requêtes de marque écartées, fragments regroupés, position pon
   assert.equal(a.clics, 2);
   assert.equal(a.position, 2.5);
   assert.equal(a.clicsAttendus, 42, '300 × 0,12 + 100 × 0,06');
+  assert.equal(a.requetesMasquees, 0);
   assert.equal(urlPage(SITE + '/a/'), SITE + '/a');
+});
+
+test('données personnelles : une requête avec « @ » ou 8 chiffres reste comptée, son libellé n’est jamais gardé', () => {
+  const gsc = [
+    { page: PAGE_A, query: 'bonbon suedois', clicks: 0, impressions: 400, position: 2 },
+    { page: PAGE_A, query: 'commande 4567 8912 prenom.nom@example.com', clicks: 0, impressions: 120, position: 1 },
+    { page: PAGE_A, query: 'service client 06 12 34 56 78', clicks: 0, impressions: 110, position: 1 },
+    { page: PAGE_A, query: 'bonbon 2026', clicks: 0, impressions: 50, position: 3 },
+  ];
+  const [a] = agregerPages(gsc, ['swedish cravings'], R.ctrCourbe);
+  assert.equal(a.impressions, 680, 'impressions des requêtes écartées toujours comptées');
+  assert.deepEqual(a.requetes.map(r => r.requete), ['bonbon suedois', 'bonbon 2026']);
+  assert.equal(a.requetesMasquees, 2);
+  const [s] = detecterSeo({ gsc, inspections: [], produits: PRODUITS, economie: ECO, termesMarque: ['swedish cravings'], reglages: R, jour: JOUR, periode: PERIODE });
+  assert.equal(s.type, 'seo.snippet_ctr');
+  const stocke = JSON.stringify(s);
+  assert.ok(!stocke.includes('@') && !/\d{2} \d{2} \d{2}/.test(stocke) && !stocke.includes('4567'), 'rien de personnel dans la proposition');
+  assert.equal(s.signals.requetes_masquees, 2);
+});
+
+test('pages produit : paramètres ignorés, préfixe partagé départagé au profit du produit actif', () => {
+  const index = indexerProduits(PRODUITS);
+  assert.equal(produitDePage(PAGE_A + '?utm_source=x', index)?.id, id('a'));
+  assert.equal(produitDePage(PAGE_C + '/?utm_source=x#avis', index)?.id, id('c'));
+  const masque = { id: 'abcdef12-0000-4000-8000-000000000001', name_fr: 'Masqué', is_active: false, stock: 0, track_stock: true, price: 5, image_url: 'x.jpg' };
+  const actif = { id: 'abcdef12-1111-4000-8000-000000000002', name_fr: 'Actif', is_active: true, stock: 3, track_stock: true, price: 5, image_url: 'y.jpg' };
+  for (const liste of [[masque, actif], [actif, masque]]) {
+    assert.equal(indexerProduits(liste).get('abcdef12').name_fr, 'Actif');
+    assert.equal(collisionsPrefixe(liste), 1);
+  }
+  assert.equal(collisionsPrefixe(PRODUITS), 0);
 });
 
 test('problème d’indexation reconnu depuis l’état et le libellé français de Search Console', () => {
@@ -75,7 +128,53 @@ test('problème d’indexation reconnu depuis l’état et le libellé français
   assert.equal(problemeIndex({ ...base, verdict: 'NEUTRAL', coverage_state: 'Explorée, actuellement non indexée', indexing_state: 'INDEXING_ALLOWED' }), 'exploree_non_indexee');
   assert.equal(problemeIndex({ ...base, verdict: 'NEUTRAL', coverage_state: 'Détectée, actuellement non indexée', indexing_state: 'INDEXING_STATE_UNSPECIFIED' }), 'detectee_non_indexee');
   assert.equal(problemeIndex({ ...base, verdict: 'NEUTRAL', coverage_state: 'Google ne reconnaît pas cette URL', indexing_state: 'INDEXING_STATE_UNSPECIFIED' }), 'inconnue');
-  assert.equal(problemeIndex({ ...base, verdict: 'FAIL', coverage_state: 'x', indexing_state: 'x', page_fetch_state: 'SOFT_404' }), 'chargement');
+  assert.equal(problemeIndex({ ...base, verdict: 'FAIL', coverage_state: 'x', indexing_state: 'x', page_fetch_state: 'SOFT_404' }), 'sitemap');
+  assert.equal(problemeIndex({ ...base, verdict: 'FAIL', coverage_state: 'x', indexing_state: 'x', page_fetch_state: 'SERVER_ERROR' }), 'chargement');
+});
+
+test('libellés réels de couverture, en français (fr-FR) et en anglais', () => {
+  const base = { url: PAGE_A, checked_on: JOUR, indexing_state: 'INDEXING_ALLOWED', robots_txt_state: 'ALLOWED', page_fetch_state: 'SUCCESSFUL', google_canonical: null, user_canonical: null };
+  const attendu = [
+    ['NEUTRAL', 'URL inconnue de Google', 'inconnue'],
+    ['NEUTRAL', 'URL is unknown to Google', 'inconnue'],
+    ['NEUTRAL', 'Autre page avec balise canonique correcte', null],
+    ['NEUTRAL', 'Alternate page with proper canonical tag', null],
+    ['NEUTRAL', 'Page en double : Google n\'a pas choisi la même URL canonique que l\'utilisateur', 'doublon'],
+    ['NEUTRAL', 'Duplicate, Google chose different canonical than user', 'doublon'],
+    ['NEUTRAL', 'Page en double sans URL canonique sélectionnée par l’utilisateur', 'doublon'],
+    ['NEUTRAL', 'Explorée, actuellement non indexée', 'exploree_non_indexee'],
+    ['NEUTRAL', 'Détectée, actuellement non indexée', 'detectee_non_indexee'],
+    ['NEUTRAL', 'Exclue par la balise « noindex »', 'noindex'],
+    ['NEUTRAL', 'Bloquée par le fichier robots.txt', 'robots'],
+    ['NEUTRAL', 'Page avec redirection', 'sitemap'],
+    ['NEUTRAL', 'Page with redirect', 'sitemap'],
+    ['FAIL', 'Introuvable (404)', 'sitemap'],
+    ['FAIL', 'Not found (404)', 'sitemap'],
+    ['NEUTRAL', 'Soft 404', 'sitemap'],
+    ['PASS', 'Envoyée et indexée', null],
+  ];
+  for (const [verdict, coverage_state, probleme] of attendu) {
+    assert.equal(problemeIndex({ ...base, verdict, coverage_state }), probleme, coverage_state);
+  }
+});
+
+test('couverture : page alternative voulue sans proposition ; doublon à canonique divergente proposé une seule fois', () => {
+  const ins = (url, coverage, extra = {}) => ({
+    url, checked_on: '2026-12-01', verdict: 'NEUTRAL', coverage_state: coverage, indexing_state: 'INDEXING_ALLOWED',
+    robots_txt_state: 'ALLOWED', page_fetch_state: 'SUCCESSFUL', google_canonical: null, user_canonical: null, ...extra,
+  });
+  const gsc = [{ page: PAGE_A, query: 'bonbon suedois', clicks: 40, impressions: 400, position: 3 }];
+  const alt = detecterSeo(entreeSeo(gsc, [ins(PAGE_A, 'Autre page avec balise canonique correcte', { google_canonical: PAGE_B, user_canonical: PAGE_B })]));
+  assert.deepEqual(alt, [], 'Google accepte la canonique : rien à corriger');
+  const dbl = detecterSeo(entreeSeo([], [ins(PAGE_A, 'Page en double : Google n\'a pas choisi la même URL canonique que l\'utilisateur',
+    { google_canonical: PAGE_B, user_canonical: PAGE_A })]));
+  assert.deepEqual(dbl.map(o => o.type), ['seo.canonique']);
+  const sans = detecterSeo(entreeSeo([], [ins(PAGE_A, 'Page en double sans URL canonique sélectionnée par l’utilisateur')]));
+  assert.deepEqual(sans.map(o => [o.type, o.signals.probleme]), [['seo.indexation', 'doublon']]);
+  const plan = detecterSeo(entreeSeo([], [ins(page('/ancienne'), 'Introuvable (404)', { verdict: 'FAIL' })]));
+  assert.equal(plan[0].signals.probleme, 'sitemap');
+  assert.equal(plan[0].value_90d_eur, 0);
+  assert.match(plan[0].title, /sitemap à nettoyer/);
 });
 
 const entreeSeo = (gsc, inspections, reglages = R) => ({
@@ -102,6 +201,9 @@ test('extrait peu cliqué : page bien placée et peu cliquée seulement ; positi
   assert.equal(s.risk, 'R1');
   assert.equal(s.expires_at, '2026-12-10T00:00:00.000Z');
   assert.match(s.title, /position 2, 0,5 % de clics contre ≈ 12 %/);
+  assert.equal(s.signals.mie_ouverte, null);
+  const mie = detecterSeo({ ...entreeSeo(gsc, []), mieOuvertes: new Map([[id('a'), 'mie-1']]) });
+  assert.equal(mie[0].signals.mie_ouverte, 'mie-1', 'proposition MIE sur la même fiche : liée, pas supprimée');
 });
 
 test('indexation et canonique : dernière inspection seulement, fiche masquée ignorée', () => {

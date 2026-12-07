@@ -2,9 +2,10 @@ import { jourParis } from '../cadence';
 import { lireReglages } from '../config';
 import { proposerOpportunite } from '../file';
 import type { ContexteTache, ResultatTache, Tache } from '../types';
-import { detecterSeo, detecterShp, economie, reglagesSeo } from '../moteurs/seo/detecteurs';
+import { collisionsPrefixe, detecterSeo, detecterShp, economie, reglagesSeo } from '../moteurs/seo/detecteurs';
 import {
-  ajouterJours, chargerGa4, chargerGsc, chargerInspections, chargerMerchant, chargerPerf, chargerProduitsSeo, dernierJour, termesMarque,
+  ajouterJours, chargerContribution, chargerGa4, chargerGsc, chargerInspections, chargerMerchant, chargerMieOuvertes, chargerPerf,
+  chargerProduitsSeo, dernierJour, termesMarque,
 } from '../moteurs/seo/donnees';
 
 /* ═══════════════════════════════════════════════════════════════
@@ -30,9 +31,16 @@ const age = (jour: string, ref: string) => Math.round((Date.parse(ref + 'T00:00:
 
 async function economieDuJour(boutique: string, jour: string, reglages: Record<string, any>) {
   const r = reglagesSeo(reglages);
-  const [ga4, produits] = await Promise.all([chargerGa4(boutique, ajouterJours(jour, -FENETRE), ajouterJours(jour, -1)), chargerProduitsSeo(boutique)]);
-  return { r, produits, eco: economie(ga4, produits, r) };
+  const [ga4, produits, contribution] = await Promise.all([
+    chargerGa4(boutique, ajouterJours(jour, -FENETRE), ajouterJours(jour, -1)), chargerProduitsSeo(boutique), chargerContribution(boutique),
+  ]);
+  return { r, produits, eco: economie(ga4, contribution, r) };
 }
+
+/** Compteurs communs : contribution Supply lue, collisions de préfixe d'identifiant. */
+const compteursEco = (eco: ReturnType<typeof economie>, produits: Parameters<typeof collisionsPrefixe>[0]) => ({
+  lignes_supply: eco.lignesContribution, valeur_connue: eco.tauxContribution === null ? 0 : 1, collisions_prefixe: collisionsPrefixe(produits),
+});
 
 const detecteursSeo: Tache = async (ctx: ContexteTache): Promise<ResultatTache> => {
   const jour = jourParis(ctx.maintenant);
@@ -43,20 +51,21 @@ const detecteursSeo: Tache = async (ctx: ContexteTache): Promise<ResultatTache> 
   const du = ajouterJours(au, -(FENETRE - 1));
   const reglages = await lireReglages(ctx.boutique);
   const pays = typeof reglages['seo.pays'] === 'string' ? reglages['seo.pays'] : 'fra';
-  const [{ r, produits, eco }, gsc, inspections] = await Promise.all([
+  const [{ r, produits, eco }, gsc, inspections, mieOuvertes] = await Promise.all([
     economieDuJour(ctx.boutique, jour, reglages),
     chargerGsc(ctx.boutique, du, au, pays),
     chargerInspections(ctx.boutique, ajouterJours(jour, -RECUL_INSPECTIONS)),
+    chargerMieOuvertes(ctx.boutique),
   ]);
   const opportunites = detecterSeo({
-    gsc, inspections, produits, economie: eco, termesMarque: termesMarque(reglages), reglages: r, jour, periode: { du, au },
+    gsc, inspections, produits, economie: eco, termesMarque: termesMarque(reglages), reglages: r, jour, periode: { du, au }, mieOuvertes,
   });
   for (const o of opportunites) await proposerOpportunite(ctx.boutique, o, reglages);
   const parType: Record<string, number> = {};
   for (const o of opportunites) parType[o.type] = (parType[o.type] || 0) + 1;
   return {
     statut: 'ok', message: `Search Console du ${du} au ${au}`,
-    compteurs: { lignes_gsc: gsc.length, inspections: inspections.length, opportunites: opportunites.length, ...parType },
+    compteurs: { lignes_gsc: gsc.length, inspections: inspections.length, opportunites: opportunites.length, ...compteursEco(eco, produits), ...parType },
   };
 };
 
@@ -79,7 +88,7 @@ const diagnosticsShp: Tache = async (ctx: ContexteTache): Promise<ResultatTache>
   for (const o of opportunites) parType[o.type] = (parType[o.type] || 0) + 1;
   return {
     statut: 'ok', message: `Merchant du ${merchant.jour}, performances du ${duPerf} au ${auPerf}`,
-    compteurs: { produits_merchant: merchant.produits.length, lignes_perf: perf.length, opportunites: opportunites.length, ...parType },
+    compteurs: { produits_merchant: merchant.produits.length, lignes_perf: perf.length, opportunites: opportunites.length, ...compteursEco(eco, produits), ...parType },
   };
 };
 

@@ -16,6 +16,8 @@ function charger(etat) {
     chargerProduitsSeo: async () => [],
     chargerMerchant: async () => etat.merchant,
     chargerPerf: async () => [],
+    chargerContribution: async () => etat.contribution ?? { lignes: 0, recette_minor: 0, contribution_minor: 0 },
+    chargerMieOuvertes: async () => new Map(),
     termesMarque: () => ['swedish cravings'],
   };
   const { TACHES_SEO } = chargerTs('src/lib/growth/jobs/seo.ts', {
@@ -46,7 +48,20 @@ test('Search Console fraîche : fenêtre de 28 jours, propositions passées à l
   assert.equal(r.message, 'Search Console du 2026-11-08 au 2026-12-05');
   assert.equal(r.compteurs.opportunites, 1);
   assert.equal(proposees[0].type, 'seo.snippet_ctr');
-  assert.equal(proposees[0].signals.valeur.statut, 'manquante', 'aucun produit avec coût : marge inconnue');
+  assert.equal(proposees[0].signals.valeur.statut, 'manquante', 'aucune vente web réalisée chez Supply : contribution inconnue');
+  assert.equal(r.compteurs.lignes_supply, 0);
+  assert.equal(r.compteurs.valeur_connue, 0);
+  assert.equal(r.compteurs.collisions_prefixe, 0);
+});
+
+test('contribution Supply suffisante : valeur estimée sur le taux réel', async () => {
+  const gsc = [{ page: 'https://www.example.com/p', query: 'bonbon', clicks: 0, impressions: 400, position: 2 }];
+  const { TACHES_SEO, proposees } = charger({ dernier: { gsc_daily: '2026-12-05' }, gsc, merchant: { jour: null, produits: [] },
+    contribution: { lignes: 50, recette_minor: 20000, contribution_minor: 5000 } });
+  const r = await TACHES_SEO['seo.detecteurs'](ctx);
+  assert.equal(r.compteurs.valeur_connue, 1);
+  assert.equal(proposees[0].signals.valeur.statut, 'estimée');
+  assert.equal(proposees[0].signals.valeur.taux_contribution, 0.25);
 });
 
 test('Merchant : instantané trop ancien ignoré ; instantané du jour diagnostiqué', async () => {

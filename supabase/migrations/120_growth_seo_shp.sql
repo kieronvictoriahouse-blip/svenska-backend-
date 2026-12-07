@@ -29,5 +29,6 @@ INSERT INTO growth.settings (boutique_id, key, value, comment) VALUES
   ('sc', 'shp.impressions_min', '100', 'Impressions Shopping minimales sur 28 jours d''une offre sans clic'),
   ('sc', 'seo.ga4_sessions_min', '30', 'Sessions GA4 minimales d''un canal pour en tirer un CA par session'),
   ('sc', 'seo.jours_validite', '3', 'Jours de validité d''une proposition SEO ou SHP sans nouvelle détection'),
-  ('sc', 'seo.max_opportunites', '30', 'Plafond de propositions par moteur et par passage')
+  ('sc', 'seo.max_opportunites', '30', 'Plafond de propositions par moteur et par passage'),
+  ('sc', 'seo.contribution_lignes_min', '30', 'Lignes de vente web réalisées (Supply, 90 jours) exigées pour chiffrer une valeur ; au-dessous : valeur manquante')
 ON CONFLICT DO NOTHING;

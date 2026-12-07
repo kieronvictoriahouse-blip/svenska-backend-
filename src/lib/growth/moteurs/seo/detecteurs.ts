@@ -1,3 +1,4 @@
+import { texteSansDonneePersonnelle } from '../../marche/confidentialite';
 import { estRequeteDeMarque, normaliserSujet } from '../../marche/normaliser';
 import type { NouvelleOpportunite } from '../../types';
 
@@ -21,10 +22,20 @@ import type { NouvelleOpportunite } from '../../types';
         shp.masques      produits masqués en boutique encore chez Google
 
    Valeur à 90 jours = clics gagnés × 90/28 × chiffre d'affaires par
-   session du canal (GA4) × taux de marge médian du catalogue. C'est
-   toujours une ESTIMATION ; sans GA4 ou sans coûts, la valeur vaut 0 et
-   signals.valeur.statut = « manquante ». Clics (Google) et sessions
-   (GA4) ne s'additionnent jamais : seul le rapport CA / session sert.
+   session du canal (GA4) × taux de contribution RÉEL tenu par Supply
+   (Σ contribution / Σ recette des ventes web réalisées sur 90 jours,
+   growth.mie_veille_economie_v1, comme la veille MIE). Même base des
+   deux côtés : montant payé hors port (GA4 : value = total − port ;
+   Supply : total − remboursements − port). C'est toujours une
+   ESTIMATION ; sans GA4 ou sous le seuil de lignes Supply, la valeur
+   vaut 0 et signals.valeur.statut = « manquante » : aucun repli sur la
+   marge du catalogue (contre-audit Conversion du 07/12/2026). Clics
+   (Google) et sessions (GA4) ne s'additionnent jamais : seul le
+   rapport CA / session sert.
+
+   Données personnelles : une requête Search Console qui pourrait en
+   contenir (règle de la MIE, texteSansDonneePersonnelle) n'est jamais
+   gardée comme libellé ; ses clics et impressions restent comptés.
    ═══════════════════════════════════════════════════════════════ */
 
 export type LigneGsc = { page: string; query: string; clicks: number; impressions: number; position: number | null };
@@ -43,7 +54,7 @@ export type ProduitMerchant = {
 export type PerfOffre = { offer_id: string; program: string; clicks: number; impressions: number };
 export type ProduitBoutique = {
   id: string; name_fr: string | null; is_active: boolean | null; stock: number | null; track_stock: boolean | null;
-  price: number | null; cost_price: number | null; image_url?: string | null; slug?: string | null;
+  price: number | null; image_url?: string | null; slug?: string | null;
 };
 export type LigneGa4 = { channel_group: string; sessions: number; purchase_revenue: number };
 
@@ -66,6 +77,8 @@ export type ReglagesSeo = {
   joursValidite: number;
   /** Plafond de propositions par moteur et par passage. */
   maxOpportunites: number;
+  /** Lignes de vente web réalisées (90 jours) au-dessous desquelles le taux de contribution est inconnu. */
+  contributionLignesMin: number;
 };
 
 // Courbe prudente (requêtes hors marque, e-commerce), position 1 à 10.
@@ -81,6 +94,7 @@ export const REGLAGES_SEO_DEFAUT: ReglagesSeo = {
   ga4SessionsMin: 30,
   joursValidite: 3,
   maxOpportunites: 30,
+  contributionLignesMin: 30,
 };
 
 const num = (v: unknown, repli: number) => (v !== null && v !== '' && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : repli);
@@ -102,6 +116,7 @@ export function reglagesSeo(r: Record<string, any>): ReglagesSeo {
     ga4SessionsMin: num(r['seo.ga4_sessions_min'], d.ga4SessionsMin),
     joursValidite: Math.max(1, Math.min(14, num(r['seo.jours_validite'], d.joursValidite))),
     maxOpportunites: Math.max(1, Math.min(100, num(r['seo.max_opportunites'], d.maxOpportunites))),
+    contributionLignesMin: Math.max(1, Math.min(1000, num(r['seo.contribution_lignes_min'], d.contributionLignesMin))),
   };
 }
 
@@ -117,15 +132,21 @@ export function ctrAttendu(position: number | null, courbe: number[]): number {
 
 /* ─── Économie : valeur d'un clic ─────────────────────────────── */
 
+/** Somme, sur 90 jours, des lignes de vente web réalisées de Supply (C06). */
+export type ContributionSupply = { lignes: number; recette_minor: number; contribution_minor: number };
+
 export type Economie = {
-  /** CA TTC par session GA4, par canal retenu ; null = inconnu. */
+  /** CA par session GA4 (montant payé hors port), par canal retenu ; null = inconnu. */
   caParSession: Record<'Organic Search' | 'Organic Shopping', number | null>;
   sessions: Record<string, number>;
-  /** Taux de marge brute médian des produits actifs avec coût ; null = inconnu. */
-  tauxMarge: number | null;
+  /** Taux de contribution réel de Supply (avant acquisition) ; null = inconnu. */
+  tauxContribution: number | null;
+  /** Lignes Supply lues, et seuil exigé. */
+  lignesContribution: number;
+  lignesContributionMin: number;
 };
 
-export function economie(ga4: LigneGa4[], produits: ProduitBoutique[], r: ReglagesSeo): Economie {
+export function economie(ga4: LigneGa4[], contribution: ContributionSupply | null, r: ReglagesSeo): Economie {
   const parCanal = new Map<string, { s: number; ca: number }>();
   for (const l of ga4) {
     const c = parCanal.get(l.channel_group) || { s: 0, ca: 0 };
@@ -137,38 +158,47 @@ export function economie(ga4: LigneGa4[], produits: ProduitBoutique[], r: Reglag
     const c = parCanal.get(canal);
     return c && c.s >= r.ga4SessionsMin ? arrondi(c.ca / c.s, 4) : null;
   };
-  const taux = produits
-    .filter(p => p.is_active !== false && Number(p.price) > 0 && Number(p.cost_price) > 0 && Number(p.price) > Number(p.cost_price))
-    .map(p => (Number(p.price) - Number(p.cost_price)) / Number(p.price))
-    .sort((a, b) => a - b);
-  const k = Math.floor(taux.length / 2);
+  const lignes = Math.max(0, Number(contribution?.lignes) || 0);
+  const recette = Number(contribution?.recette_minor) || 0;
   const sessions: Record<string, number> = {};
   parCanal.forEach((v, cle) => { sessions[cle] = v.s; });
   return {
     caParSession: { 'Organic Search': ratio('Organic Search'), 'Organic Shopping': ratio('Organic Shopping') ?? ratio('Organic Search') },
     sessions,
-    tauxMarge: taux.length ? arrondi(taux.length % 2 ? taux[k] : (taux[k - 1] + taux[k]) / 2, 4) : null,
+    tauxContribution: lignes >= r.contributionLignesMin && recette > 0
+      ? arrondi((Number(contribution?.contribution_minor) || 0) / recette, 4) : null,
+    lignesContribution: lignes,
+    lignesContributionMin: r.contributionLignesMin,
   };
 }
 
 /** Valeur à 90 jours de clics gagnés sur 28 jours, et sa justification. */
 export function valeurClics(clics28: number, canal: 'Organic Search' | 'Organic Shopping', e: Economie) {
   const ca = e.caParSession[canal];
-  if (!(clics28 > 0) || ca === null || e.tauxMarge === null) {
+  if (!(clics28 > 0) || ca === null || e.tauxContribution === null) {
     return {
       eur: 0,
       signal: {
         statut: 'manquante' as const, clics_gagnes_28j: arrondi(Math.max(0, clics28), 1),
-        manque: [ca === null ? `CA par session GA4 (${canal})` : null, e.tauxMarge === null ? 'coûts des produits' : null].filter(Boolean),
+        manque: [
+          ca === null ? `CA par session GA4 (${canal})` : null,
+          e.tauxContribution === null
+            ? `contribution réelle Supply : ${e.lignesContribution} ligne${e.lignesContribution > 1 ? 's' : ''} de vente web réalisée${e.lignesContribution > 1 ? 's' : ''} sur 90 jours, ${e.lignesContributionMin} exigées`
+            : null,
+        ].filter(Boolean),
       },
     };
   }
-  const eur = arrondi(clics28 * (90 / JOURS_FENETRE) * ca * e.tauxMarge);
+  // Contribution négative ou nulle : un clic de plus ne rapporte rien (jamais de valeur négative proposée).
+  const eur = arrondi(Math.max(0, clics28 * (90 / JOURS_FENETRE) * ca * e.tauxContribution));
   return {
     eur,
     signal: {
-      statut: 'estimée' as const, methode: 'clics gagnés × 90/28 × CA par session GA4 du canal × taux de marge médian',
-      clics_gagnes_28j: arrondi(clics28, 1), ca_par_session_eur: ca, canal_ga4: canal, taux_marge: e.tauxMarge,
+      statut: 'estimée' as const,
+      methode: 'clics gagnés × 90/28 × CA par session GA4 du canal × taux de contribution réel Supply (C06, ventes web réalisées, 90 jours)',
+      clics_gagnes_28j: arrondi(clics28, 1), ca_par_session_eur: ca, canal_ga4: canal,
+      taux_contribution: e.tauxContribution, lignes_supply: e.lignesContribution,
+      base: 'montant payé hors port des deux côtés (GA4 : value = total − port ; Supply : total − remboursements − port)',
       limite: 'GA4 ne compte que les visites consenties : le rapport CA / session est supposé identique pour les autres.',
     },
   };
@@ -181,52 +211,73 @@ export function urlPage(u: string): string {
   return String(u || '').split('#')[0].replace(/\/+$/, '') || String(u || '');
 }
 
-/** Produit d'une page /produit/…-xxxxxxxx (8 premiers caractères de l'id). */
+/** Produit d'une page /produit/…-xxxxxxxx (8 premiers caractères de l'id), paramètres (?utm…) ignorés. */
 export function produitDePage(url: string, index: Map<string, ProduitBoutique>): ProduitBoutique | null {
-  const m = urlPage(url).match(/\/produit\/[a-z0-9-]*?-?([0-9a-f]{8})(?:\.html)?$/i);
+  const m = urlPage(url).split('?')[0].replace(/\/+$/, '').match(/\/produit\/[a-z0-9-]*?-?([0-9a-f]{8})(?:\.html)?$/i);
   return m ? index.get(m[1].toLowerCase()) ?? null : null;
 }
 
-/** Index des produits par id complet et par ses 8 premiers caractères (offres Merchant, pages). */
+const estActif = (p: ProduitBoutique | null | undefined) => !!p && p.is_active === true;
+
+/** Index des produits par id complet et par ses 8 premiers caractères (offres Merchant, pages).
+    Deux produits au même préfixe : le produit actif l'emporte (une fiche masquée ne doit
+    pas faire écarter une fiche active) ; collisionsPrefixe les compte. */
 export function indexerProduits(produits: ProduitBoutique[]): Map<string, ProduitBoutique> {
   const index = new Map<string, ProduitBoutique>();
   for (const p of produits) {
     const id = String(p.id).toLowerCase();
     index.set(id, p);
-    if (!index.has(id.slice(0, 8))) index.set(id.slice(0, 8), p);
+    const deja = index.get(id.slice(0, 8));
+    if (!deja || (!estActif(deja) && estActif(p))) index.set(id.slice(0, 8), p);
   }
   return index;
 }
 
-const estActif = (p: ProduitBoutique | null | undefined) => !!p && p.is_active === true;
+/** Nombre de préfixes de 8 caractères partagés par plusieurs produits. */
+export function collisionsPrefixe(produits: ProduitBoutique[]): number {
+  const n = new Map<string, number>();
+  for (const p of produits) { const k = String(p.id).toLowerCase().slice(0, 8); n.set(k, (n.get(k) || 0) + 1); }
+  return Array.from(n.values()).filter(x => x > 1).length;
+}
 const enStock = (p: ProduitBoutique) => p.track_stock === false || (Number(p.stock) || 0) > 0;
 const chemin = (url: string) => { try { return new URL(url).pathname || url; } catch { return url; } };
 
 export type AgregatPage = {
   page: string; impressions: number; clics: number; position: number | null; clicsAttendus: number;
   requetes: Array<{ requete: string; impressions: number; clics: number; position: number | null }>;
+  /** Requêtes comptées mais dont le libellé n'est pas gardé (donnée personnelle possible). */
+  requetesMasquees: number;
 };
 
-/** Pages sur la fenêtre, requêtes de marque exclues (leur taux de clic fausse tout). */
+/** Pages sur la fenêtre, requêtes de marque exclues (leur taux de clic fausse tout).
+    Une requête qui pourrait contenir une donnée personnelle reste comptée dans sa
+    page, mais son libellé n'est jamais gardé (règle de la MIE). */
 export function agregerPages(lignes: LigneGsc[], termesMarque: string[], courbe: number[]): AgregatPage[] {
-  const pages = new Map<string, AgregatPage & { _pos: number; _impPos: number; _req: Map<string, { i: number; c: number; p: number; ip: number }> }>();
+  const pages = new Map<string, AgregatPage & { _pos: number; _impPos: number; _req: Map<string, { i: number; c: number; p: number; ip: number }>; _masquees: Set<string> }>();
   const marque = new Map<string, boolean>();
+  const libre = new Map<string, boolean>();
   for (const l of lignes) {
     const q = String(l.query || '');
     if (!marque.has(q)) marque.set(q, termesMarque.length > 0 && estRequeteDeMarque(normaliserSujet(q).cle, termesMarque));
     if (marque.get(q)) continue;
+    if (!libre.has(q)) libre.set(q, texteSansDonneePersonnelle(q));
     const page = urlPage(l.page);
-    const a = pages.get(page) || { page, impressions: 0, clics: 0, position: null, clicsAttendus: 0, requetes: [], _pos: 0, _impPos: 0, _req: new Map() };
+    const a = pages.get(page) || { page, impressions: 0, clics: 0, position: null, clicsAttendus: 0, requetes: [], requetesMasquees: 0, _pos: 0, _impPos: 0, _req: new Map(), _masquees: new Set() };
     const imp = Number(l.impressions) || 0;
     const pos = l.position === null || l.position === undefined ? null : Number(l.position);
     a.impressions += imp;
     a.clics += Number(l.clicks) || 0;
     if (pos !== null && Number.isFinite(pos)) { a._pos += pos * imp; a._impPos += imp; }
     a.clicsAttendus += imp * ctrAttendu(pos, courbe);
-    const r = a._req.get(q) || { i: 0, c: 0, p: 0, ip: 0 };
-    r.i += imp; r.c += Number(l.clicks) || 0;
-    if (pos !== null && Number.isFinite(pos)) { r.p += pos * imp; r.ip += imp; }
-    a._req.set(q, r);
+    if (libre.get(q)) {
+      const r = a._req.get(q) || { i: 0, c: 0, p: 0, ip: 0 };
+      r.i += imp; r.c += Number(l.clicks) || 0;
+      if (pos !== null && Number.isFinite(pos)) { r.p += pos * imp; r.ip += imp; }
+      a._req.set(q, r);
+    } else {
+      // Seul le compte des requêtes écartées est gardé, jamais leur texte.
+      a._masquees.add(q);
+    }
     pages.set(page, a);
   }
   return Array.from(pages.values()).map(a => ({
@@ -236,6 +287,7 @@ export function agregerPages(lignes: LigneGsc[], termesMarque: string[], courbe:
     requetes: Array.from(a._req.entries())
       .map(([requete, r]) => ({ requete, impressions: r.i, clics: r.c, position: r.ip > 0 ? arrondi(r.p / r.ip, 1) : null }))
       .sort((x, y) => y.impressions - x.impressions).slice(0, 5),
+    requetesMasquees: a._masquees.size,
   }));
 }
 
@@ -251,29 +303,39 @@ export type EntreeSeo = {
   /** Jour de la détection (AAAA-MM-JJ, Paris). */
   jour: string;
   periode: { du: string; au: string };
+  /** Propositions MIE « page à améliorer » ouvertes, par produit (v_opportunites_seo_v1). */
+  mieOuvertes?: Map<string, string>;
 };
 
-export type ProblemeIndex = 'noindex' | 'robots' | 'chargement' | 'exploree_non_indexee' | 'detectee_non_indexee' | 'inconnue' | 'doublon' | 'autre';
+export type ProblemeIndex = 'noindex' | 'robots' | 'sitemap' | 'chargement' | 'exploree_non_indexee' | 'detectee_non_indexee' | 'inconnue' | 'doublon' | 'autre';
+
+/** Minuscules sans accents ni apostrophes typographiques : les libellés arrivent en français (fr-FR) ou en anglais. */
+const replier = (s: string) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[’‘]/g, '\'').toLowerCase();
 
 export function problemeIndex(i: Inspection): ProblemeIndex | null {
   if ((i.verdict || '').toUpperCase() === 'PASS') return null;
   const etat = (i.indexing_state || '').toUpperCase();
-  const couverture = normaliserSujet(i.coverage_state || '').cle;
+  const couverture = replier(i.coverage_state || '');
   const robots = (i.robots_txt_state || '').toUpperCase();
   const chargement = (i.page_fetch_state || '').toUpperCase();
+  // Page alternative dont Google accepte la canonique : exclusion voulue, rien à corriger.
+  if (/autre page avec (une )?balise canonique correcte|alternate page with proper canonical/.test(couverture)) return null;
   if (etat.startsWith('BLOCKED_BY_META') || etat.startsWith('BLOCKED_BY_HTTP_HEADER') || couverture.includes('noindex')) return 'noindex';
-  if (robots === 'DISALLOWED' || couverture.includes('robot')) return 'robots';
+  if (robots === 'DISALLOWED' || couverture.includes('robots.txt')) return 'robots';
+  // URL du sitemap qui n'est pas une page finale : 404, soft 404, redirection.
+  if (chargement === 'NOT_FOUND' || chargement === 'SOFT_404' || /\b404\b|introuvable|not found|redirect|redirection/.test(couverture)) return 'sitemap';
   if (chargement && chargement !== 'SUCCESSFUL' && chargement !== 'PAGE_FETCH_STATE_UNSPECIFIED') return 'chargement';
   if (/explor|crawled/.test(couverture)) return 'exploree_non_indexee';
   if (/detect|discovered/.test(couverture)) return 'detectee_non_indexee';
-  if (/reconna|unknown/.test(couverture)) return 'inconnue';
-  if (/canoni|double|duplicate|alternati/.test(couverture)) return 'doublon';
+  if (/inconnu|reconna|unknown/.test(couverture)) return 'inconnue';
+  if (/canoni|double|duplicate/.test(couverture)) return 'doublon';
   return 'autre';
 }
 
 const ACTION_INDEX: Record<ProblemeIndex, string> = {
   noindex: 'La page porte « noindex » mais figure dans le sitemap : retirer l\'une ou l\'autre.',
   robots: 'Bloquée par robots.txt : vérifier la règle, ou retirer la page du sitemap.',
+  sitemap: 'L\'URL du sitemap n\'est pas une page finale (404, soft 404 ou redirection) : la retirer du sitemap, ou y mettre l\'adresse finale.',
   chargement: 'Google n\'a pas pu charger la page : vérifier qu\'elle répond 200 sans redirection.',
   exploree_non_indexee: 'Explorée mais non indexée : enrichir le contenu (texte propre, pas de doublon) et ajouter des liens internes.',
   detectee_non_indexee: 'Découverte mais pas encore explorée : ajouter des liens internes depuis des pages fortes.',
@@ -309,24 +371,31 @@ export function detecterSeo(e: EntreeSeo): NouvelleOpportunite[] {
     // Fiche d'un produit masqué : sa sortie de l'index est voulue (masquer_ruptures).
     if (produit && !estActif(produit)) continue;
     const probleme = problemeIndex(i);
-    if (probleme) {
+    const gc = i.google_canonical ? urlPage(i.google_canonical) : null;
+    const uc = i.user_canonical ? urlPage(i.user_canonical) : null;
+    const canoniqueDivergente = !!(gc && uc && gc !== uc);
+    // Doublon dont Google a choisi une autre canonique : un seul problème, seo.canonique le porte.
+    if (probleme && !(probleme === 'doublon' && canoniqueDivergente)) {
       const passe = parPage.get(url);
-      const v = valeurClics(produit ? Math.max(medianeFiche, passe?.clics ?? 0) : passe?.clics ?? 0, 'Organic Search', e.economie);
+      // Une URL à retirer du sitemap n'a pas de clics à regagner.
+      const v = probleme === 'sitemap'
+        ? { eur: 0, signal: { statut: 'manquante', manque: ['nettoyage du sitemap : aucun clic à regagner'] } }
+        : valeurClics(produit ? Math.max(medianeFiche, passe?.clics ?? 0) : passe?.clics ?? 0, 'Organic Search', e.economie);
       sorties.push({
         engine: 'SEO', type: 'seo.indexation', subject_type: 'page', subject_ref: url,
         dedupe_key: `seo.indexation:${url}`,
-        title: `Page non indexée par Google : ${chemin(url)}`,
+        title: probleme === 'sitemap' ? `URL du sitemap à nettoyer : ${chemin(url)}` : `Page non indexée par Google : ${chemin(url)}`,
         signals: {
           probleme, action: ACTION_INDEX[probleme], verdict: i.verdict, couverture: i.coverage_state, indexation: i.indexing_state,
           inspectee_le: i.checked_on, produit_id: produit?.id ?? null, produit: produit?.name_fr ?? null,
           source: 'Search Console, inspection d\'URL (verdict de Google)', valeur: v.signal,
+          plafond_valeur: produit ? 'clics médians d\'une fiche produit indexée, ou clics passés de la page si plus élevés' : 'clics passés de la page',
         },
-        value_90d_eur: v.eur, confidence: 0.8, data_quality: 0.9, risk: 'R0', expires_at: expire,
+        // Le verdict est celui de Google ; la valeur, elle, est un ordre de grandeur (contre-audit N4).
+        value_90d_eur: v.eur, confidence: 0.5, data_quality: 0.9, risk: 'R0', expires_at: expire,
       });
     }
-    const gc = i.google_canonical ? urlPage(i.google_canonical) : null;
-    const uc = i.user_canonical ? urlPage(i.user_canonical) : null;
-    if (gc && uc && gc !== uc) {
+    if (canoniqueDivergente) {
       sorties.push({
         engine: 'SEO', type: 'seo.canonique', subject_type: 'page', subject_ref: url,
         dedupe_key: `seo.canonique:${url}`,
@@ -358,7 +427,10 @@ export function detecterSeo(e: EntreeSeo): NouvelleOpportunite[] {
       signals: {
         periode: e.periode, impressions: p.impressions, clics: p.clics, position: p.position,
         ctr: arrondi(ctr, 4), ctr_attendu: arrondi(attendu, 4), clics_attendus: p.clicsAttendus, requetes: p.requetes,
+        requetes_masquees: p.requetesMasquees,
         produit_id: produit?.id ?? null, hors_marque: true,
+        // La MIE peut proposer d'améliorer la même fiche (positions 8 à 20) : lien, sans suppression.
+        mie_ouverte: produit ? e.mieOuvertes?.get(String(produit.id).toLowerCase()) ?? null : null,
         action: 'Réécrire la balise title et la meta description autour des requêtes ci-dessus (prix, livraison en France, marque).',
         source: 'Search Console (clics et impressions comptés par Google)', courbe: 'courbe prudente hors marque, réglage seo.ctr_courbe',
         valeur: v.signal,
@@ -454,9 +526,10 @@ export function detecterShp(e: EntreeShp): NouvelleOpportunite[] {
       signals: {
         code: g.code, attribut: g.attribut, description: g.description, resolution: g.resolution,
         offres: Array.from(g.offres).sort().slice(0, 50), produits: n, source: 'Merchant Center, état des produits du jour',
-        valeur: v.signal,
+        valeur: v.signal, plafond_valeur: 'produits refusés × clics médians d\'une offre gratuite qui en reçoit',
       },
-      value_90d_eur: v.eur, confidence: 0.7, data_quality: 0.9, risk: 'R0', expires_at: expire,
+      // Le refus est certain ; la valeur est un ordre de grandeur optimiste (contre-audit N4).
+      value_90d_eur: v.eur, confidence: 0.5, data_quality: 0.9, risk: 'R0', expires_at: expire,
     });
   }
   for (const [cle, g] of Array.from(qualite.entries())) {

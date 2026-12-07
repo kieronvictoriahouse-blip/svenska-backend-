@@ -1,6 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase';
 import { growthDb, toutLire, verifier } from '../../db';
-import type { Inspection, LigneGa4, LigneGsc, PerfOffre, ProduitBoutique, ProduitMerchant } from './detecteurs';
+import type { ContributionSupply, Inspection, LigneGa4, LigneGsc, PerfOffre, ProduitBoutique, ProduitMerchant } from './detecteurs';
 
 /* Lectures du module SEO & Shopping, partagées par les tâches (seo.detecteurs,
    shp.diagnostics) et l'écran Croissance → Acquisition. Lecture seule. */
@@ -45,8 +45,26 @@ export async function chargerGa4(boutique: string, du: string, au: string): Prom
 
 export async function chargerProduitsSeo(boutique: string): Promise<ProduitBoutique[]> {
   return toutLire<ProduitBoutique>((de, a) => supabaseAdmin.from('products')
-    .select('id, name_fr, is_active, stock, track_stock, price, cost_price, image_url, slug')
+    .select('id, name_fr, is_active, stock, track_stock, price, image_url, slug')
     .eq('boutique_id', boutique).order('id').range(de, a), 'produits');
+}
+
+/** Contribution réelle des ventes web réalisées sur 90 jours, tenue par Supply (C06) :
+    la même lecture que la veille MIE (growth.mie_veille_economie_v1), sommée sur les produits. */
+export async function chargerContribution(boutique: string): Promise<ContributionSupply> {
+  const lignes = await toutLire<any>((de, a) => (growthDb().rpc('mie_veille_economie_v1', { p_boutique: boutique, p_jours: 90 }) as any).range(de, a), 'économie supply');
+  return lignes.reduce((s: ContributionSupply, l: any) => ({
+    lignes: s.lignes + (Number(l.lignes_c06) || 0),
+    recette_minor: s.recette_minor + (Number(l.recette_minor) || 0),
+    contribution_minor: s.contribution_minor + (Number(l.contribution_minor) || 0),
+  }), { lignes: 0, recette_minor: 0, contribution_minor: 0 });
+}
+
+/** Propositions MIE « page à améliorer » ouvertes, par produit (contrat SEO v1 de la MIE). */
+export async function chargerMieOuvertes(boutique: string): Promise<Map<string, string>> {
+  const lignes = verifier(await growthDb().from('v_opportunites_seo_v1').select('opportunite_id, produit_id')
+    .eq('boutique_id', boutique).eq('type', 'page_a_ameliorer').not('produit_id', 'is', null).limit(1000), 'contrat seo mie') as any[];
+  return new Map((lignes || []).map(l => [String(l.produit_id).toLowerCase(), String(l.opportunite_id)]));
 }
 
 /** Dernier instantané Merchant (un par jour). */

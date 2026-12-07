@@ -28,7 +28,8 @@ test('réglages : valeurs lisibles par le code (nombres, tableau, texte)', async
   assert.equal(v['seo.ctr_position_max'], 7.9);
   assert.equal(v['seo.ctr_courbe'].length, 10);
   assert.equal(v['shp.impressions_min'], 100);
-  assert.equal(Object.keys(v).length, 10);
+  assert.equal(v['seo.contribution_lignes_min'], 30);
+  assert.equal(Object.keys(v).length, 11);
 });
 
 test('ré-exécutable : un réglage modifié par le titulaire n’est pas écrasé', async () => {
@@ -45,6 +46,6 @@ test('retour arrière puis réapplication', async () => {
   await db.exec(haut);
   await db.exec(haut);
   assert.equal(Number((await un(`SELECT count(*) AS n FROM growth.jobs WHERE code IN ('seo.detecteurs', 'shp.diagnostics')`)).n), 2);
-  assert.equal(Number((await un(`SELECT count(*) AS n FROM growth.settings WHERE key LIKE 'seo.%' OR key LIKE 'shp.%'`)).n), 10);
+  assert.equal(Number((await un(`SELECT count(*) AS n FROM growth.settings WHERE key LIKE 'seo.%' OR key LIKE 'shp.%'`)).n), 11);
   await db.close();
 });
