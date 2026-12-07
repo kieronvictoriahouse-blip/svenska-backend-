@@ -15,7 +15,7 @@ const SOURCES_ECRAN = ['gsc', 'mie_gsc', 'suggestions_clients', 'alertes_stock',
 
 export async function donneesEcranMarche(boutique: string) {
   const aujourdhui = new Date().toISOString().slice(0, 10);
-  const [opportunites, sources, imports, sujets, taches, evenements, profils, concurrents, observations] = await Promise.all([
+  const [opportunites, sources, imports, sujets, taches, evenements, profils, concurrents, observations, syntheses] = await Promise.all([
     growthDb().from('opportunities')
       .select('id, type, subject_type, subject_ref, title, signals, value_90d_eur, confidence, priority_score, status, detected_at, updated_at, expires_at')
       .eq('boutique_id', boutique).eq('engine', 'MIE').in('status', ['new', 'queued'])
@@ -31,7 +31,7 @@ export async function donneesEcranMarche(boutique: string) {
       .eq('boutique_id', boutique).eq('catalog_match', 'partiel').order('updated_at', { ascending: false }).limit(50),
     growthDb().from('jobs')
       .select('code, cadence, enabled, last_run_at, last_status, last_message')
-      .eq('boutique_id', boutique).in('code', ['mie.calendrier', 'mie.collecte', 'mie.wikipedia', 'mie.trends_api', 'mie.detection']),
+      .eq('boutique_id', boutique).in('code', ['mie.calendrier', 'mie.collecte', 'mie.wikipedia', 'mie.trends_api', 'mie.detection', 'mie.synthese']),
     growthDb().from('calendar_events')
       .select('code, year, name_fr, date_debut, date_pic, lead_days, marche, sujets, origine, actif')
       .eq('boutique_id', boutique).gte('date_pic', aujourdhui).order('date_pic').limit(12),
@@ -44,6 +44,9 @@ export async function donneesEcranMarche(boutique: string) {
     growthDb().from('v_concurrence_derniere')
       .select('competitor_code, competitor_nom, observe_le, type, libelle, prix_eur, prix_barre_eur, disponible, nouveaute, seuil_livraison_eur, frais_livraison_eur, url')
       .eq('boutique_id', boutique).order('observe_le', { ascending: false }).limit(100),
+    growthDb().from('mie_syntheses')
+      .select('semaine, genere_le, source, modele, motif, texte, priorites')
+      .eq('boutique_id', boutique).order('semaine', { ascending: false }).limit(1),
   ]);
   return {
     registre: SOURCES_MIE,
@@ -56,6 +59,8 @@ export async function donneesEcranMarche(boutique: string) {
     profils: verifier(profils, 'profils') || [],
     concurrents: verifier(concurrents, 'concurrents') || [],
     observations: verifier(observations, 'observations') || [],
+    // Table de 20261207220000 : absente tant que la migration n'est pas appliquée, l'écran reste lisible.
+    synthese: syntheses.error ? null : ((syntheses.data || [])[0] ?? null),
   };
 }
 

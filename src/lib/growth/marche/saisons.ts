@@ -161,7 +161,7 @@ export type EntreeSaisons = {
 };
 
 const FORMAT = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', timeZone: 'UTC' });
-const dateFr = (jour: string) => FORMAT.format(new Date(t(jour)));
+export const dateFr = (jour: string) => FORMAT.format(new Date(t(jour)));
 
 /** Coefficient du profil pour la semaine qui contient `jour`. */
 const coefficientLe = (p: ProfilSaisonnier, jour: string) => p.coefficients[semaineIso(jour) - 1];
