@@ -146,6 +146,27 @@ test('MIE : schéma, droits, agrégats, fenêtres, contrat M7, retour arrière',
     assert.deepEqual(Object.keys(o), ['opportunite_id', 'opportunite_cle', 'version_contrat', 'boutique_id', 'type', 'sujet', 'product_id', 'gtin',
       'correspondance_catalogue', 'demande_niveau', 'volume_unites_90j', 'volume_bas', 'volume_haut', 'volume_unite', 'confiance', 'sources',
       'intention', 'marge_unitaire_estimee_eur', 'origine_marge', 'action_recommandee', 'verifie_le', 'expire_le', 'date_limite_stock', 'saison_pic']);
+
+    // Contre-revue Growth du 07/12 : une valeur non numérique ne casse plus toute la vue.
+    await db.query(ins, ['MIE', 'mie.reassort', null, 'mie:valeur texte',
+      JSON.stringify({ ...signals, cle: 'valeur texte', rentabilite: { unites_90j: 'beaucoup', marge_unitaire_eur: 'n/a' } }), 'new']);
+    await db.query(ins, ['MIE', 'mie.reassort', null, 'mie:negatif',
+      JSON.stringify({ ...signals, cle: 'negatif', rentabilite: { unites_90j: -2.5, marge_unitaire_eur: '1.25' } }), 'new']);
+    const v2 = (await db.query(`SELECT opportunite_cle, volume_unites_90j, volume_bas, marge_unitaire_estimee_eur FROM growth.v_opportunites_appro_v1 ORDER BY opportunite_cle`)).rows;
+    assert.equal(v2.length, 3, 'la vue reste lisible');
+    const texte = v2.find(r => r.opportunite_cle === 'mie:valeur texte');
+    assert.equal(texte.volume_unites_90j, null);
+    assert.equal(texte.volume_bas, null);
+    assert.equal(texte.marge_unitaire_estimee_eur, null, 'non numérique → manquant, jamais 0');
+    const neg = v2.find(r => r.opportunite_cle === 'mie:negatif');
+    assert.equal(Number(neg.volume_unites_90j), -2.5);
+    assert.equal(Number(neg.marge_unitaire_estimee_eur), 1.25);
+    await db.query(`DELETE FROM growth.opportunities WHERE dedupe_key IN ('mie:valeur texte', 'mie:negatif')`);
+  });
+
+  await t.test('tâches MIE créées désactivées (activation après un premier passage manuel)', async () => {
+    const j = (await db.query(`SELECT code, enabled FROM growth.jobs WHERE code IN ('mie.collecte', 'mie.detection', 'mie.trends_api') ORDER BY code`)).rows;
+    assert.deepEqual(j, [{ code: 'mie.collecte', enabled: false }, { code: 'mie.detection', enabled: false }, { code: 'mie.trends_api', enabled: false }]);
   });
 
   await t.test('retour arrière puis réapplication', async () => {

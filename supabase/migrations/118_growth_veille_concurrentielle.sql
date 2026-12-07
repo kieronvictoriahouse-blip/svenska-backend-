@@ -306,14 +306,14 @@ SELECT md5('mie:' || (o.signals->>'cle'))::uuid                          AS oppo
        t.gtin,
        o.signals->'catalogue'->>'correspondance'                          AS correspondance_catalogue,
        o.signals->'demande'->>'niveau'                                    AS demande_niveau,
-       round((o.signals->'rentabilite'->>'unites_90j')::numeric, 1)       AS volume_unites_90j,
-       round((o.signals->'rentabilite'->>'unites_90j')::numeric * 0.5, 1) AS volume_bas,
-       round((o.signals->'rentabilite'->>'unites_90j')::numeric * 2, 1)   AS volume_haut,
+       round(CASE WHEN (o.signals->'rentabilite'->>'unites_90j') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN (o.signals->'rentabilite'->>'unites_90j')::numeric END, 1)       AS volume_unites_90j,
+       round(CASE WHEN (o.signals->'rentabilite'->>'unites_90j') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN (o.signals->'rentabilite'->>'unites_90j')::numeric END * 0.5, 1) AS volume_bas,
+       round(CASE WHEN (o.signals->'rentabilite'->>'unites_90j') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN (o.signals->'rentabilite'->>'unites_90j')::numeric END * 2, 1)   AS volume_haut,
        'unités'::text                                                     AS volume_unite,
        o.confidence                                                       AS confiance,
        ARRAY(SELECT jsonb_array_elements_text(coalesce(o.signals->'sources', '[]'::jsonb))) AS sources,
        o.signals->>'intention'                                            AS intention,
-       (o.signals->'rentabilite'->>'marge_unitaire_eur')::numeric         AS marge_unitaire_estimee_eur,
+       CASE WHEN (o.signals->'rentabilite'->>'marge_unitaire_eur') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN (o.signals->'rentabilite'->>'marge_unitaire_eur')::numeric END         AS marge_unitaire_estimee_eur,
        o.signals->'rentabilite'->>'origine_marge'                         AS origine_marge,
        o.signals->>'action_recommandee'                                   AS action_recommandee,
        (o.signals->>'verifie_le')::timestamptz                            AS verifie_le,
@@ -379,9 +379,10 @@ INSERT INTO growth.settings (boutique_id, key, value, comment) VALUES
   ('sc', 'mie.taux_sek_eur', '0.0926', 'Veille : conversion d''un prix en couronnes (règle de prix de la boutique : kr ÷ 10,80)')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority) VALUES
-  ('sc', 'mie.veille', 'MIE', 'daily', 390),
-  ('sc', 'mie.veille_rapport', 'MIE', 'weekly:1', 396)
+-- Créées désactivées, comme celles de 107 et 116 : activation après un premier passage manuel vérifié.
+INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority, enabled) VALUES
+  ('sc', 'mie.veille', 'MIE', 'daily', 390, false),
+  ('sc', 'mie.veille_rapport', 'MIE', 'weekly:1', 396, false)
 ON CONFLICT DO NOTHING;
 
 COMMIT;

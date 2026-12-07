@@ -58,6 +58,18 @@ test('robots.txt : groupe nommé, règle la plus longue, Allow à égalité, mot
   assert.equal(panne.autorise('/p'), false, '5xx : rien n’est lu');
 });
 
+test('robots.txt : groupe retenu sur le jeton produit seul, quel que soit le reste de l’en-tête', () => {
+  const ua = S.AGENT_DEFAUT;
+  assert.match(ua, /^MIE-Veille\/1\.0 \(\+https:\/\/www\.swedishcravings\.fr\/contact\.html\)$/, 'robot déclaré, avec contact');
+  const piege = 'User-agent: *\nDisallow: /prive\n\nUser-agent: https\nUser-agent: www\nUser-agent: contact\nDisallow: /';
+  assert.equal(R.lireRobots(piege, ua).autorise('/p/daim'), true, 'l’adresse de contact ne fait pas retenir « https », « www » ni « contact »');
+  assert.equal(R.lireRobots(piege, ua).autorise('/prive'), false, 'groupe « * » appliqué');
+  const nomme = 'User-agent: *\nAllow: /\n\nUser-agent: mie-veille\nDisallow: /p/';
+  assert.equal(R.lireRobots(nomme, ua).autorise('/p/daim'), false, 'groupe nommé MIE-Veille, casse ignorée');
+  assert.equal(R.lireRobots('User-agent: MIE-Veille/2.0\nDisallow: /', ua).autorise('/x'), false, 'version ignorée des deux côtés');
+  assert.equal(R.lireRobots('User-agent: MIE\nDisallow: /\n\nUser-agent: *\nAllow: /', ua).autorise('/x'), true, 'un préfixe n’est pas notre jeton');
+});
+
 /* ─── Données structurées d'une page produit ──────────────────── */
 
 const jsonld = (o) => `<html><head><script type="application/ld+json">${JSON.stringify(o)}</script></head><body></body></html>`;
@@ -125,7 +137,7 @@ const PAGES = {
 const cible = (id, url, product_id = null) => ({ id, competitor_code: 'onfos', url, product_id, sujet_cle: null });
 const ONFOS = [{ code: 'onfos', domaine: 'onfos.de', delai_entre_pages_s: 10 }];
 
-test('collecte : robots.txt, délai, domaine, redirections, devises, agent neutre', async () => {
+test('collecte : robots.txt, délai, domaine, redirections, devises, agent déclaré', async () => {
   const s = site(PAGES);
   const cibles = [
     cible(1, 'https://onfos.de/p/daim', 'pid-1'), cible(2, 'https://onfos.de/checkout/x'), cible(3, 'https://ailleurs.example/p'),
@@ -135,7 +147,7 @@ test('collecte : robots.txt, délai, domaine, redirections, devises, agent neutr
   const r = await S.collecterSites(s.dep, ONFOS, cibles, { jour: '2026-12-07', finAvant: Infinity, pagesMax: 30, tauxSek: 0.0926 });
   const etat = Object.fromEntries(r.etats.map(e => [e.id, e.statut]));
   assert.deepEqual(etat, { 1: 'ok', 2: 'robots', 3: 'hors_domaine', 4: 'hors_domaine', 5: 'ok', 6: 'sans_donnees', 7: 'sans_donnees', 8: 'ok', 9: 'erreur' });
-  assert.ok(s.appels.every(a => a.agent === 'MIE-Veille/1.0' && a.redirect === 'manual'), 'agent neutre, redirections contrôlées');
+  assert.ok(s.appels.every(a => a.agent === S.AGENT_DEFAUT && a.redirect === 'manual'), 'robot déclaré avec contact, redirections contrôlées');
   assert.ok(!s.appels.some(a => a.url.startsWith('https://ailleurs.example')), 'jamais hors du domaine');
   assert.ok(!s.appels.some(a => a.url.includes('/checkout')), 'chemin interdit jamais demandé');
   assert.equal(s.appels[0].url, 'https://onfos.de/robots.txt', 'robots.txt lu en premier');

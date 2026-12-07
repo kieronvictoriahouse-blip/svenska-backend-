@@ -43,6 +43,8 @@ test('MIE M2 : calendrier, profils, contrat M7 saison, retour arrière', async t
     assert.deepEqual(src, [{ source: 'calendrier', configured: false }, { source: 'wikipedia_vues', configured: false }]);
     const jobs = (await db.query(`SELECT code, cadence, priority FROM growth.jobs WHERE code IN ('mie.calendrier', 'mie.wikipedia', 'mie.detection') ORDER BY priority`)).rows;
     assert.deepEqual(jobs.map(j => j.code), ['mie.calendrier', 'mie.wikipedia', 'mie.detection'], 'Wikipedia avant la détection');
+    const actives = await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE engine = 'MIE' AND enabled`);
+    assert.equal(actives.n, 0, 'tâches MIE créées désactivées');
     assert.equal(jobs[0].cadence, 'monthly:1');
     // Plage de l'orchestrateur réservée à la MIE : 340–399 (SUP 400–499 passe après).
     const hors = (await db.query(`SELECT code, priority FROM growth.jobs WHERE engine = 'MIE' AND priority NOT BETWEEN 340 AND 399`)).rows;

@@ -220,14 +220,14 @@ SELECT md5('mie:' || (o.signals->>'cle'))::uuid                          AS oppo
        t.gtin,
        o.signals->'catalogue'->>'correspondance'                          AS correspondance_catalogue,
        o.signals->'demande'->>'niveau'                                    AS demande_niveau,
-       round((o.signals->'rentabilite'->>'unites_90j')::numeric, 1)       AS volume_unites_90j,
-       round((o.signals->'rentabilite'->>'unites_90j')::numeric * 0.5, 1) AS volume_bas,
-       round((o.signals->'rentabilite'->>'unites_90j')::numeric * 2, 1)   AS volume_haut,
+       round(CASE WHEN (o.signals->'rentabilite'->>'unites_90j') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN (o.signals->'rentabilite'->>'unites_90j')::numeric END, 1)       AS volume_unites_90j,
+       round(CASE WHEN (o.signals->'rentabilite'->>'unites_90j') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN (o.signals->'rentabilite'->>'unites_90j')::numeric END * 0.5, 1) AS volume_bas,
+       round(CASE WHEN (o.signals->'rentabilite'->>'unites_90j') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN (o.signals->'rentabilite'->>'unites_90j')::numeric END * 2, 1)   AS volume_haut,
        'unités'::text                                                     AS volume_unite,
        o.confidence                                                       AS confiance,
        ARRAY(SELECT jsonb_array_elements_text(coalesce(o.signals->'sources', '[]'::jsonb))) AS sources,
        o.signals->>'intention'                                            AS intention,
-       (o.signals->'rentabilite'->>'marge_unitaire_eur')::numeric         AS marge_unitaire_estimee_eur,
+       CASE WHEN (o.signals->'rentabilite'->>'marge_unitaire_eur') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN (o.signals->'rentabilite'->>'marge_unitaire_eur')::numeric END         AS marge_unitaire_estimee_eur,
        o.signals->'rentabilite'->>'origine_marge'                         AS origine_marge,
        o.signals->>'action_recommandee'                                   AS action_recommandee,
        (o.signals->>'verifie_le')::timestamptz                            AS verifie_le,
@@ -280,10 +280,13 @@ ON CONFLICT DO NOTHING;
 -- ─── Tâches : collecte quotidienne (données internes, 0 €), détection le lundi.
 --     Plage MIE de l'orchestrateur : 340–399 (SUP 400–499 passe après, et lit
 --     v_opportunites_appro_v1 déjà à jour).
-INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority) VALUES
-  ('sc', 'mie.collecte', 'MIE', 'daily', 384),
-  ('sc', 'mie.trends_api', 'MIE', 'weekly:1', 388),
-  ('sc', 'mie.detection', 'MIE', 'weekly:1', 392)
+--     Créées DÉSACTIVÉES (contre-revue Growth du 07/12/2026) : elles ne
+--     tournent qu'après un premier passage manuel vérifié, sur décision
+--     séparée (activation par Growth dans growth.jobs).
+INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority, enabled) VALUES
+  ('sc', 'mie.collecte', 'MIE', 'daily', 384, false),
+  ('sc', 'mie.trends_api', 'MIE', 'weekly:1', 388, false),
+  ('sc', 'mie.detection', 'MIE', 'weekly:1', 392, false)
 ON CONFLICT DO NOTHING;
 
 -- ─── Réglages neutres (modifiables dans le back-office)

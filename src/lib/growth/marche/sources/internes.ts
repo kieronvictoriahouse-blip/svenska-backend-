@@ -1,3 +1,4 @@
+import { texteSansDonneePersonnelle } from '../confidentialite';
 import { cleValide, estRequeteDeMarque, normaliserSujet } from '../normaliser';
 import type { DescriptionSource, Langue, PointSignal, ProduitCatalogue } from '../types';
 
@@ -14,7 +15,7 @@ export const SOURCES_MIE: DescriptionSource[] = [
   { code: 'gsc', nom: 'Google Search Console', nature: 'demande_site', echelle: 'absolue', cadence: 'daily', cout: 'gratuit',
     mesure: 'Impressions, clics et position des recherches Google en France qui ont affiché le site (déjà collectées par Growth). Ne mesure pas les recherches où le site n’apparaît pas.' },
   { code: 'suggestions_clients', nom: 'Suggestions clients', nature: 'demande_exprimee', echelle: 'compte', cadence: 'daily', cout: 'gratuit',
-    mesure: 'Produits demandés par le formulaire « suggérer un produit ». Seul le nom du produit est lu.' },
+    mesure: 'Produits demandés par le formulaire « suggérer un produit ». Seul le nom du produit est lu ; une suggestion qui contient un « @ » ou 8 chiffres ou plus est écartée avant stockage.' },
   { code: 'alertes_stock', nom: 'Alertes de retour en stock', nature: 'demande_exprimee', echelle: 'compte', cadence: 'daily', cout: 'gratuit',
     mesure: 'Inscriptions « prévenez-moi » par produit épuisé. Un produit masqué n’en reçoit pas : sa demande y est invisible.' },
   { code: 'paniers_agregats', nom: 'Paniers (compteurs anonymes)', nature: 'demande_site', echelle: 'compte', cadence: 'daily', cout: 'gratuit',
@@ -59,6 +60,7 @@ export function pointsGsc(lignes: LigneGsc[], termesMarque: string[]): PointSign
   const acc: Accumulateur = new Map();
   const positions = new Map<string, { somme: number; poids: number; base: PointSignal }>();
   for (const l of lignes) {
+    if (!texteSansDonneePersonnelle(l.requete)) continue;
     const { cle, intention } = normaliserSujet(l.requete);
     if (!cleValide(cle) || estRequeteDeMarque(cle, termesMarque)) continue;
     const debut = jourIso(l.semaine);
@@ -87,9 +89,11 @@ export function pointsGsc(lignes: LigneGsc[], termesMarque: string[]): PointSign
 
 export type LigneSuggestion = { semaine: string; produit: string; langue: string; demandes: number | string };
 
+/** Suggestions clients : texte libre ; une ligne qui pourrait contenir une donnée personnelle est écartée en entier. */
 export function pointsSuggestions(lignes: LigneSuggestion[]): PointSignal[] {
   const acc: Accumulateur = new Map();
   for (const l of lignes) {
+    if (!texteSansDonneePersonnelle(l.produit)) continue;
     const { cle } = normaliserSujet(l.produit);
     if (!cleValide(cle)) continue;
     const debut = jourIso(l.semaine);

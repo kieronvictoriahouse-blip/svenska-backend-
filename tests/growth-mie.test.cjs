@@ -257,6 +257,31 @@ test('sources internes : agrégation par clé, position pondérée, aucune donn�
   assert.equal(a[0].reference_externe, 'product:p-kaviar');
 });
 
+test('sources internes : texte libre avec une donnée personnelle possible, ligne écartée avant stockage', () => {
+  const conf = chargerTs('src/lib/growth/marche/confidentialite.ts');
+  for (const t of ['polkagris jean.dupont@example.com', 'daim, appelez-moi 06 12 34 56 78', 'marabou +46 70 123 45 67',
+    'kexchoklad FR76 3000 6000 0112 3456 7890 189', 'salmiak 0612345678', 'lakrits user＠example.org']) {
+    assert.equal(conf.texteSansDonneePersonnelle(t), false, t);
+  }
+  for (const t of ['polkagris', 'Daim 460 g', 'Marabou 200g x 3', 'Kalles Kaviar 300 g (2026)', 'xl12 marabou mjolkchoklad']) {
+    assert.equal(conf.texteSansDonneePersonnelle(t), true, t);
+  }
+  const s = int.pointsSuggestions([
+    { semaine: '2026-11-23', produit: 'polkagris', langue: 'fr', demandes: 2 },
+    { semaine: '2026-11-23', produit: 'polkagris, rappel au 06 12 34 56 78', langue: 'fr', demandes: 1 },
+    { semaine: '2026-11-23', produit: 'lakrits — moi@example.com', langue: 'fr', demandes: 1 },
+  ]);
+  assert.equal(s.length, 1, 'les deux lignes à risque sont écartées en entier, clé comprise');
+  assert.equal(s[0].sujet_brut, 'polkagris');
+  assert.equal(s[0].valeur, 2, 'la demande écartée n’est pas ajoutée sous une autre clé');
+  assert.ok(!JSON.stringify(s).match(/@|\d{2} \d{2} \d{2}/), 'rien de personnel dans les points');
+  const g = int.pointsGsc([
+    { semaine: '2026-11-23', requete: 'bonbons suédois', impressions: 5, clics: 0, position_moyenne: 9 },
+    { semaine: '2026-11-23', requete: 'commande 1234567890 bonbons suédois', impressions: 3, clics: 0, position_moyenne: 9 },
+  ], []);
+  assert.equal(g.find(p => p.mesure === 'impressions').valeur, 5, 'requête Search Console à risque écartée aussi');
+});
+
 test('semaine de référence : dernier dimanche couvert par Search Console (J−3)', () => {
   assert.equal(int.dimancheDeReference('2026-12-07'), '2026-11-29', 'lundi : le dimanche d’avant la veille de J−2');
   assert.equal(int.dimancheDeReference('2026-12-03'), '2026-11-29');

@@ -14,11 +14,14 @@ import { robotsDepuisStatut, type RobotsLu } from './robots';
    - délai entre deux pages : le plus long de robots.txt et de la base ;
    - aucune redirection suivie hors du domaine du concurrent ;
    - pages de 3 Mo au plus ; 20 s par page au plus ;
-   - en-tête User-Agent neutre (aucune donnée de la boutique), réglable
-     par la variable MIE_VEILLE_USER_AGENT si le titulaire le souhaite.
+   - en-tête User-Agent qui se déclare robot, avec une adresse de contact
+     (usage des robots : un site peut signaler un problème au lieu de
+     bloquer ; contre-revue Growth du 07/12/2026). Le concurrent voit
+     donc que la lecture vient de la boutique. Réglable par la variable
+     MIE_VEILLE_USER_AGENT ; robots.txt est lu sur le jeton « MIE-Veille ».
    ═══════════════════════════════════════════════════════════════ */
 
-export const AGENT_DEFAUT = 'MIE-Veille/1.0';
+export const AGENT_DEFAUT = 'MIE-Veille/1.0 (+https://www.swedishcravings.fr/contact.html)';
 const TAILLE_MAX = 3_000_000;
 const DELAI_PAGE_MS = 20_000;
 

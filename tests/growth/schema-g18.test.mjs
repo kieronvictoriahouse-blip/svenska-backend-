@@ -230,6 +230,18 @@ test('MIE veille concurrentielle : schéma, garde-fous, événements, contrats, 
       'product_id', 'titre', 'argument', 'canaux', 'action_recommandee', 'valeur_90j_eur', 'confiance', 'risque', 'preuves', 'verifie_le', 'expire_le'], 'contrat marketing v1');
     const ids = (await db.query(`SELECT opportunite_id FROM growth.v_opportunites_marketing_v1`)).rows.map(r => r.opportunite_id);
     assert.equal(new Set(ids).size, ids.length, 'identifiants distincts par type');
+    // Contre-revue Growth du 07/12 : une valeur non numérique ne casse plus le contrat Supply.
+    await opp('mie.rupture_concurrents', 'rupture texte', { rentabilite: { unites_90j: '3 environ', marge_unitaire_eur: 'n/a', origine_marge: 'x' } });
+    const t2 = (await db.query(`SELECT volume_unites_90j, marge_unitaire_estimee_eur FROM growth.v_opportunites_appro_v1 WHERE opportunite_cle = 'mie:rupture texte'`)).rows;
+    assert.deepEqual(t2, [{ volume_unites_90j: null, marge_unitaire_estimee_eur: null }], 'vue lisible, valeur manquante');
+    await db.query(`DELETE FROM growth.opportunities WHERE dedupe_key = 'mie:rupture texte'`);
+  });
+
+  await t.test('toutes les tâches MIE créées désactivées', async () => {
+    const j = (await db.query(`SELECT code FROM growth.jobs WHERE engine = 'MIE' AND enabled ORDER BY code`)).rows;
+    assert.deepEqual(j, [], 'aucune tâche MIE active avant un premier passage manuel vérifié');
+    const n = await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE engine = 'MIE'`);
+    assert.equal(n.n, 7, 'collecte, trends_api, détection, calendrier, wikipedia, veille, rapport');
   });
 
   await t.test('positions et rapports : contraintes', async () => {

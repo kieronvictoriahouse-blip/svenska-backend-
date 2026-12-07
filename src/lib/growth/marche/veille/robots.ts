@@ -44,8 +44,13 @@ export function lireRobots(texte: string, agent: string): RobotsLu {
       if (Number.isFinite(d) && d >= 0) courant.delai = d;
     }
   }
-  const nom = agent.toLowerCase();
-  const nommes = groupes.filter(g => g.agents.some(a => a !== '*' && nom.includes(a)));
+  /* Correspondance sur le jeton produit seul (RFC 9309, § 2.2.1), sans
+     tenir compte de la casse : « MIE-Veille/1.0 (+https://…) » donne
+     « mie-veille ». Le reste de l'en-tête (version, adresse de contact)
+     ne doit pas faire retenir un groupe « https » ou « www ». */
+  const jeton = (s: string) => s.trim().split(/[\s/(]/)[0].toLowerCase();
+  const nom = jeton(agent);
+  const nommes = groupes.filter(g => g.agents.some(a => a !== '*' && nom !== '' && jeton(a) === nom));
   const retenus = nommes.length ? nommes : groupes.filter(g => g.agents.includes('*'));
   const regles = retenus.flatMap(g => g.regles).map(r => ({ ...r, re: motifVersRegExp(r.motif) }));
   const delais = retenus.map(g => g.delai).filter((d): d is number => d !== null);
