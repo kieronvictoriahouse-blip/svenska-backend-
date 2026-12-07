@@ -63,6 +63,27 @@ test('vues, vues matérialisées et droits par colonne : repérés ; vue securit
                  DROP TABLE public.zz_secret, public.zz_colonnes, public.zz_fermee_colonnes;`);
 });
 
+test('security_invoker sous toutes ses écritures ; fonctions de déclencheur ignorées', async () => {
+  await db.exec(`
+    CREATE TABLE public.zz_base (id int);
+    ALTER TABLE public.zz_base ENABLE ROW LEVEL SECURITY;
+    CREATE VIEW public.zz_on WITH (security_invoker = on) AS SELECT * FROM public.zz_base;
+    CREATE VIEW public.zz_un WITH (security_invoker = 1) AS SELECT * FROM public.zz_base;
+    CREATE VIEW public.zz_yes WITH (security_invoker = yes) AS SELECT * FROM public.zz_base;
+    CREATE VIEW public.zz_off WITH (security_invoker = off) AS SELECT * FROM public.zz_base;
+    GRANT SELECT ON public.zz_on, public.zz_un, public.zz_yes, public.zz_off TO anon;
+    CREATE FUNCTION public.zz_decl() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN RETURN NEW; END';
+    CREATE FUNCTION public.zz_rpc() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
+    GRANT EXECUTE ON FUNCTION public.zz_decl(), public.zz_rpc() TO anon;`);
+  const s = await sante();
+  const vues = s.exposees_sans_rls.filter(n => n.startsWith('public.zz_'));
+  assert.deepEqual(vues, ['public.zz_off (vue)'], 'on, 1 et yes protègent ; off non');
+  assert.ok(s.definer_anon.includes('public.zz_rpc'));
+  assert.ok(!s.definer_anon.includes('public.zz_decl'), 'fonction de déclencheur : pas appelable par l’API');
+  await db.exec(`DROP VIEW public.zz_on, public.zz_un, public.zz_yes, public.zz_off; DROP TABLE public.zz_base;
+                 DROP FUNCTION public.zz_decl(), public.zz_rpc();`);
+});
+
 test('v_campaign_stats : fermée après 20261207150000, rouverte par son retour arrière, refermée ensuite', async () => {
   const vue = 'public.v_campaign_stats (vue)';
   assert.ok(!(await sante()).exposees_sans_rls.includes(vue));
