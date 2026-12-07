@@ -155,7 +155,9 @@ export default function SyntheseConversion() {
 
   return (
     <section className="sc-card sc-card-pad pc-synthese" aria-labelledby="pc-synthese-titre">
-      <style>{CSS}</style>
+      {/* Texte brut : en enfant, React échappe « > » en « &gt; » au rendu serveur (sélecteur
+          cassé jusqu'à l'hydratation, puis avertissement « Text content did not match »). */}
+      <style dangerouslySetInnerHTML={{ __html: CSS }} />
       <div className="pc-synthese-en-tete">
         <h2 id="pc-synthese-titre">Synthèse des commandes</h2>
         <div className="pc-filtres" role="group" aria-label="Période de la synthèse">
