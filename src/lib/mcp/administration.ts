@@ -43,6 +43,9 @@ function controlerReglage(cle: string, valeur: unknown): string | null {
   if (cle === 'journal.conservation_jours') return entier(90, 3650) ? null : 'entier 90–3650';
   // Lot 4 : écart minimal entre deux campagnes e-mail (plafond de sollicitation au niveau campagne).
   if (cle === 'marketing.ecart_heures') return entier(24, 336) ? null : 'entier 24–336';
+  // Plafonds globaux sur 24 h (MCP-01) : e-mails opérationnels préparés, et exécutions sous autorisation permanente par type.
+  if (cle === 'service_client.max_jour') return entier(1, 200) ? null : 'entier 1–200';
+  if (cle === 'politiques.plafond_jour_global') return entier(1, 500) ? null : 'entier 1–500';
   const m = /^actions\.([a-z_.]+)\.(conversation|active)$/.exec(cle);
   if (m) {
     const t = typeAction(m[1]);

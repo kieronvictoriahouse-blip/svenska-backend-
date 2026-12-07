@@ -14,6 +14,7 @@ const { charger } = require('./outillage.cjs');
 const agent = charger('src/lib/mcp/agent/orchestrateur.ts');
 const textes = charger('src/lib/mcp/agent/textes.ts');
 const sc = charger('src/lib/mcp/outils/service-client.ts');
+const jo = charger('src/lib/mcp/agent/jours-ouvres.ts');
 const { configMcp } = charger('src/lib/mcp/config.ts');
 
 const C = configMcp({ MCP_ACTIF: '1', MCP_ORIGINE: 'https://admin.exemple.test' });
@@ -58,7 +59,7 @@ function table(fournir) {
 }
 
 function monde({ reglages = {}, simulation = false, politique = true, commandes } = {}) {
-  const m = magasinMemoire({ reglages: { 'execution.active': true, ...reglages } }); profils(m);
+  const m = magasinMemoire({ reglages: { 'execution.active': true, 'politiques.actives': true, ...reglages } }); profils(m);
   if (politique) {
     const p = { id: '77777777-7777-4777-8777-000000000001', type_action: 'client.email_operationnel', categories: ['retard'], user_id: KIERON, assistants: ['serveur'], canal: 'operationnel', plafond_jour: 10, montant_max_minor: null, expire_le: ilYa(-30), note: null, cree_le: ilYa(1), cree_par: 't', revoque_le: null, revoque_par: null };
     m.t.politiques.set(p.id, p);
@@ -66,7 +67,7 @@ function monde({ reglages = {}, simulation = false, politique = true, commandes 
   const pub = {
     orders: commandes ?? [
       { id: 'o1', order_number: 'SD-0301', status: 'paid', is_test: false, lang: 'fr', created_at: ilYa(5), backorder_at: null, customer_email: 'a@exemple.test' },
-      { id: 'o2', order_number: 'SD-0302', status: 'preparing', is_test: false, lang: 'sv', created_at: ilYa(4), backorder_at: null, customer_email: 'b@exemple.test' },
+      { id: 'o2', order_number: 'SD-0302', status: 'preparing', is_test: false, lang: 'sv', created_at: '2026-12-02T09:00:00Z', backorder_at: null, customer_email: 'b@exemple.test' },   // mercredi : jeu., ven., lun. ouvrés
       { id: 'o3', order_number: 'SD-0303', status: 'paid', is_test: false, lang: 'fr', created_at: ilYa(6), backorder_at: ilYa(2), customer_email: 'c@exemple.test' },   // reliquat : exclu
       { id: 'o4', order_number: 'SD-0304', status: 'paid', is_test: false, lang: 'fr', created_at: ilYa(1), backorder_at: null, customer_email: 'd@exemple.test' },   // trop récent
     ],
@@ -185,4 +186,50 @@ test('mémoire : un signal disparu est résolu au cycle suivant et compté dans 
 test('jour de Paris pour le rapport', () => {
   assert.equal(agent.jourParis(new Date('2026-12-07T23:30:00Z')), '2026-12-08');
   assert.equal(agent.jourParis(new Date('2026-07-07T21:59:00Z')), '2026-07-07');
+});
+
+/* ── Règle de retard (contre-audit Supply) : un cas par règle ─────────── */
+
+test('jours ouvrés : week-end et fériés français ne comptent pas', () => {
+  const vendrediSoir = '2026-12-04T19:00:00Z';                        // 20 h à Paris
+  assert.equal(jo.enRetard(vendrediSoir, new Date('2026-12-08T06:30:00Z'), 2), false);   // mardi matin : lundi seul écoulé
+  assert.equal(jo.enRetard(vendrediSoir, new Date('2026-12-09T06:30:00Z'), 2), true);    // mercredi : lundi + mardi
+  const veilleDeNoel = '2026-12-23T10:00:00Z';                         // 24 ouvré, 25 férié, 28 ouvré
+  assert.equal(jo.joursOuvresEcoules(veilleDeNoel, new Date('2026-12-28T09:00:00Z')), 1);
+  assert.equal(jo.joursOuvresEcoules(veilleDeNoel, new Date('2026-12-29T09:00:00Z')), 2);
+  assert.equal(jo.estOuvre('2027-05-17'), false);                      // lundi de Pentecôte 2027
+  assert.equal(jo.estOuvre('2026-07-14'), false);
+  assert.equal(jo.estOuvre('2026-12-07'), true);
+  // Minuit à Paris : une commande du lundi 23 h 30 (UTC) est du mardi.
+  assert.equal(jo.joursOuvresEcoules('2026-12-07T23:30:00Z', new Date('2026-12-10T09:00:00Z')), 1);
+});
+
+const vieille = (id, extra = {}) => ({ id, order_number: 'SD-' + id.replace(/\D/g, '').padStart(4, '0'), status: 'paid', is_test: false, lang: 'fr', created_at: '2026-12-01T09:00:00Z', backorder_at: null, delivery_mode: 'relay', customer_email: id + '@exemple.test', ...extra });
+
+test('retard : retraits, commandes étiquetées, remplacements en attente et reliquats exclus', async () => {
+  const commandes = [
+    vieille('o11'),
+    vieille('o12', { delivery_mode: 'pickup' }),
+    vieille('o13', { tracking_number: 'XY123FR' }),
+    vieille('o14', { mondial_relay_label_url: 'https://etiquette.test/1' }),
+    vieille('o15', { logspher_shipment_id: 42 }),
+    vieille('o16'),
+    vieille('o17', { backorder_at: '2026-12-03T09:00:00Z' }),
+    vieille('o18', { created_at: '2026-12-04T19:00:00Z' }),            // vendredi soir : pas encore en retard le mardi
+  ];
+  const w = monde({ simulation: true, commandes });
+  w.pub.order_line_choices.push({ order_id: 'o16', status: 'pending' }, { order_id: 'o11', status: 'resolved' });
+  const b = await agent.cycleAgent(w.deps);
+  assert.deepEqual(b.rapport.initiatives.prevues, ['SD-0011']);
+});
+
+test('retard : une commande déjà prévenue ne prend pas de place, la suivante passe (file non affamée)', async () => {
+  const commandes = [vieille('o21', { created_at: '2026-11-25T09:00:00Z' }), vieille('o22', { created_at: '2026-11-26T09:00:00Z' }), vieille('o23')];
+  const w = monde({ reglages: { 'agent.envois_max_cycle': 1 }, commandes });
+  await w.m.creerAction({ type: 'client.email_operationnel', niveau: 3, params: { order_id: 'o21', categorie: 'retard' }, empreinte: 'e', resume: 'r', consequences: [], montant_minor: null, devise: null, version_objet: 'paid', user_id: KIERON, client_id: 'agent_serveur', expire_le: ilYa(-1), cle_idempotence: null });
+  [...w.m.t.actions.values()][0].statut = 'executee';
+  const b = await agent.cycleAgent(w.deps);
+  assert.deepEqual(b.rapport.initiatives.executees, ['SD-0022']);
+  assert.equal(w.envoisClients.length, 1);
+  assert.equal(w.envoisClients[0].to, 'o22@exemple.test');
 });

@@ -30,6 +30,11 @@ export const CATEGORIES_EMAIL = ['retard', 'suivi', 'rupture', 'incident', 'repo
 export type CategorieEmail = typeof CATEGORIES_EMAIL[number];
 
 const PAR_COMMANDE_24H = 2;
+/** Plafond global par jour (toutes commandes), réglable : service_client.max_jour. */
+const MAX_JOUR_DEFAUT = 30;
+const maxJour = (r: Record<string, unknown>) => { const v = r['service_client.max_jour']; return Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 200 ? (v as number) : MAX_JOUR_DEFAUT; };
+/** Catégories qui répondent à un client : le message d'origine (inbox_id) est obligatoire et doit venir du client de la commande. */
+const REPONSES: readonly string[] = ['reponse', 'information_manquante'];
 
 /** Hôtes de lien permis dans un e-mail opérationnel : la boutique et les suivis transporteur. */
 const HOTES_TRANSPORT = ['chronopost.fr', 'mondialrelay.fr', 'laposte.fr', 'colissimo.fr', 'dhl.com', 'dhl.fr', 'ups.com', 'tnt.com', 'fedex.com', 'dpd.fr', 'gls-group.eu', 'colisprive.com', 'postnord.se', 'postnord.com'];
@@ -51,11 +56,23 @@ const COMMERCIAL = [
   /\bblack\s*friday\b|\bcyber\s*monday\b/i, /nouveaut[ée]s?\s+(en\s+)?boutique|d[ée]couvrez\s+(nos|notre)/i,
 ];
 
+/* Hameçonnage : un e-mail de la boutique ne demande jamais un secret, des
+   coordonnées bancaires ni un paiement (fr, en, sv). MCP-01 de Conversion. */
+const HAMECONNAGE = [
+  /mot\s+de\s+passe|password|l[öo]senord|\bpasscode\b/i, /\bRIB\b|\bIBAN\b|\bBIC\b|coordonn[ée]es\s+bancaires|bank\s+details|bankuppgifter|kontonummer/i,
+  /num[ée]ro\s+de\s+(la\s+)?carte|card\s+number|kortnummer|\bCVV\b|\bCVC\b|cryptogramme/i,
+  /code\s+(de\s+)?(v[ée]rification|confirmation|s[ée]curit[ée]|validation)|verification\s+code|one[-\s]time|\bOTP\b|engångskod|verifieringskod/i,
+  /identifiants?\s+(de\s+)?connexion|login\s+details|\bBankID\b/i,
+  /\bvirement\b|wire\s+transfer|bank\s+transfer|\böverföring\b|\bswish\b|bitcoin|crypto(monnaie)?|carte\s+cadeau|gift\s*card|presentkort/i,
+  /lien\s+de\s+paiement|payment\s+link|betalningsl[äa]nk|(r[ée]gler|payer)\s+(de\s+nouveau|[àa]\s+nouveau)|pay\s+again|betala\s+igen/i,
+];
+
 export function controleOperationnel(texte: string, objet: string): string | null {
   const tout = `${objet}\n${texte}`;
   for (const re of COMMERCIAL) if (re.test(tout)) return 'Contenu commercial détecté : un e-mail opérationnel ne contient ni promotion, ni remise, ni code, ni incitation à acheter (canal commercial = campagnes, lot 4).';
   if (/[^\s@<>()]+@[^\s@<>()]+\.[a-z]{2,}/i.test(tout)) return 'Pas d’adresse e-mail dans le texte : la signature de la boutique est ajoutée à l’envoi.';
-  if (/(?:\+|00)\d[\d\s.-]{8,}\d/.test(tout)) return 'Pas de numéro de téléphone dans le texte.';
+  for (const re of HAMECONNAGE) if (re.test(tout)) return 'Refusé : un e-mail de la boutique ne demande jamais mot de passe, code, coordonnées bancaires, carte ni paiement.';
+  if (/(?:\+|00)\d[\d\s.-]{8,}\d/.test(tout) || /(?<!\d)0[1-9](?:[\s.-]?\d{2}){4}(?!\d)/.test(tout)) return 'Pas de numéro de téléphone dans le texte.';
   const permis = hotesPermis();
   for (const lien of tout.match(/\bhttps?:\/\/[^\s<>"')]+/gi) || []) {
     let h = '';
@@ -105,6 +122,7 @@ declarerTypeAction({
     const to = emailNorme(o.customer_email);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw new Error('commande sans e-mail client valide');
     let inReplyTo: string | undefined;
+    if (REPONSES.includes(p.categorie) && !p.inbox_id) throw new Error('réponse sans message d’origine');
     if (p.inbox_id) {
       const m = await db.from('inbox_messages').select('message_id, from_email').eq('id', p.inbox_id).maybeSingle();
       if (m.error || !m.data) throw new Error('message d’origine introuvable');
@@ -198,10 +216,20 @@ export const outilsServiceClient: Outil[] = [
       const o = await trouverCommande(ctx, a.commande);
       if (!emailNorme(o.customer_email).includes('@')) throw new ErreurOutil('Cette commande n’a pas d’e-mail client.', 'invalide');
       if (a.inbox_id && !UUID_RE.test(a.inbox_id)) throw new ErreurOutil('inbox_id invalide');
+      // Un e-mail entrant ne fait jamais écrire à un AUTRE client : une réponse exige le message d'origine, venant du client de la commande.
+      if (REPONSES.includes(a.categorie) && !a.inbox_id) throw new ErreurOutil('Une réponse exige inbox_id : le message du client auquel on répond.', 'invalide');
+      if (a.inbox_id) {
+        const m = lu(await ctx.db.from('inbox_messages').select('from_email, folder').eq('id', a.inbox_id).maybeSingle(), 'message') as any;
+        if (!m || m.folder !== 'INBOX') throw new ErreurOutil('Message d’origine introuvable.', 'introuvable');
+        if (emailNorme(m.from_email) !== emailNorme(o.customer_email)) throw new ErreurOutil('Le message d’origine ne vient pas du client de cette commande : réponse refusée.', 'refuse');
+      }
       const params = { order_id: o.id, numero: o.order_number, categorie: a.categorie, objet: a.objet.trim(), texte: a.texte.trim(), inbox_id: a.inbox_id || null };
       const cle = 'mail:' + empreinteAction({ type: 'client.email_operationnel', params, userId: ctx.acteur.userId, montantMinor: null, versionObjet: null }).slice(0, 40);
       // Un rejeu (même texte) renvoie l'action existante sans consommer le quota de la commande.
       const deja = await ctx.magasin.actionParCle(`${ctx.acteur.userId}:${cle}`);
+      if (!deja && !(await ctx.magasin.compter('cli:jour', 86_400, maxJour(ctx.reglages)))) {
+        throw new ErreurOutil(`Plafond global atteint : ${maxJour(ctx.reglages)} e-mails opérationnels préparés sur 24 h (réglage service_client.max_jour).`, 'refuse');
+      }
       if (!deja && !(await ctx.magasin.compter(`cli:${o.id}`, 86_400, PAR_COMMANDE_24H))) {
         throw new ErreurOutil(`Déjà ${PAR_COMMANDE_24H} e-mails opérationnels préparés pour cette commande dans les dernières 24 h.`, 'refuse');
       }

@@ -1,5 +1,6 @@
 import { GET as routeRentabilite } from '@/app/api/supply/rentabilite/route';
 import { GET as routeTransport } from '@/app/api/supply/transport/route';
+import { REGLE_VERSION } from '@/lib/supply/commun';
 import { S } from '../schema';
 import type { Outil } from '../types';
 import { euros, lu, perime, statutDeFaits, statutFait, viaRoute } from './communs';
@@ -26,7 +27,7 @@ export const outilsFinance: Outil[] = [
     async executer(ctx, a) {
       let q = ctx.db.schema('supply').from('faits')
         .select('domaine, cle, montant_minor, quantite, statut, fiabilite, source, periode_debut, periode_fin, maj_le')
-        .eq('boutique_id', 'sc').order('domaine').order('cle').limit(a.limite);
+        .eq('boutique_id', 'sc').eq('regle_version', REGLE_VERSION).order('domaine').order('cle').limit(a.limite);
       if (a.domaine) q = q.eq('domaine', a.domaine);
       if (a.prefixe) q = q.like('cle', a.prefixe.replace(/[%_]/g, '') + '%');
       const faits = (lu(await q, 'faits') as any[]) || [];
@@ -133,7 +134,7 @@ export const outilsFinance: Outil[] = [
       const [usage, enveloppes, faits] = await Promise.all([
         ctx.db.schema('growth').from('ai_usage').select('machine, engine, task, model, status, cost_usd, created_at').gte('created_at', depuis).order('created_at', { ascending: false }).limit(1000),
         ctx.db.schema('growth').from('ia_enveloppes').select('machine, plafond_usd, approuve_le').eq('boutique_id', 'sc').limit(20),
-        ctx.db.schema('supply').from('faits').select('cle, montant_minor, statut, source, maj_le').eq('boutique_id', 'sc').in('cle', ['charges.abonnements.mois', 'charges.ia.mois', 'charges.odoo.mois']),
+        ctx.db.schema('supply').from('faits').select('cle, montant_minor, statut, source, maj_le').eq('boutique_id', 'sc').eq('regle_version', REGLE_VERSION).in('cle', ['charges.abonnements.mois', 'charges.ia.mois', 'charges.odoo.mois']),
       ]);
       const lignes = (usage.error ? [] : usage.data || []) as any[];
       const coutUsd = lignes.reduce((s, l) => s + (Number(l.cost_usd) || 0), 0);

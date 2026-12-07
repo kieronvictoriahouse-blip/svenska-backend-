@@ -4,11 +4,12 @@ import { POST as routeMarketingPost, PUT as routeMarketingPut } from '@/app/api/
 import { destinataires } from '@/lib/campagne-envoi';
 import { chargerSourcesRentabilite } from '@/lib/conversion/garde-fou-sources';
 import { evaluerRentabilite, type SourcesRentabilite } from '@/lib/conversion/garde-fou-rentabilite';
+import { effectiveUnitPrice, resolveDiscount } from '@/lib/product-price';
 import { declarerTypeAction, preparerAction } from '../actions';
 import { S } from '../schema';
 import type { ContexteOutil, Outil } from '../types';
 import { ErreurOutil } from '../types';
-import { jourParis, lu, UUID_RE } from './communs';
+import { jourParis, lu, UUID_RE, voirFinance } from './communs';
 
 /* ═══════════════════════════════════════════════════════════════════
    Lot 4 — Campagnes e-mail et codes promo (canal COMMERCIAL)
@@ -212,13 +213,13 @@ declarerTypeAction({
     const p = action.params as CodePromo;
     // Le garde-fou est rejoué à la confirmation : coûts et plancher ont pu changer.
     const v = await jugerCode(db, p, new Date());
-    if (!v.accepte) throw new Error('garde-fou de rentabilité : ' + v.raison);
+    if (!v.accepte) throw new Error('garde-fou de rentabilité : refusé à la confirmation (préparer à nouveau pour le détail)');
     const r = await pont.appeler(routeMarketingPost, { methode: 'POST', chemin: '/api/marketing', query: { tab: 'promo' }, corps: {
       code: p.code, type: p.type, value: p.type === 'free_shipping' ? 0 : p.valeur, min_order: p.minimum_eur, max_uses: p.utilisations_max,
       valid_from: p.du, valid_until: p.au, single_use_per_customer: p.une_fois_par_client, is_active: true,
     } });
     if (r.statut >= 400 || !r.json?.code?.id) throw new Error(String(r.json?.error || `création refusée (${r.statut})`).slice(0, 300));
-    return { code: p.code, id: r.json.code.id, garde_fou: v.compte };
+    return { code: p.code, id: r.json.code.id, garde_fou: { accepte: true } };
   },
 });
 
@@ -228,20 +229,25 @@ export type CodePromo = {
   code: string; type: 'percent' | 'fixed' | 'free_shipping'; valeur: number; minimum_eur: number;
   utilisations_max: number | null; du: string; au: string; une_fois_par_client: boolean;
 };
-type VerdictCode = { accepte: boolean; raison: string; compte: { simulees: number; au_dessus: number; sous_plancher: number; couts_manquants: number } };
+type VerdictCode = { accepte: boolean; raison: string; compte: { simulees: number; au_dessus: number; sous_plancher: number; couts_manquants: number; ecartees_hors_vente: number } };
 
-const MIN_COMMANDES = 10;
-const PART_SOUS_MAX = 0.2;
+/* Seuils du garde-fou (contre-audit Supply, repris par Conversion) : 90 jours,
+   30 commandes jugées au moins, 80 % des commandes concernées jugeables,
+   tolérance sous le plancher 0 par défaut. Aucun élargissement automatique. */
+const MIN_JUGEES = 30;
+const PART_JUGEES_MIN = 0.8;
+const TOLERANCE_SOUS_PLANCHER = 0;
 
 type LigneOffre = { productId: string; quantite: number; prixUnitaireMinor: number };
 /** Transforme une commande passée en commande « avec l'offre » ; null = commande non concernée. */
-export type AppliquerOffre = (c: { lignes: LigneOffre[]; portMinor: number; sousTotalMinor: number }) => { lignes: LigneOffre[]; portMinor: number } | null;
+export type AppliquerOffre = (c: { lignes: LigneOffre[]; portMinor: number; sousTotalMinor: number; mode: string }) => { lignes: LigneOffre[]; portMinor: number } | null;
 
 /** Rejoue le code sur les commandes web payées des 90 derniers jours éligibles (minimum atteint), avec le garde-fou Conversion. */
 export async function jugerCode(db: any, p: CodePromo, maintenant: Date): Promise<VerdictCode> {
   const minCentimes = Math.round(p.minimum_eur * 100);
-  return rejouerOffre(db, maintenant, ({ lignes, portMinor, sousTotalMinor }) => {
+  return rejouerOffre(db, maintenant, ({ lignes, portMinor, sousTotalMinor, mode }) => {
     if (sousTotalMinor < minCentimes) return null;
+    if (p.type === 'free_shipping' && mode === 'pickup') return null;   // retrait : pas de port à offrir
     let port = portMinor, facteur = 1;
     if (p.type === 'percent') facteur = 1 - p.valeur / 100;
     else if (p.type === 'fixed') facteur = Math.max(0, sousTotalMinor - Math.round(p.valeur * 100)) / sousTotalMinor;
@@ -250,16 +256,26 @@ export async function jugerCode(db: any, p: CodePromo, maintenant: Date): Promis
   });
 }
 
+/** Mode de livraison au coût q90 des modes connus : une commande au mode inconnu est rejouée au coût prudent. */
+export function modeQ90(s: SourcesRentabilite): string | null {
+  const modes = Object.entries((s as any).transport || {}).filter(([, v]: any) => Number.isFinite(Number(v?.minor))).sort((a: any, b: any) => Number(a[1].minor) - Number(b[1].minor));
+  if (!modes.length) return null;
+  return modes[Math.min(modes.length - 1, Math.ceil(0.9 * modes.length) - 1)][0];
+}
+
 /**
  * Garde-fou de rentabilité Conversion rejoué sur les commandes web payées
- * des 90 derniers jours (200 au plus) que l'offre concerne. Refus par
- * défaut : plancher non fixé, taxe inconnue, moins de 10 commandes
- * concernées ou jugeables, plus de 20 % sous le plancher.
+ * des 90 derniers jours (200 au plus) que l'offre concerne, AUX PRIX
+ * D'AUJOURD'HUI (calcul du panier : effectiveUnitPrice + remise produit ou
+ * catégorie). Commande contenant un produit retiré de la vente : écartée.
+ * Refus par défaut : plancher non fixé, taxe inconnue, moins de 30
+ * commandes jugées, moins de 80 % jugeables, une seule sous le plancher.
  */
 export async function rejouerOffre(db: any, maintenant: Date, appliquer: AppliquerOffre): Promise<VerdictCode> {
-  const compte = { simulees: 0, au_dessus: 0, sous_plancher: 0, couts_manquants: 0 };
+  const compte = { simulees: 0, au_dessus: 0, sous_plancher: 0, couts_manquants: 0, ecartees_hors_vente: 0 };
   const non = (raison: string): VerdictCode => ({ accepte: false, raison, compte });
   const depuis = new Date(maintenant.getTime() - 90 * 86_400_000).toISOString().slice(0, 10);
+  const aujourdhui = jourParis(maintenant);
   const r = await db.schema('growth').from('v_paid_orders').select('id, lines, shipping, currency, canal').gte('jour', depuis).order('jour', { ascending: false }).limit(200);
   if (r.error) return non('commandes payées illisibles');
   const web = ((r.data || []) as any[]).filter(o => o.canal !== 'caisse' && (o.currency || 'EUR') === 'EUR');
@@ -269,30 +285,60 @@ export async function rejouerOffre(db: any, maintenant: Date, appliquer: Appliqu
     if (m.error) return non('modes de livraison illisibles');
     for (const o of (m.data || []) as any[]) modes.set(String(o.id), o.delivery_mode || '');
   }
+  // Prix d'aujourd'hui : produits et catégories lus une fois.
+  const ids = Array.from(new Set(web.flatMap(o => (Array.isArray(o.lines) ? o.lines : []).map((l: any) => String(l?.product_id || '').toLowerCase()).filter(Boolean))));
+  const produits = new Map<string, any>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const p = await db.from('products').select('id, price, is_active, category_id, discount_type, discount_value, discount_start, discount_end').in('id', ids.slice(i, i + 200));
+    if (p.error) return non('prix actuels illisibles');
+    for (const x of (p.data || []) as any[]) produits.set(String(x.id).toLowerCase(), x);
+  }
+  const catIds = Array.from(new Set(Array.from(produits.values()).map(p => p.category_id).filter(Boolean)));
+  const categories = new Map<string, any>();
+  if (catIds.length) {
+    const c = await db.from('categories').select('id, discount_type, discount_value, discount_start, discount_end').in('id', catIds);
+    if (c.error) return non('remises de catégorie illisibles');
+    for (const x of (c.data || []) as any[]) categories.set(String(x.id), x);
+  }
   let s: SourcesRentabilite;
   try { s = await dependances.sourcesRentabilite(maintenant); } catch { return non('sources de coûts illisibles'); }
+  const prudent = modeQ90(s);
   for (const o of web) {
-    const lignes: LigneOffre[] = (Array.isArray(o.lines) ? o.lines : []).filter((l: any) => l && typeof l.product_id === 'string' && Number(l.qty) > 0)
-      .map((l: any) => ({ productId: l.product_id.toLowerCase(), quantite: Number(l.qty), prixUnitaireMinor: Math.round(Number(l.price) * 100) }));
+    const brutes = (Array.isArray(o.lines) ? o.lines : []).filter((l: any) => l && typeof l.product_id === 'string' && Number(l.qty) > 0);
+    if (!brutes.length) continue;
+    if (brutes.some((l: any) => produits.get(l.product_id.toLowerCase())?.is_active !== true)) { compte.ecartees_hors_vente++; continue; }
+    const lignes: LigneOffre[] = brutes.map((l: any) => {
+      const p = produits.get(l.product_id.toLowerCase());
+      const remise = resolveDiscount(p, p.category_id ? categories.get(String(p.category_id)) ?? null : null, aujourdhui);
+      return { productId: l.product_id.toLowerCase(), quantite: Number(l.qty), prixUnitaireMinor: Math.round(effectiveUnitPrice(Number(p.price), remise, aujourdhui) * 100) };
+    });
     const sous = lignes.reduce((t, l) => t + l.prixUnitaireMinor * l.quantite, 0);
-    if (!lignes.length || !(sous > 0)) continue;
-    const offre = appliquer({ lignes, portMinor: Math.round(Number(o.shipping || 0) * 100), sousTotalMinor: sous });
+    if (!(sous > 0)) continue;
+    const connu = modes.get(String(o.id)) || '';
+    const mode = connu && (connu === 'pickup' || (s as any).transport?.[connu]) ? connu : (prudent || 'inconnu');
+    const offre = appliquer({ lignes, portMinor: Math.round(Number(o.shipping || 0) * 100), sousTotalMinor: sous, mode });
     if (!offre) continue;
     const total = offre.lignes.reduce((t, l) => t + l.prixUnitaireMinor * l.quantite, 0) + offre.portMinor;
-    const v = evaluerRentabilite({ devise: 'EUR', mode: modes.get(String(o.id)) || 'inconnu', portMinor: offre.portMinor, totalMinor: total, lignes: offre.lignes }, s);
+    const v = evaluerRentabilite({ devise: 'EUR', mode, portMinor: offre.portMinor, totalMinor: total, lignes: offre.lignes }, s);
     compte.simulees++;
     if (v.ok) compte.au_dessus++;
     else if (v.motif === 'sous_plancher' || v.motif === 'sous_taux') compte.sous_plancher++;
     else if (v.motif === 'couts_manquants') compte.couts_manquants++;
-    else return non(v.motif === 'plancher_non_fixe' ? 'plancher de contribution non fixé par le titulaire (réglage du garde-fou) : aucun code ne peut être jugé' : `refus ${v.motif}`);
+    else return non(v.motif === 'plancher_non_fixe' ? 'plancher de contribution non fixé par le titulaire (réglage du garde-fou) : aucune offre ne peut être jugée' : `refus ${v.motif}`);
   }
   const jugees = compte.au_dessus + compte.sous_plancher;
-  if (compte.simulees < MIN_COMMANDES) return non(`trop peu de commandes payées éligibles sur 90 jours (${compte.simulees} < ${MIN_COMMANDES})`);
-  if (jugees < MIN_COMMANDES) return non(`coûts inconnus sur trop de commandes (${jugees} jugeables < ${MIN_COMMANDES})`);
-  if (compte.sous_plancher / jugees > PART_SOUS_MAX) return non(`${compte.sous_plancher} commandes sur ${jugees} passeraient sous le plancher (> ${PART_SOUS_MAX * 100} %)`);
+  if (compte.simulees < MIN_JUGEES) return non(`trop peu de commandes payées concernées sur 90 jours (${compte.simulees} < ${MIN_JUGEES})`);
+  if (jugees < MIN_JUGEES && jugees / compte.simulees >= PART_JUGEES_MIN) return non(`trop peu de commandes payées jugeables sur 90 jours (${jugees} < ${MIN_JUGEES})`);
+  if (jugees / compte.simulees < PART_JUGEES_MIN) return non(`coûts inconnus sur trop de commandes (${jugees} jugeables sur ${compte.simulees}, moins de ${PART_JUGEES_MIN * 100} %)`);
+  if (compte.sous_plancher / jugees > TOLERANCE_SOUS_PLANCHER) return non(`${compte.sous_plancher} commande(s) sur ${jugees} passeraient sous le plancher (tolérance ${TOLERANCE_SOUS_PLANCHER * 100} %)`);
   return { accepte: true, raison: 'ok', compte };
 }
 
+/** Verdict présenté sans la portée finance (L4-B) : accepté ou refusé, motif générique, aucun nombre. */
+export function verdictPublic(v: VerdictCode, finance: boolean): { message: string; garde_fou: Record<string, unknown> } {
+  if (finance) return { message: v.accepte ? `Garde-fou : ${v.compte.au_dessus} commandes récentes sur ${v.compte.au_dessus + v.compte.sous_plancher} jugeables resteraient au-dessus du plancher (${v.compte.couts_manquants} sans coût connu, ${v.compte.ecartees_hors_vente} écartées : produit retiré de la vente).` : 'Garde-fou de rentabilité : ' + v.raison, garde_fou: { accepte: v.accepte, ...v.compte } };
+  return { message: v.accepte ? 'Garde-fou de rentabilité : accepté sur les commandes récentes (détail avec la portée finance).' : 'Garde-fou de rentabilité : refusé (détail avec la portée finance ou dans le back-office).', garde_fou: { accepte: v.accepte } };
+}
 // ─── Outils ────────────────────────────────────────────────────────────
 
 const ISO_HEURE = '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$';
@@ -466,7 +512,7 @@ export const outilsMarketing: Outil[] = [
     niveau: 3,
     lectureSeule: false,
     destructif: true,
-    description: 'Prépare la création d’un code promo général (pourcentage, montant fixe ou livraison offerte). Le garde-fou de rentabilité Conversion le rejoue sur les commandes web payées des 90 derniers jours éligibles : refus si le plancher n’est pas fixé, si les coûts manquent, ou si plus de 20 % passeraient sous le plancher. Rejoué à la confirmation, qui se fait UNIQUEMENT depuis le back-office. Pas de code cadeau ni de code personnel.',
+    description: 'Prépare la création d’un code promo général (pourcentage, montant fixe ou livraison offerte). Le garde-fou de rentabilité Conversion le rejoue aux prix d’aujourd’hui sur les commandes web payées des 90 derniers jours éligibles : refus si le plancher n’est pas fixé, si moins de 30 commandes sont jugeables ou moins de 80 % ont un coût connu, ou si une seule passerait sous le plancher. Sans la portée finance, le verdict est donné sans chiffres. Rejoué à la confirmation, qui se fait UNIQUEMENT depuis le back-office. Pas de code cadeau ni de code personnel.',
     entree: S.objet({
       code: S.texte('Code (majuscules, chiffres, - et _)', 30, { pattern: '^[A-Za-z0-9_-]{3,30}$' }),
       type: S.choix('Type', ['percent', 'fixed', 'free_shipping']),
@@ -489,19 +535,20 @@ export const outilsMarketing: Outil[] = [
       if (exist?.length) throw new ErreurOutil(`Le code ${code} existe déjà.`, 'refuse');
       const p: CodePromo = { code, type: a.type, valeur, minimum_eur: a.minimum_eur, utilisations_max: a.utilisations_max ?? null, du: a.du, au: a.au, une_fois_par_client: a.une_fois_par_client !== false };
       const v = await jugerCode(ctx.db, p, ctx.maintenant);
-      if (!v.accepte) throw new ErreurOutil('Garde-fou de rentabilité : ' + v.raison, 'refuse');
+      const g = verdictPublic(v, voirFinance(ctx));
+      if (!v.accepte) throw new ErreurOutil(g.message, 'refuse');
       const libelle = a.type === 'percent' ? `−${valeur} %` : a.type === 'fixed' ? `−${valeur} €` : 'livraison offerte';
       const r = await preparerAction(ctx, {
         type: 'marketing.code_promo', params: p,
         resume: `Code ${code} : ${libelle} dès ${a.minimum_eur} €, du ${a.du} au ${a.au}`,
         consequences: [
           `Utilisable par tout client sur la boutique pendant la période${p.utilisations_max ? `, ${p.utilisations_max} fois au plus` : ''}${p.une_fois_par_client ? ', une fois par client' : ''}.`,
-          `Garde-fou : ${v.compte.au_dessus} commandes récentes sur ${v.compte.au_dessus + v.compte.sous_plancher} jugeables resteraient au-dessus du plancher (${v.compte.couts_manquants} sans coût connu).`,
+          g.message,
           'Désactivable à tout moment dans Marketing → Codes promo.',
         ],
         cleIdempotence: 'promo:' + code,
       });
-      return { donnees: { ...r, garde_fou: v.compte }, statut_donnees: 'estime', sources: ['garde-fou Conversion (coûts Supply S06)', 'growth.v_paid_orders', 'mcp.actions'], avertissements: ['Verdict sur les commandes passées : une estimation, pas une garantie.'] };
+      return { donnees: { ...r, garde_fou: g.garde_fou }, statut_donnees: 'estime', sources: ['garde-fou Conversion (coûts Supply S06)', 'growth.v_paid_orders', 'mcp.actions'], avertissements: ['Verdict sur les commandes passées : une estimation, pas une garantie.'] };
     },
   },
 ];

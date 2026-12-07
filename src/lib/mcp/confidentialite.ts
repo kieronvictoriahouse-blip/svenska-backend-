@@ -74,12 +74,13 @@ function ibanValide(brut: string): boolean {
    skumtomtar-original-100g, pkg-…) ne sont pas des secrets (N1 de Supply). */
 const SECRETS = new RegExp([
   '\\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}',
-  '\\bwhsec_[A-Za-z0-9+/=]{16,}',
-  '\\bsbp_[A-Za-z0-9]{16,}',
+  '\\bwhsec_[A-Za-z0-9+/=_-]{16,}',
+  '\\bsbp_[A-Za-z0-9_-]{16,}',
   '\\bsb_(?:secret|publishable)_[A-Za-z0-9_-]{16,}',
   '\\bsk-(?:ant|proj)-[A-Za-z0-9_-]{16,}',
   '\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}',
-  '\\bsc[aprcs]_[A-Za-z0-9]{16,}',
+  // Jetons du MCP : base64url, donc « - » et « _ » partout, y compris en tête (MCP-01 de Conversion).
+  '(?<![A-Za-z0-9])sc[aprcs]_[A-Za-z0-9_-]{16,}',
 ].join('|'), 'g');
 
 const MOTIFS_SENSIBLES: Array<[RegExp, string | ((m: string) => string)]> = [

@@ -50,7 +50,7 @@ const sources = (sur = {}) => ({
 function monde(reglages = {}, { src = sources(), brouillon = {} } = {}) {
   const m = magasinMemoire({ reglages }); profils(m);
   const payees = [];
-  for (let i = 0; i < 15; i++) payees.push({ id: `o${i}`, jour: '2026-12-01', canal: 'web', currency: 'EUR', shipping: 4.9, lines: [{ product_id: P1, qty: 2, price: 12 }] });
+  for (let i = 0; i < 40; i++) payees.push({ id: `o${i}`, jour: '2026-12-01', canal: 'web', currency: 'EUR', shipping: 4.9, lines: [{ product_id: P1, qty: 2, price: 12 }] });
   const tables = {
     products: [
       { id: P1, name_fr: 'Kanelbulle', price: 12, cost_price: 3, category_id: CAT_A, is_active: true, discount_type: null, discount_value: null, discount_start: null, discount_end: null },
@@ -149,7 +149,7 @@ test('promotion produit : garde-fou rejoué, remise posée, back-office seulemen
   const w = monde({ 'execution.active': true });
   const r = await appel(w, acteur(w.m, 3), 'produits_preparer_promotion', { produits: [P1], pourcentage: 10, du: jour(0), au: jour(14), motif: 'Semaine de la fika' });
   assert.equal(r.isError, false, r.content[0].text);
-  assert.equal(r.structuredContent.donnees.garde_fou.simulees, 15);
+  assert.equal(r.structuredContent.donnees.garde_fou.simulees, 40);
   assert.equal((await confirmer(w, r.structuredContent.donnees, 'conversation')).ok, false);
   const ok = await confirmer(w, r.structuredContent.donnees);
   assert.equal(ok.ok, true, ok.raison);
@@ -175,6 +175,27 @@ test('promotion produit : refus sous le coût, coût inconnu, remise déjà en c
     assert.match(r.content[0].text, motif);
     assert.equal(w.m.t.actions.size, 0);
   }
+});
+
+test('promotion produit sans la portée finance (L4-B) : verdict sans chiffres, à la préparation comme à la confirmation', async () => {
+  const sansFinance = (m) => acteur(m, 3, ['catalogue', 'croissance', 'commandes']);
+  let w = monde({ 'execution.active': true });
+  let r = await appel(w, sansFinance(w.m), 'produits_preparer_promotion', { produits: [P1], pourcentage: 10, du: jour(0), au: jour(14), motif: 'Semaine de la fika' });
+  assert.equal(r.isError, false, r.content[0].text);
+  assert.deepEqual(r.structuredContent.donnees.garde_fou, { accepte: true });
+  assert.doesNotMatch(JSON.stringify(Array.from(w.m.t.actions.values())[0].consequences), /jugeables|sans coût connu/);
+  // Le garde-fou rejoué à la confirmation ne rend pas non plus le détail.
+  mk.dependances.sourcesRentabilite = async () => sources({ plancherMinor: 5000 });
+  const d = r.structuredContent.donnees;
+  const ko = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: sansFinance(w.m), canal: 'back_office', pontPour: () => w.pont, db: w.db });
+  assert.equal(ko.ok, false);
+  assert.match(ko.raison, /garde-fou de rentabilité : refusé/);
+  assert.doesNotMatch(ko.raison, /\d/, ko.raison);
+  assert.equal(w.ecritures.length, 0);
+  w = monde();
+  r = await appel(w, sansFinance(w.m), 'produits_preparer_promotion', { produits: [P1], pourcentage: 50, du: jour(0), au: jour(14), motif: 'Essai' });
+  assert.equal(r.isError, true);
+  assert.doesNotMatch(r.content[0].text, /\d/, r.content[0].text);
 });
 
 test('article : mise en page en sections, liens et gras retirés, texte jamais en HTML', () => {

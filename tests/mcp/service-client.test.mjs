@@ -41,7 +41,7 @@ function baseFactice(tables) {
 }
 
 function monde(reglages = {}) {
-  const m = magasinMemoire({ reglages }); profils(m);
+  const m = magasinMemoire({ reglages: { 'politiques.actives': true, ...reglages } }); profils(m);
   const commande = { id: OID, order_number: 'SD-0240', status: 'preparing', is_test: false, customer_name: 'Anna Svensson', customer_email: CLIENT, lang: 'fr', created_at: '2026-12-01T10:00:00Z' };
   const tables = {
     orders: [commande],
@@ -152,6 +152,7 @@ test('autorisation : ne couvre ni une autre catégorie, ni un autre assistant, n
     { reglages: { 'execution.active': true, arret_urgence: true }, pol: {} },
     { reglages: { 'execution.active': false }, pol: {} },
     { reglages: { 'execution.active': true, 'politiques.actives': false }, pol: {} },
+    { reglages: { 'execution.active': true, 'politiques.actives': undefined }, pol: {} },   // absent = coupé (naît coupé, MCP-01)
     { reglages: { 'execution.active': true, 'actions.client.email_operationnel.active': false }, pol: {} },
   ];
   for (const [i, c] of cas.entries()) {
@@ -199,9 +200,14 @@ test('réponse à un message : rattachée au fil, refusée si l’expéditeur n�
   const ok = (await appel(w, k, 'client_preparer_email', { ...MAIL, categorie: 'reponse', inbox_id: MID })).structuredContent.donnees;
   assert.equal(ok.statut, 'executee');
   assert.equal(w.envois[0].inReplyTo, '<abc@client>');
-  const ko = (await appel(w, k, 'client_preparer_email', { ...MAIL, categorie: 'reponse', inbox_id: MID_AUTRE, texte: MAIL.texte + ' Autre.' })).structuredContent.donnees;
-  assert.equal(ko.statut, 'echec');
-  assert.match(w.m.t.actions.get(ko.action_id).erreur, /ne vient pas du client/);
+  // Un e-mail entrant d'un autre expéditeur ne fait jamais écrire au client de la commande (MCP-01) : refus dès la préparation.
+  const ko = await appel(w, k, 'client_preparer_email', { ...MAIL, categorie: 'reponse', inbox_id: MID_AUTRE, texte: MAIL.texte + ' Autre.' });
+  assert.equal(ko.isError, true);
+  assert.match(ko.content[0].text, /ne vient pas du client/);
+  // Une réponse sans message d'origine est refusée.
+  const sans = await appel(w, k, 'client_preparer_email', { ...MAIL, categorie: 'information_manquante', texte: MAIL.texte + ' Sans origine.' });
+  assert.equal(sans.isError, true);
+  assert.match(sans.content[0].text, /inbox_id/);
   assert.equal(w.envois.length, 1);
 });
 
@@ -263,4 +269,43 @@ test('back-office : donner et retirer une autorisation, avec ses bornes', async 
 test('aucun autre type d’action n’est délégable pour l’instant', () => {
   const delegables = actions.typesActions().filter(t => t.delegation).map(t => t.type);
   assert.deepEqual(delegables, ['client.email_operationnel']);
+});
+
+test('MCP-01 : hameçonnage et numéros français refusés, texte opérationnel ordinaire accepté', () => {
+  const refus = [
+    'Merci de nous confirmer votre mot de passe pour débloquer le colis', 'Envoyez-nous votre RIB pour le remboursement', 'Indiquez le numéro de votre carte et le cryptogramme',
+    'Communiquez-nous le code de vérification reçu par SMS', 'Merci de régler à nouveau via ce lien de paiement', 'Please send your bank details', 'Skicka ditt lösenord',
+    'Un virement de 12 € est nécessaire', 'Appelez-nous au 06 12 34 56 78', 'Notre ligne : 01.23.45.67.89', 'Payez avec une carte cadeau',
+  ];
+  for (const x of refus) assert.ok(sc.controleOperationnel(x + ' — texte assez long pour passer.', 'Objet'), x);
+  const permis = ['Votre remboursement de la ligne manquante est fait : il apparaîtra sous 5 à 10 jours sur votre moyen de paiement.', 'Commande SD-0240 du 2026-12-01 : 3 articles, colis 1234567890.'];
+  for (const x of permis) assert.equal(sc.controleOperationnel(x, 'Suivi'), null, x);
+});
+
+test('MCP-01 : l’expéditeur du message est revérifié à l’envoi', async () => {
+  const w = monde({ 'execution.active': true });
+  const k = acteur(w.m, KIERON, 3);
+  const d = (await appel(w, k, 'client_preparer_email', { ...MAIL, categorie: 'reponse', inbox_id: MID })).structuredContent.donnees;
+  assert.equal(d.statut, 'en_attente');
+  w.tables.inbox_messages[0].from_email = 'usurpateur@exemple.test';
+  const r = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: k, canal: 'back_office', pontPour: () => w.pont, db: w.db });
+  assert.equal(r.ok, false);
+  assert.equal(w.envois.length, 0);
+});
+
+test('MCP-01 : plafond global des e-mails préparés et des exécutions sous autorisation', async () => {
+  const w = monde({ 'service_client.max_jour': 1 });
+  const k = acteur(w.m, KIERON, 3);
+  assert.equal((await appel(w, k, 'client_preparer_email', MAIL)).isError, false);
+  w.tables.orders.push({ ...w.commande, id: '88888888-8888-4888-8888-888888888888', order_number: 'SD-0241' });
+  const r2 = await appel(w, k, 'client_preparer_email', { ...MAIL, commande: 'SD-0241' });
+  assert.equal(r2.isError, true);
+  assert.match(r2.content[0].text, /Plafond global/);
+  const w2 = monde({ 'execution.active': true, 'politiques.plafond_jour_global': 1 });
+  politique(w2, { plafond_jour: 50 });
+  w2.tables.orders.push({ ...w2.commande, id: '88888888-8888-4888-8888-888888888888', order_number: 'SD-0241' });
+  const k2 = acteur(w2.m, KIERON, 3);
+  assert.equal((await appel(w2, k2, 'client_preparer_email', MAIL)).structuredContent.donnees.statut, 'executee');
+  assert.equal((await appel(w2, k2, 'client_preparer_email', { ...MAIL, commande: 'SD-0241' })).structuredContent.donnees.statut, 'en_attente');
+  assert.equal(w2.envois.length, 1);
 });

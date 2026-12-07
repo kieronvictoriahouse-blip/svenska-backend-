@@ -95,7 +95,7 @@ async function executerSousPolitique(ctx: ContexteOutil, t: TypeAction, a: Actio
   if (!t.delegation) return null;
   const r = ctx.reglages;
   if (r['arret_urgence'] === true || r['execution.active'] !== true || r[`actions.${t.type}.active`] === false) return null;
-  if (r['politiques.actives'] === false) return null;
+  if (r['politiques.actives'] !== true) return null;   // absent = coupé
   if (ctx.acteur.niveau < t.niveau) return null;
   const categorie = t.delegation.categorie(a.params);
   const maintenant = ctx.maintenant.getTime();
@@ -105,6 +105,11 @@ async function executerSousPolitique(ctx: ContexteOutil, t: TypeAction, a: Actio
     && (p.categories.length === 0 || p.categories.includes(categorie))
     && p.assistants.includes(ctx.acteur.assistant)
     && (a.montant_minor === null || (p.montant_max_minor !== null && a.montant_minor <= p.montant_max_minor)));
+  if (!candidates.length) return null;
+  // Plafond global par type, toutes autorisations et personnes confondues (MCP-01) : au-delà, l'action attend une confirmation.
+  const g = r['politiques.plafond_jour_global'];
+  const plafondGlobal = Number.isInteger(g) && (g as number) >= 1 && (g as number) <= 500 ? (g as number) : 20;
+  if (!(await ctx.magasin.compter(`polg:${t.type}`, 86_400, plafondGlobal))) return null;
   for (const p of candidates) {
     if (!(await ctx.magasin.compter(`pol:${p.id}`, 86_400, p.plafond_jour))) continue;   // plafond atteint : essayer la suivante
     const prise = await ctx.magasin.prendreAction(a.id, a.empreinte, ctx.acteur.userId, 'politique');

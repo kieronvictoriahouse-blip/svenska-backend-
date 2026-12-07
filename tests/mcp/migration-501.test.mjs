@@ -19,7 +19,7 @@ const inserer = () => valeur(db, `INSERT INTO mcp.politiques (type_action, user_
 
 test('état initial : aucune autorisation, interrupteur présent, droits de la clé de service seulement', async () => {
   assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM mcp.politiques`)).n, 0);
-  assert.equal((await valeur(db, `SELECT valeur FROM mcp.reglages WHERE cle = 'politiques.actives'`)).valeur, true);
+  assert.equal((await valeur(db, `SELECT valeur FROM mcp.reglages WHERE cle = 'politiques.actives'`)).valeur, false, 'naît coupé');
   for (const role of ['anon', 'authenticated']) {
     await db.exec(`SET ROLE ${role}`);
     await refuse(`SELECT * FROM mcp.politiques`, /permission denied/);

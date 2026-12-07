@@ -1,3 +1,4 @@
+import { REGLE_VERSION } from '@/lib/supply/commun';
 import { POST as routeMouvement } from '@/app/api/stock/movement/route';
 import { declarerTypeAction, preparerAction } from '../actions';
 import { S } from '../schema';
@@ -131,7 +132,7 @@ export const outilsStocks: Outil[] = [
     async executer(ctx, a) {
       // B2 de Supply : lire les faits du moteur, jamais une autre définition (mouvements « picking ») qui contredirait l'écran Direction.
       const r = (lu(await ctx.db.schema('supply').from('faits').select('cle, montant_minor, quantite, statut, fiabilite, source, maj_le, detail')
-        .eq('boutique_id', 'sc').in('cle', ['stock.dormants_60j', 'stock.valeur_dormante_60j']), 'faits stock') as any[]) || [];
+        .eq('boutique_id', 'sc').eq('regle_version', REGLE_VERSION).in('cle', ['stock.dormants_60j', 'stock.valeur_dormante_60j']), 'faits stock') as any[]) || [];
       const nombre = r.find(f => f.cle === 'stock.dormants_60j');
       const valeur = r.find(f => f.cle === 'stock.valeur_dormante_60j');
       const fin = voirFinance(ctx);

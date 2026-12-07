@@ -61,8 +61,9 @@ REVOKE TRUNCATE, DELETE ON mcp.politiques FROM service_role;
 REVOKE ALL ON FUNCTION mcp.politiques_figees() FROM PUBLIC, anon, authenticated;
 
 -- Interrupteur général des autorisations (en plus de execution.active).
+-- Il naît COUPÉ (MCP-01) : un administrateur l'allume dans /admin/mcp.
 INSERT INTO mcp.reglages (cle, valeur, modifie_par) VALUES
-  ('politiques.actives', 'true'::jsonb, 'migration 501')
+  ('politiques.actives', 'false'::jsonb, 'migration 501')
 ON CONFLICT (cle) DO NOTHING;
 
 COMMIT;

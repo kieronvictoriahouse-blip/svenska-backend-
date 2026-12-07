@@ -7,8 +7,8 @@ import { declarerTypeAction, preparerAction } from '../actions';
 import { S } from '../schema';
 import type { ContexteOutil, Outil, Pont } from '../types';
 import { ErreurOutil } from '../types';
-import { jourParis, lu, UUID_RE } from './communs';
-import { controleCampagne, rejouerOffre } from './marketing';
+import { jourParis, lu, UUID_RE, voirFinance } from './communs';
+import { controleCampagne, rejouerOffre, verdictPublic } from './marketing';
 
 /* ═══════════════════════════════════════════════════════════════════
    Lot 5 — Catalogue, prix, promotions et contenus
@@ -84,14 +84,14 @@ declarerTypeAction({
     if (versionPromo(rows) !== action.version_objet) throw new Error('prix ou remise modifiés depuis la préparation : rien n’a été modifié');
     // Garde-fou rejoué à la confirmation : coûts et plancher ont pu changer.
     const v = await jugerPromo(db, p, rows, new Date());
-    if (!v.accepte) throw new Error('garde-fou de rentabilité : ' + v.raison);
+    if (!v.accepte) throw new Error('garde-fou de rentabilité : refusé à la confirmation (préparer à nouveau pour le détail)');
     let n = 0;
     for (const id of p.produits) {
       try { await majProduit(pont, id, { discount_type: 'percent', discount_value: p.pourcentage, discount_start: p.du, discount_end: p.au }); n++; } catch (e: any) {
         throw new Error(`arrêt après ${n}/${p.produits.length} produits (${String(e?.message || e).slice(0, 120)})`);
       }
     }
-    return { produits_en_promotion: n, garde_fou: v.compte };
+    return { produits_en_promotion: n, garde_fou: { accepte: true } };
   },
 });
 
@@ -244,19 +244,20 @@ export const outilsOffresContenu: Outil[] = [
       }
       const promo: Promo = { produits: ids, pourcentage: a.pourcentage, du: a.du, au: a.au };
       const v = await jugerPromo(ctx.db, promo, rows, ctx.maintenant);
-      if (!v.accepte) throw new ErreurOutil('Garde-fou de rentabilité : ' + v.raison, 'refuse');
+      const g = verdictPublic(v, voirFinance(ctx));
+      if (!v.accepte) throw new ErreurOutil(g.message, 'refuse');
       const r = await preparerAction(ctx, {
         type: 'produit.promotion', params: promo,
         resume: `−${a.pourcentage} % du ${a.du} au ${a.au} sur ${rows.length} produit(s) : ${rows.map(x => x.name_fr).join(', ')}`.slice(0, 1000),
         consequences: [
           `Prix barrés sur le site pendant la période ; ${a.motif}.`.slice(0, 300),
-          `Garde-fou : ${v.compte.au_dessus} commandes récentes sur ${v.compte.au_dessus + v.compte.sous_plancher} jugeables resteraient au-dessus du plancher (${v.compte.couts_manquants} sans coût connu).`,
+          g.message,
           'Les codes fidélité et parrainage ne s’appliquent pas aux articles en promotion.',
         ],
         versionObjet: versionPromo(rows),
         cleIdempotence: 'promo-p:' + empreinte(promo),
       });
-      return { donnees: { ...r, garde_fou: v.compte }, statut_donnees: 'estime', sources: ['garde-fou Conversion (coûts Supply S06)', 'public.products', 'mcp.actions'], avertissements: ['Verdict sur les commandes passées : une estimation, pas une garantie.'] };
+      return { donnees: { ...r, garde_fou: g.garde_fou }, statut_donnees: 'estime', sources: ['garde-fou Conversion (coûts Supply S06)', 'public.products', 'mcp.actions'], avertissements: ['Verdict sur les commandes passées : une estimation, pas une garantie.'] };
     },
   },
   {

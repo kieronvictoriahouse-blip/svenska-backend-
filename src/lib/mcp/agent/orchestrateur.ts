@@ -8,7 +8,8 @@
       « toujours là » ou « résolu » d'un cycle à l'autre (mcp.agent_signaux).
    3. AGIR : seulement ce qu'une autorisation permanente donnée à
       « Agent serveur » couvre (lot 2). Aujourd'hui : l'e-mail de retard
-      aux clients dont la commande payée attend depuis N jours. L'action
+      aux clients dont la commande payée attend depuis N jours OUVRÉS
+      (hors retraits, étiquetées, remplacements en attente, déjà prévenues). L'action
       passe par client_preparer_email : mêmes filtres, plafonds, doublons
       et coupe-circuits qu'un assistant. En simulation : rien n'est
       préparé, le rapport dit ce qui l'aurait été.
@@ -21,6 +22,7 @@ import { OUTILS } from '../outils';
 import type { ConfigMcp } from '../config';
 import type { Acteur, Magasin, Outil, Politique, Pont } from '../types';
 import { emailRetard } from './textes';
+import { enRetard } from './jours-ouvres';
 
 export const CLIENT_AGENT = 'agent_serveur';
 const JOUR = 86_400_000;
@@ -158,16 +160,32 @@ async function initiativesRetard(d: DepsAgent, reglages: Record<string, unknown>
   const couvrantes = politiques.filter(p => p.categories.length === 0 || p.categories.includes('retard'));
   if (!couvrantes.length) return { ...res, raison: 'Aucune autorisation permanente « Agent serveur » pour les e-mails de retard.' };
   res.autorisees = true;
-  const jours = Math.min(14, Math.max(1, Math.trunc(Number(reglages['agent.retard_jours'])) || 3));
+  // Règle de retard (contre-audit Supply) : jours OUVRÉS (fériés français compris), 2 par défaut, comme la promesse du site.
+  const ouvres = Math.min(10, Math.max(1, Math.trunc(Number(reglages['agent.retard_jours_ouvres'])) || 2));
   const max = Math.min(25, Math.max(1, Math.trunc(Number(reglages['agent.envois_max_cycle'])) || 10));
-  const r = await d.db.from('orders').select('order_number, status, lang, created_at, backorder_at')
+  // Fenêtre large lue en une fois, puis TOUS les filtres avant la limite : une commande écartée ou déjà prévenue ne prend jamais une place (file affamée).
+  const r = await d.db.from('orders').select('id, order_number, status, lang, created_at, backorder_at, delivery_mode, tracking_number, mondial_relay_tracking, mondial_relay_label_url, logspher_tracking, logspher_label_url, logspher_shipment_id')
     .in('status', ['paid', 'confirmed', 'preparing']).eq('is_test', false)
-    .lt('created_at', new Date(d.maintenant.getTime() - jours * JOUR).toISOString())
+    .lt('created_at', new Date(d.maintenant.getTime() - 2 * JOUR).toISOString())
     .gte('created_at', new Date(d.maintenant.getTime() - 30 * JOUR).toISOString())
-    .order('created_at').limit(max);
+    .order('created_at').limit(300);
   if (r.error) return { ...res, raison: 'Commandes illisibles : ' + String(r.error.message).slice(0, 120) };
-  // Une commande en reliquat a déjà son propre circuit (rupture, remplacement).
-  const cibles = ((r.data || []) as any[]).filter(o => !o.backorder_at);
+  const candidates = ((r.data || []) as any[]).filter(o =>
+    o.delivery_mode !== 'pickup'                                     // caisse et retrait à l'atelier : pas d'expédition promise
+    && !o.backorder_at                                               // reliquat : circuit propre (rupture, remplacement)
+    && !o.tracking_number && !o.mondial_relay_tracking && !o.mondial_relay_label_url   // déjà étiquetée : en route
+    && !o.logspher_tracking && !o.logspher_label_url && o.logspher_shipment_id == null
+    && enRetard(o.created_at, d.maintenant, ouvres));
+  const ids = candidates.map(o => o.id);
+  // Remplacement en attente du client : la commande attend SA réponse, ce n'est pas un retard de la boutique.
+  const choix = ids.length ? await d.db.from('order_line_choices').select('order_id').in('order_id', ids).in('status', ['pending', 'sent']).limit(1000) : { data: [], error: null };
+  if (choix.error) return { ...res, raison: 'Remplacements illisibles : ' + String(choix.error.message).slice(0, 120) };
+  const enAttenteClient = new Set(((choix.data || []) as any[]).map(x => x.order_id));
+  // Déjà prévenue (e-mail de retard préparé, envoyé ou en attente) : jamais deux fois.
+  const deja = ids.length ? await d.mcp.from('actions').select('params, statut').eq('type', 'client.email_operationnel').gte('cree_le', new Date(d.maintenant.getTime() - 31 * JOUR).toISOString()).limit(2000) : { data: [], error: null };
+  if (deja.error) return { ...res, raison: 'Journal des actions illisible : ' + String(deja.error.message).slice(0, 120) };
+  const prevenues = new Set(((deja.data || []) as any[]).filter(a => a.params?.categorie === 'retard' && a.statut !== 'annulee' && a.statut !== 'expiree').map(a => a.params?.order_id));
+  const cibles = candidates.filter(o => !enAttenteClient.has(o.id) && !prevenues.has(o.id)).slice(0, max);
   if (d.simulation || reglages['execution.active'] !== true) {
     res.prevues = cibles.map(o => o.order_number);
     if (!d.simulation) res.raison = 'Exécution des actions coupée (réglage execution.active) : rien n’a été préparé.';

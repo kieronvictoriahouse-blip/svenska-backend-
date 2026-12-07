@@ -50,7 +50,7 @@ BEGIN
 END $$;
 
 INSERT INTO mcp.reglages (cle, valeur, modifie_par) VALUES
-  ('agent.retard_jours',     '3'::jsonb,    'migration 502'),
+  ('agent.retard_jours_ouvres', '2'::jsonb, 'migration 502'),   -- jours ouvrés, fériés français exclus (Supply)
   ('agent.envois_max_cycle', '10'::jsonb,   'migration 502'),
   ('agent.rapport_email',    'true'::jsonb, 'migration 502')
 ON CONFLICT (cle) DO NOTHING;

@@ -51,13 +51,10 @@ export const outilsDirection: Outil[] = [
       }
       const intention = reconnaitre(q);
       const reponse = repondre(intention, faits, ctx.maintenant);
-      const parId = new Map(faits.map(f => [String(f.id), f]));
-      const cites = (reponse.faits || []).map(id => parId.get(String(id))).filter(Boolean) as typeof faits;
-      const statuts = cites.map(f => f.statut);
-      if ((reponse.manquants || []).length) statuts.push('manquant');
+      const { cites, statut } = statutReponse(reponse, faits);
       return {
         donnees: { intention, reponse, faits_cites: cites.map(f => ({ id: f.id, cle: f.cle, statut: f.statut, source: f.source, maj_le: f.maj_le })) },
-        statut_donnees: statutDeFaits(statuts),
+        statut_donnees: statut,
         sources: ['supply.faits (version de règle courante)', 'moteur Supply (faitsCites + repondre, comme repondreQuestion)'],
       };
     },
@@ -122,3 +119,17 @@ export const outilsDirection: Outil[] = [
     },
   },
 ];
+
+/**
+ * Statut d'une réponse du moteur de direction (M15 de Supply), fonction pure :
+ * « réel » seulement si tous les faits cités le sont ; un manquant annoncé, un
+ * fait cité introuvable ou aucune donnée citée rend la réponse « manquant » ou « mixte ».
+ */
+export function statutReponse<F extends { id: unknown; statut: string }>(reponse: { faits?: unknown[]; manquants?: unknown[] }, faits: F[]): { cites: F[]; statut: ReturnType<typeof statutDeFaits> } {
+  const parId = new Map(faits.map(f => [String(f.id), f]));
+  const demandes = reponse.faits || [];
+  const cites = demandes.map(id => parId.get(String(id))).filter(Boolean) as F[];
+  const statuts = cites.map(f => f.statut);
+  if ((reponse.manquants || []).length || cites.length < demandes.length || !cites.length) statuts.push('manquant');
+  return { cites, statut: statutDeFaits(statuts) };
+}

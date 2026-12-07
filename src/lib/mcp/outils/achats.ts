@@ -1,6 +1,7 @@
 import { GET as routeAchatsLire } from '@/app/api/supply/achats/route';
 import { choixLisibles, simulerAchat, statutErreur } from '@/lib/supply/lecture';
 import { lireParametres } from '@/lib/supply/db';
+import { REGLE_VERSION } from '@/lib/supply/commun';
 import { GET as routeOpportunites } from '@/app/api/supply/opportunites/route';
 import { GET as routePrix } from '@/app/api/supply/prix/route';
 import { NIVEAUX, simuler, type Hypotheses } from '@/lib/supply/simulation/niveaux';
@@ -19,6 +20,22 @@ import { arrondi, euros, lu, masquerMontants, statutDeFaits, statutFait, UUID_RE
    dans le code de Supply), présenté comme tel. */
 function tauxSekParEur(): { taux: number; source: string } {
   return { taux: PARAMS_DEFAUT.sekParEur, source: 'hypothèse du moteur Supply (transport/tournee.ts, PARAMS_DEFAUT.sekParEur)' };
+}
+
+const ENV_SV: Record<string, string> = { reassort: 'Påfyllning', croissance: 'Tillväxt', tests: 'Test' };
+
+/** Texte suédois de la liste Gekås (pure, testée seule : F13). Sans la portée
+ *  finance : ni budget, ni prix, ni somme, même si une ligne porte un prix. */
+export function texteListeGekas(p: { magasin: string; budgetSek: number; lignes: Array<Record<string, any>>; fin: boolean; totalSek: number; sansPrix: number }): string {
+  const { fin } = p;
+  return [
+    `Inköpslista – ${p.magasin}${fin ? ` – budget ${p.budgetSek} kr` : ''}`,
+    ...['reassort', 'croissance', 'tests'].flatMap(env => {
+      const l = p.lignes.filter(x => x.enveloppe === env);
+      return l.length ? [``, `## ${ENV_SV[env]}`, ...l.map(x => `- ${x.antal} × ${x.produkt}${x.ean ? ` (EAN ${x.ean})` : ''}${fin && x.senaste_pris_sek ? ` — ca ${x.senaste_pris_sek} kr/st` : ''}`)] : [];
+    }),
+    ...(fin ? [``, `Uppskattad summa: ${Math.round(p.totalSek)} kr${p.sansPrix ? ` (+ ${p.sansPrix} varor utan registrerat pris)` : ''}`] : []),
+  ].join('\n');
 }
 
 export const outilsAchats: Outil[] = [
@@ -60,7 +77,7 @@ export const outilsAchats: Outil[] = [
     entree: S.objet({}),
     async executer(ctx) {
       const cles = ['achats.budget', 'achats.dettes_fournisseurs', 'tresorerie.disponible_prudent', 'tresorerie.solde_banque', 'cotisations.provision'];
-      const r = (lu(await ctx.db.schema('supply').from('faits').select('cle, montant_minor, statut, fiabilite, source, maj_le').eq('boutique_id', 'sc').in('cle', cles), 'faits') as any[]) || [];
+      const r = (lu(await ctx.db.schema('supply').from('faits').select('cle, montant_minor, statut, fiabilite, source, maj_le').eq('boutique_id', 'sc').eq('regle_version', REGLE_VERSION).in('cle', cles), 'faits') as any[]) || [];
       // Règle des 36 h du moteur (N2 de Supply) : un budget périmé est « manquant », son montant n'est pas rendu.
       const lignes = r.map(f => {
         const statut = statutFait(f, ctx.maintenant);
@@ -140,14 +157,7 @@ export const outilsAchats: Outil[] = [
           ...(fin ? { senaste_pris_sek: pr?.prix ?? null, pris_datum: pr?.le ?? null, delsumma_sek: sousTotal, cout_estime_eur: arrondi(c.cout), marge_attendue_eur: arrondi(c.margeAttendue) } : {}),
         } as Record<string, any>;
       });
-      const texte = [
-        `Inköpslista – ${a.magasin || 'Gekås'}${fin ? ` – budget ${a.budget_sek ?? Math.round(budgetEur * change.taux)} kr` : ''}`,
-        ...['reassort', 'croissance', 'tests'].flatMap(env => {
-          const l = lignes.filter(x => x.enveloppe === env);
-          return l.length ? [``, `## ${ENV[env]}`, ...l.map(x => `- ${x.antal} × ${x.produkt}${x.ean ? ` (EAN ${x.ean})` : ''}${fin && x.senaste_pris_sek ? ` — ca ${x.senaste_pris_sek} kr/st` : ''}`)] : [];
-        }),
-        ...(fin ? [``, `Uppskattad summa: ${Math.round(totalSek)} kr${sansPrix ? ` (+ ${sansPrix} varor utan registrerat pris)` : ''}`] : []),
-      ].join('\n');
+      const texte = texteListeGekas({ magasin: a.magasin || 'Gekås', budgetSek: a.budget_sek ?? Math.round(budgetEur * change.taux), lignes, fin, totalSek, sansPrix });
       const avert = [
         'Simulation NON enregistrée : aucune proposition, aucune commande, aucun envoi. Pour l’enregistrer et la valider : Supply → Achats.',
         ...(fin ? [

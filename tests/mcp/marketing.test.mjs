@@ -60,12 +60,14 @@ const sources = (sur = {}) => ({
   ...sur,
 });
 
-function monde(reglages = {}, { payees = commandesPayees(20), src = sources() } = {}) {
+function monde(reglages = {}, { payees = commandesPayees(40), src = sources(), mode = 'mondial_relay', produits } = {}) {
   const m = magasinMemoire({ reglages }); profils(m);
   const tables = {
     marketing_campaigns: [],
     promo_codes: [],
-    orders: payees.map(o => ({ id: o.id, delivery_mode: 'mondial_relay' })),
+    orders: payees.map(o => ({ id: o.id, delivery_mode: typeof mode === 'function' ? mode(o) : mode })),
+    products: produits || [{ id: P1, price: 12, is_active: true, category_id: null, discount_type: null, discount_value: null, discount_start: null, discount_end: null }],
+    categories: [],
   };
   const growth = { v_paid_orders: payees };
   const envois = [], ecritures = [];
@@ -222,8 +224,8 @@ test('code promo : garde-fou rejoué sur les commandes récentes, confirmation b
   const r = await appel(w, acteur(w.m, KIERON, 3), 'marketing_preparer_code', { code: 'fika10', type: 'percent', valeur: 10, minimum_eur: 20, du: auj, au: fin });
   assert.equal(r.isError, false, r.content[0].text);
   const d = r.structuredContent.donnees;
-  assert.equal(d.garde_fou.simulees, 20);
-  assert.equal(d.garde_fou.au_dessus, 20);
+  assert.equal(d.garde_fou.simulees, 40);
+  assert.equal(d.garde_fou.au_dessus, 40);
   assert.equal((await confirmer(w, d, 'conversation')).ok, false);
   const ok = await confirmer(w, d);
   assert.equal(ok.ok, true, ok.raison);
@@ -239,7 +241,7 @@ test('code promo : refus si plancher non fixé, remise trop forte, échantillon 
   const cas = [
     [() => monde({}, { src: sources({ plancherMinor: null }) }), base, /plancher/],
     [() => monde(), { ...base, valeur: 50 }, /sous le plancher/],
-    [() => monde({}, { payees: commandesPayees(5) }), base, /trop peu/],
+    [() => monde({}, { payees: commandesPayees(29) }), base, /trop peu/],
     [() => monde({}, { src: sources({ produits: new Map() }) }), base, /coûts inconnus/],
   ];
   for (const [creer, args, motif] of cas) {
@@ -253,6 +255,72 @@ test('code promo : refus si plancher non fixé, remise trop forte, échantillon 
   w.tables.promo_codes.push({ id: 'x', code: 'FIKA' });
   const doublon = await appel(w, acteur(w.m, KIERON, 3), 'marketing_preparer_code', base);
   assert.match(doublon.content[0].text, /existe déjà/);
+});
+
+test('garde-fou (lot 4, Supply) : prix d’aujourd’hui, produit retiré, retrait sans port, mode inconnu au q90, seuils 30 / 80 % / 0', async () => {
+  const auj = new Date().toISOString().slice(0, 10);
+  const fin = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+  const base = { code: 'FIKA', type: 'percent', valeur: 10, minimum_eur: 0, du: auj, au: fin };
+  const P2 = 'f2200000-0000-4000-8000-000000000002';
+  const prod = (sur = {}) => ({ id: P1, price: 12, is_active: true, category_id: null, discount_type: null, discount_value: null, discount_start: null, discount_end: null, ...sur });
+  const juger = async (w, args = base) => appel(w, acteur(w.m, KIERON, 3), 'marketing_preparer_code', args);
+  // Référence : accepté.
+  assert.equal((await juger(monde())).isError, false);
+  // 1. Prix d'aujourd'hui : l'historique dit 12 €, la fiche dit 5 € → refus (l'ancien calcul acceptait).
+  let r = await juger(monde({}, { produits: [prod({ price: 5 })] }));
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /sous le plancher/);
+  // Remise produit en cours prise en compte comme au panier.
+  r = await juger(monde({}, { produits: [prod({ discount_type: 'percent', discount_value: 60, discount_start: null, discount_end: '2099-12-31' })] }));
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /sous le plancher/);
+  // 2. Produit retiré de la vente : commandes écartées → trop peu.
+  r = await juger(monde({}, { produits: [prod({ is_active: false })] }));
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /trop peu/);
+  r = await juger(monde({}, { produits: [] }));
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /trop peu/);
+  // 3. Livraison offerte : les retraits ne sont pas concernés.
+  r = await juger(monde({}, { mode: 'pickup' }), (({ valeur, ...b }) => ({ ...b, type: 'free_shipping' }))(base));
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /trop peu/);
+  // 4. Mode inconnu : rejoué au mode le plus cher (q90), pas ignoré.
+  const cher = sources({ transport: { mondial_relay: { minor: 520, points: 12 }, chronopost: { minor: 2500, points: 12 } } });
+  assert.equal((await juger(monde({}, { src: cher }))).isError, false, 'mode connu : accepté');
+  r = await juger(monde({}, { src: cher, mode: '' }));
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /sous le plancher/);
+  assert.equal(mk.modeQ90(cher), 'chronopost');
+  assert.equal(mk.modeQ90(sources({ transport: {} })), null);
+  // 5. Seuils : 30 jugées (29 → refus), 80 % jugeables, tolérance 0.
+  r = await juger(monde({}, { payees: commandesPayees(30) }));
+  assert.equal(r.isError, false, '30 commandes jugées suffisent');
+  const melange = commandesPayees(40).map((o, i) => (i < 9 ? { ...o, lines: [{ product_id: P2, qty: 2, price: 12 }] } : o));
+  r = await juger(monde({}, { payees: melange, produits: [prod(), prod({ id: P2 })] }));
+  assert.equal(r.isError, true, '31 jugeables sur 40 : sous 80 %'); assert.match(r.content[0].text, /coûts inconnus/);
+  const unePetite = commandesPayees(40).map((o, i) => (i === 0 ? { ...o, lines: [{ product_id: P1, qty: 1, price: 12 }], shipping: 0 } : o));
+  r = await juger(monde({}, { payees: unePetite }), { ...base, valeur: 30 });
+  assert.equal(r.isError, true, 'une seule sous le plancher suffit'); assert.match(r.content[0].text, /1 commande\(s\) sur 40/);
+});
+
+test('garde-fou sans la portée finance (L4-B) : accepté ou refusé, motif générique, aucun nombre', async () => {
+  const auj = new Date().toISOString().slice(0, 10);
+  const fin = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+  const base = { code: 'FIKA', type: 'percent', valeur: 10, minimum_eur: 0, du: auj, au: fin };
+  const sansFinance = (m) => { const a = acteur(m, KIERON, 3); a.domaines = new Set([...a.domaines].filter(d => d !== 'finance')); return a; };
+  let w = monde();
+  let r = await appel(w, sansFinance(w.m), 'marketing_preparer_code', base);
+  assert.equal(r.isError, false, r.content[0].text);
+  assert.deepEqual(r.structuredContent.donnees.garde_fou, { accepte: true });
+  const action = Array.from(w.m.t.actions.values())[0];
+  assert.doesNotMatch(JSON.stringify(action.consequences), /\d+ commandes|jugeables|sans coût/);
+  assert.doesNotMatch(r.content[0].text, /jugeables|simulees|au_dessus/);
+  for (const [creer, args] of [[() => monde(), { ...base, valeur: 50 }], [() => monde({}, { payees: commandesPayees(29) }), base], [() => monde({}, { src: sources({ produits: new Map() }) }), base]]) {
+    w = creer();
+    r = await appel(w, sansFinance(w.m), 'marketing_preparer_code', args);
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /Garde-fou de rentabilité : refusé/);
+    assert.doesNotMatch(r.content[0].text, /\d/, r.content[0].text);
+  }
+  // Avec la portée finance : le détail chiffré.
+  w = monde();
+  r = await appel(w, acteur(w.m, KIERON, 3), 'marketing_preparer_code', { ...base, valeur: 50 });
+  assert.match(r.content[0].text, /\d+ commande\(s\) sur \d+/);
 });
 
 test('aucun type marketing n’est délégable : une autorisation permanente ne les couvre jamais', () => {

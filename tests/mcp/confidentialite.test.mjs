@@ -55,6 +55,19 @@ test('garde de sortie (N1 de Supply) : valeurs Supply intactes, vrais secrets, t
   for (const [v, temoin] of Object.entries(caches)) assert.ok(!conf.caviarder(v).includes(temoin), `${v} → ${conf.caviarder(v)}`);
 });
 
+test('garde de sortie (MCP-01) : tout jeton du MCP est masqué en entier, tirets et tirets bas compris', () => {
+  const crypto = charger('src/lib/mcp/crypto.ts');
+  const jetons = ['sca_-_-abcdefghijklmnopqrstuvwxyz0123456789AB', 'scr__-Zz09-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_', 'scp_client_' + 'a-b_c-d_e-f_'];
+  for (const p of ['sca_', 'scr_', 'scc_', 'scs_', 'scp_']) for (let i = 0; i < 100; i++) jetons.push(p + crypto.aleatoire(32));
+  for (const j of jetons) {
+    const corps = j.slice(4);
+    for (const sortie of [conf.caviarder(`Bearer ${j}.`), JSON.stringify(conf.protegerSortie({ note: `jeton=${j}`, l: [j] }))]) {
+      assert.ok(!sortie.includes(corps.slice(-12)), `${j} → ${sortie}`);
+      assert.ok(!sortie.includes(corps.slice(0, 12)), `${j} → ${sortie}`);
+    }
+  }
+});
+
 test('garde de sortie : identifiants, dates, GTIN, montants et numéros de commande intacts', () => {
   const entree = { id: '12345678-1234-4234-8234-123456789012', le: '2026-11-02T10:00:00.000Z', jour: '2026-11-02', gtin: '7310350118663', gtin14: '07310350118663',
     numero: 'SD-0238-2', ref: 'PO-2026-031', prix: '4,90 €', texte: 'Commande SD-0001 du 2026-11-02, 3 articles, total 12,50 €', customer_name: NOM,

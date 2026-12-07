@@ -316,7 +316,7 @@ function Autorisations({ etat, admin, occupe, op, carte, h2, petit, plein }: any
   const anciennes = (etat.politiques || []).filter((p: any) => !p.en_vigueur).slice(0, 10);
   const executees = (etat.actions || []).filter((a: any) => a.canal === 'politique').slice(0, 15);
   const bascule = (liste: string[], v: string) => (liste.includes(v) ? liste.filter(x => x !== v) : [...liste, v]);
-  const coupees = etat.reglages['politiques.actives'] === false || etat.reglages['execution.active'] !== true;
+  const coupees = etat.reglages['politiques.actives'] !== true || etat.reglages['execution.active'] !== true;
   return (
     <div className="sc-card" style={carte}>
       <div style={h2}>Autorisations permanentes ({enVigueur.length})</div>

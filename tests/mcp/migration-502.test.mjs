@@ -14,7 +14,7 @@ test('moteur AGT désactivé, en simulation ; tâche désactivée', async () => 
   const j = await valeur(db, `SELECT enabled, engine, cadence FROM growth.jobs WHERE boutique_id = 'sc' AND code = 'mcp.agent_cycle'`);
   assert.deepEqual({ enabled: j.enabled, engine: j.engine, cadence: j.cadence }, { enabled: false, engine: 'AGT', cadence: 'daily' });
   const r = await db.query(`SELECT cle, valeur FROM mcp.reglages WHERE cle LIKE 'agent.%' ORDER BY cle`);
-  assert.deepEqual(Object.fromEntries(r.rows.map(x => [x.cle, x.valeur])), { 'agent.envois_max_cycle': 10, 'agent.rapport_email': true, 'agent.retard_jours': 3 });
+  assert.deepEqual(Object.fromEntries(r.rows.map(x => [x.cle, x.valeur])), { 'agent.envois_max_cycle': 10, 'agent.rapport_email': true, 'agent.retard_jours_ouvres': 2 });
 });
 
 test('mémoire et rapports : fermés à anon et authenticated, sans suppression', async () => {

@@ -60,10 +60,11 @@ export const perime = (maj_le: string | null | undefined, maintenant: Date): boo
 /** La personne a-t-elle la portée finance pour cet appel ? (même règle que voirCouts du catalogue) */
 export const voirFinance = (ctx: ContexteOutil): boolean => ctx.acteur.domaines.has('finance');
 
-/* Montants écrits dans un texte (« 575 € », « ca 34,90 kr/st », « 1 200 SEK ») :
+/* Montants écrits dans un texte (« 575 € », « ca 34,90 kr/st », « 1 200 SEK », « $12 », « 1,2 k€ ») :
    remplacés quand la portée finance manque — le filet par nom de clé ne lit pas les textes. */
-const MONTANT_TEXTE = new RegExp('[-+−]?\\d[\\d\\s\\u00a0\\u202f.,]*\\s?(?:€|eur\\b|euros?\\b|kr\\b|sek\\b|kronor\\b|:-)', 'gi');
-export function masquerMontants(s: unknown): string | null {
+const DEVISE = '(?:€|\\$|eur\\b|euros?\\b|kr\\b|sek\\b|kronor\\b|usd\\b|dollars?\\b|:-)';
+const NOMBRE = '[-+−]?\\d(?:[\\d\\u00a0\\u202f.,]|\\s(?=\\d))*';
+const MONTANT_TEXTE = new RegExp(`${NOMBRE}\\s?(?:[km]\\s?)?${DEVISE}|(?:US\\$|\\$|€|\\b(?:usd|eur|sek)\\b)\\s?${NOMBRE}(?:\\s?[km]\\b)?`, 'gi');export function masquerMontants(s: unknown): string | null {
   return typeof s === 'string' ? s.replace(MONTANT_TEXTE, '[montant]') : null;
 }
 

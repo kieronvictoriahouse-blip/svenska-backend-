@@ -133,7 +133,51 @@ test('B1 : liste Gekås sans la portée finance — produits, EAN, quantités ; 
   const bloc = src.slice(debut, src.indexOf("nom: 'achats_comparer_fournisseurs'"));
   assert.match(bloc, /const fin = voirFinance\(ctx\)/);
   assert.match(bloc, /\.\.\.\(fin \? \{ senaste_pris_sek/);
-  assert.match(bloc, /\$\{fin \? ` – budget/);
-  assert.match(bloc, /\.\.\.\(fin \? \[``, `Uppskattad summa/);
+  assert.match(bloc, /texteListeGekas\(\{[^}]*\bfin\b/);
   assert.match(bloc, /\.\.\.\(fin \? \{ minimum_tournee_eur/);
+  // Le texte suédois lui-même (fonction pure) : budget et somme seulement avec la portée finance.
+  const { texteListeGekas } = charger('src/lib/mcp/outils/achats.ts');
+  const lignes = [{ enveloppe: 'reassort', avdelning: 'Påfyllning', produkt: 'Kexchoklad', ean: '7310000000001', antal: 4, senaste_pris_sek: 12.5, delsumma_sek: 50 }];
+  const sans = texteListeGekas({ magasin: 'Gekås', budgetSek: 8765, lignes: lignes.map(({ senaste_pris_sek, delsumma_sek, ...l }) => l), fin: false, totalSek: 50, sansPrix: 0 });
+  assert.doesNotMatch(sans, /8765|8 765|Uppskattad summa|kr\b/);
+  const avec = texteListeGekas({ magasin: 'Gekås', budgetSek: 8765, lignes, fin: true, totalSek: 50, sansPrix: 0 });
+  assert.match(avec, /8.?765/);
+  assert.match(avec, /Uppskattad summa/);
+});
+
+test('N9 : les faits Supply sont lus dans la version de règle courante seulement', async () => {
+  const { REGLE_VERSION } = charger('src/lib/supply/commun.ts');
+  const ancien = { regle_version: 'v0', maj_le: FRAIS, statut: 'reel', fiabilite: 'A', source: 'ancienne règle' };
+  const f = await appeler('finance_faits', {}, base({ faits: [
+    { ...ancien, domaine: 'ventes', cle: 'ventes.mois', montant_minor: 999999 },
+    { regle_version: REGLE_VERSION, domaine: 'ventes', cle: 'ventes.mois', montant_minor: 100, statut: 'reel', fiabilite: 'A', source: 'S05', maj_le: FRAIS },
+  ] }), ['finance']);
+  assert.deepEqual(f.donnees.map(x => x.montant_eur), [1]);
+  const s = await appeler('stocks_dormants', {}, base({ faits: [
+    ...faitsDormants(FRAIS).faits.map(x => ({ ...x, regle_version: REGLE_VERSION })),
+    { ...ancien, cle: 'stock.dormants_60j', montant_minor: null, quantite: 99, detail: {} },
+  ] }), ['stocks']);
+  assert.equal(s.donnees.nombre, 3);
+});
+
+test('montants dans les textes sans la portée finance : €, kr, SEK, $, USD, k€ ; les autres nombres restent', () => {
+  const { masquerMontants } = charger('src/lib/mcp/outils/communs.ts');
+  for (const s of ['Écart 575 € sur le mois', 'ca 34,90 kr/st', '1 200 SEK budget', 'API $12.40 ce mois', 'USD 3.5 dépensés', 'US$ 7', '1,2 k€ immobilisés', '€ 45 de port', '20 kr', 'coût 3 dollars'])
+    assert.doesNotMatch(masquerMontants(s), /\d/, s);
+  for (const s of ['Commande 1234 en retard de 3 jours', 'stock 12 st, 3 lots', 'v2 en place'])
+    assert.equal(masquerMontants(s), s);
+  assert.equal(masquerMontants(null), null);
+});
+
+test('M15 : statut de direction_question — réel seulement si tous les faits cités le sont', () => {
+  const { statutReponse } = charger('src/lib/mcp/outils/direction.ts');
+  const faits = [{ id: 1, statut: 'reel' }, { id: 2, statut: 'estime' }, { id: 3, statut: 'reel' }];
+  assert.equal(statutReponse({ faits: [1, 3] }, faits).statut, 'reel');
+  assert.equal(statutReponse({ faits: [1, 2] }, faits).statut, 'mixte');
+  assert.equal(statutReponse({ faits: [2] }, faits).statut, 'estime');
+  assert.equal(statutReponse({ faits: [1], manquants: ['tresorerie.solde_banque'] }, faits).statut, 'mixte');
+  assert.equal(statutReponse({ faits: [1, 99] }, faits).statut, 'mixte', 'fait cité introuvable : jamais « réel »');
+  assert.equal(statutReponse({ faits: [] }, faits).statut, 'manquant', 'rien de cité : manquant');
+  assert.equal(statutReponse({}, faits).statut, 'manquant');
+  assert.deepEqual(statutReponse({ faits: ['3'] }, faits).cites.map(f => f.id), [3]);
 });
