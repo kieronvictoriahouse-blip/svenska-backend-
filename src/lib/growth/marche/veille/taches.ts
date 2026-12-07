@@ -400,7 +400,9 @@ export async function genererRapport(boutique: string, maintenant: Date) {
     growthDb().from('v_concurrence_livraison_v1')
       .select('competitor_code, competitor_nom, pays, livre_en_france, frais_livraison_eur, seuil_livraison_eur, observe_le')
       .eq('boutique_id', boutique).eq('valide', true).eq('actif', true).order('competitor_code').limit(200),
-    configBoutique(boutique, 'free_shipping_threshold, ship_promo_active, ship_promo_from, ship_promo_until, ship_promo_threshold'),
+    // Règle de port illisible : écarts non calculés, le rapport part quand même (contre-audit Supply).
+    configBoutique(boutique, 'free_shipping_threshold, ship_promo_active, ship_promo_from, ship_promo_until, ship_promo_threshold')
+      .then(c => ({ c }), () => null),
   ]);
   /* Sections ajoutées par 119 : une vue illisible ne fait pas tomber le
      rapport, elle est signalée dans « Qualité des données ». */
@@ -408,7 +410,8 @@ export async function genererRapport(boutique: string, maintenant: Date) {
   const doux = (r: any, nom: string): any[] | undefined => (r?.error ? (indisponibles.push(nom), undefined) : r?.data || []);
   const aLire = doux(assortimentsLus, 'assortiments concurrents');
   const lLire = doux(livraisonsLues, 'frais de livraison');
-  const port = resolveShipping(config || {}, { at: maintenant });
+  if (!config) indisponibles.push('règle de port');
+  const port = config ? resolveShipping(config.c || {}, { at: maintenant }) : null;
   const ids = positions.map(p => p.product_id);
   const noms = new Map<string, string>();
   for (let i = 0; i < ids.length; i += 200) {
@@ -442,7 +445,7 @@ export async function genererRapport(boutique: string, maintenant: Date) {
       livre_en_france: l.livre_en_france ?? null, frais_livraison_eur: n(l.frais_livraison_eur), seuil_livraison_eur: n(l.seuil_livraison_eur),
       observe_le: l.observe_le ? String(l.observe_le).slice(0, 10) : null,
     })),
-    port: Number.isFinite(port.cost) && Number.isFinite(port.threshold) ? { cout: port.cost, franco: port.threshold } : null,
+    port: port && Number.isFinite(port.cost) && Number.isFinite(port.threshold) ? { cout: port.cost, franco: port.threshold } : null,
     indisponibles,
   });
   verifier(await growthDb().from('rapports_concurrence').upsert({ boutique_id: boutique, semaine, genere_le: new Date().toISOString(), contenu, texte },

@@ -430,6 +430,8 @@ test('rapport : assortiments et frais de livraison des concurrents, forme d’av
   assert.ok(!('assortiments' in avant.contenu) && !('livraisons' in avant.contenu), 'sans les nouvelles entrées : contenu inchangé');
   assert.doesNotMatch(avant.texte, /Assortiments concurrents|Frais de livraison comparés/);
 
+  // FICTIF : références, frais, seuils et port inventés pour le test, jamais
+  // relevés chez ces enseignes ni lus sur notre règle de port.
   const a = (code, x) => ({ competitor_code: code, competitor_nom: code[0].toUpperCase() + code.slice(1), pays: 'FR', references_90j: 0, en_commun: 0,
     absents_ici: 0, nouveautes: 0, en_rupture: 0, en_promotion: 0, derniere_observation: null, ...x });
   const l = (code, x) => ({ competitor_code: code, competitor_nom: code[0].toUpperCase() + code.slice(1), pays: 'FR', livre_en_france: 'oui',
@@ -680,6 +682,18 @@ test('rapport hebdomadaire : semaine écoulée, noms produits, comptes transmis,
   assert.deepEqual(l2.contenu.sections_indisponibles, ['assortiments concurrents']);
   assert.ok(!('assortiments' in l2.contenu));
   assert.deepEqual(l2.contenu.livraisons, []);
+
+  // Règle de port illisible (configBoutique lève) : rapport enregistré, écarts non calculés (contre-audit Supply).
+  const b3 = fausseBase((q) => {
+    if (fait(q, 'upsert')) return { data: null, error: null };
+    if (q.table === 'white_label_config') return { data: null, error: { message: 'panne simulée' } };
+    return { data: [], error: null };
+  });
+  await chargerTaches(b3).genererRapport('sc', LUNDI);
+  const l3 = arg(b3.requetes.find(q => q.table === 'rapports_concurrence'), 'upsert')[0];
+  assert.deepEqual(l3.contenu.sections_indisponibles, ['règle de port']);
+  assert.equal(l3.contenu.port, null, 'sans règle lue : aucun port supposé');
+  assert.deepEqual(l3.contenu.livraisons, []);
 });
 
 /* ─── Aucune écriture sur nos prix ───────────────────────────── */

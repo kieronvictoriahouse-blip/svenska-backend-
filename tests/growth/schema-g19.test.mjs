@@ -80,6 +80,7 @@ test('MIE 119 : concurrents à valider, assortiments, livraison, contrat SEO, re
   });
 
   await t.test('livraison : le relevé le plus récent l’emporte, « livraison » à égalité de jour', async () => {
+    // FICTIF : frais et seuils inventés pour le test, jamais relevés chez ces enseignes.
     const obs = `INSERT INTO growth.competitor_observations (competitor_code, observe_le, type, sujet_cle, libelle, frais_livraison_eur, seuil_livraison_eur, origine)
                  VALUES ($1, current_date - $2::int, $3, $4, 'relevé', $5, $6, 'manuel')`;
     await db.query(obs, ['capalus', 9, 'livraison', null, 6.9, 59]);
@@ -157,5 +158,31 @@ test('MIE 119 : concurrents à valider, assortiments, livraison, contrat SEO, re
     await fichier(db, MIGRATION);
     assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.competitors WHERE code = ANY($1)`, [NOUVEAUX])).n, NOUVEAUX.length, 'réappliquée');
     assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.v_opportunites_seo_v1`)).n, 5);
+  });
+
+  // Contre-audit Supply du 07/12/2026 : le retour arrière ne retire que ce
+  // que 119 a posé et que personne n'a touché depuis.
+  await t.test('retour arrière : fiche du titulaire et fiche relue conservées', async () => {
+    const DOWN = resolve(racine, 'supabase/rollback/119_growth_mie_concurrents_seo_down.sql');
+    await fichier(db, DOWN);
+    // Avant 119, le titulaire ajoute un domaine découvert (deciderCandidat) au même code.
+    await db.query(`INSERT INTO growth.competitors (boutique_id, code, nom, url, pays, role, domaine, origine, positionnement, cgu_verdict, valide)
+                    VALUES ('sc', 'karamell', 'karamell.fr', 'https://karamell.fr', 'FR', 'concurrent', 'karamell.fr', 'decouverte',
+                            'Repéré sur Google Shopping (rapport de visibilité concurrentielle).', 'a_relire', false)`);
+    await fichier(db, MIGRATION);
+    assert.deepEqual(await valeur(db, `SELECT nom, origine FROM growth.competitors WHERE code = 'karamell'`), { nom: 'karamell.fr', origine: 'decouverte' },
+      '119 ne réécrit pas la fiche du titulaire');
+    // Le titulaire relit les conditions d'une proposition sans la valider (enregistrerVerdict avance updated_at).
+    await db.query(`UPDATE growth.competitors SET cgu_verdict = 'manuel_seul', cgu_note = 'Relu', cgu_relu_le = current_date,
+                           updated_at = created_at + interval '1 second' WHERE code = 'coop_se'`);
+    await fichier(db, DOWN);
+    const restes = (await db.query(`SELECT code FROM growth.competitors WHERE code = ANY($1) ORDER BY code`, [NOUVEAUX])).rows.map(x => x.code);
+    assert.deepEqual(restes, ['candymix', 'candyrock', 'capalus', 'coop_se', 'karamell', 'scandmarkt'], 'découverte et fiche relue : conservées');
+    assert.equal((await valeur(db, `SELECT origine FROM growth.competitors WHERE code = 'karamell'`)).origine, 'decouverte');
+    assert.equal((await valeur(db, `SELECT cgu_verdict FROM growth.competitors WHERE code = 'coop_se'`)).cgu_verdict, 'manuel_seul');
+    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.competitors WHERE code = 'hemkop'`)).n, 0, 'proposition intacte : retirée');
+    await fichier(db, MIGRATION);
+    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.competitors WHERE code = ANY($1)`, [NOUVEAUX])).n, NOUVEAUX.length, 'réappliquée');
+    assert.equal((await valeur(db, `SELECT origine FROM growth.competitors WHERE code = 'karamell'`)).origine, 'decouverte', 'toujours au titulaire');
   });
 });
