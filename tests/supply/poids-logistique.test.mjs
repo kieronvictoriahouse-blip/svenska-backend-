@@ -6,7 +6,7 @@ import { base, valeur } from '../growth/base-pglite.mjs';
 /* Poids logistique Supply : colis (logspher), anomalie « produit_sans_poids »
    et tournées lisent products.poids_brut_g, calculé par la base (migration
    20261207200000, une seule méthode, décision du titulaire du 07/12/2026).
-   L'ancienne lecture du texte ne sert qu'en repli, jamais 0. Base PGlite
+   Sans poids de la base : 150 g au colis, jamais 0. Base PGlite
    éphémère, produits FICTIFS. */
 
 const require = createRequire(import.meta.url);
@@ -19,15 +19,15 @@ const lg = chargerTs('src/lib/logspher.ts', doublures);
 const ano = chargerTs('src/lib/supply/socle/anomalies.ts', doublures);
 const qt = chargerTs('src/lib/quantites.ts', {});
 
-test('colis : poids de la base d’abord, repli sur l’ancienne lecture puis 150 g, jamais 0', () => {
+test('colis : poids de la base, sinon 150 g, jamais 0 ni relecture du texte', () => {
   assert.equal(lg.poidsProduitColis({ weight: '16x22g', poids_brut_g: '352.0' }), 352, 'un lot vaut son poids entier');
-  assert.equal(lg.poidsEnGrammes('16x22g'), 22, 'l’ancienne lecture ne comptait qu’une unité');
   assert.equal(lg.poidsProduitColis({ weight: '33 cl', poids_brut_g: 330 }), 330);
-  assert.equal(lg.poidsProduitColis({ weight: '2 x 150 g + 1 x 100 g', poids_brut_g: null }), 150, 'ambigu : ancienne lecture en repli');
-  assert.equal(lg.poidsProduitColis({ weight: 'paquet', poids_brut_g: null }), 150, 'illisible : 150 g');
+  assert.equal(lg.poidsProduitColis({ weight: '20 serviettes · 33 × 33 cm', poids_brut_g: null }), 150, 'illisible : 150 g, pas « 20 g »');
+  assert.equal(lg.poidsProduitColis({ weight: '6-pack 40 g', poids_brut_g: null }), 150, 'ambigu : 150 g, pas « 6 g »');
   assert.equal(lg.poidsProduitColis({ weight: null, poids_brut_g: null }), 150, 'sans poids : 150 g');
-  assert.equal(lg.poidsProduitColis({ weight: '200 g', poids_brut_g: 0 }), 200, '0 n’est pas un poids');
+  assert.equal(lg.poidsProduitColis({ weight: '200 g', poids_brut_g: 0 }), 150, '0 n’est pas un poids');
   assert.equal(lg.poidsProduitColis(null), 150);
+  assert.equal(lg.poidsEnGrammes, undefined, 'l’ancienne lecture du texte a disparu');
 });
 
 test('base PGlite : la fiche, l’anomalie et le colis lisent le même poids_brut_g', async () => {
