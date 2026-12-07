@@ -55,6 +55,10 @@
     {
       "path": "/api/cron/growth",
       "schedule": "30 5,6,7 * * *"
+    },
+    {
+      "path": "/api/cron/vitrine",
+      "schedule": "30 21 * * *"
     }
   ]
 }
