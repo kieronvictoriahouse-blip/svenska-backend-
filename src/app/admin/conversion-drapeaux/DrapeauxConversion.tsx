@@ -5,8 +5,14 @@ import { T, BADGE, type BadgeTone } from '@/lib/admin-theme';
 import { adminFetch } from '@/lib/auth-client';
 import type { Decision, EtatDrapeau, Statut, etatDrapeaux } from '@/lib/conversion/drapeaux';
 
-type Reponse = ReturnType<typeof etatDrapeaux> & { lu_le: string };
+export type InterrupteurVu = {
+  code: string; actif: boolean; motif: string | null; modifie_par: string | null; modifie_le: string | null;
+  cle_technique: boolean; activable: boolean; effective: boolean;
+};
+export type JournalVu = { code: string; actif: boolean; avant: boolean | null; motif: string | null; par: string; le: string };
+type Reponse = ReturnType<typeof etatDrapeaux> & { lu_le: string; interrupteurs?: InterrupteurVu[]; journal?: JournalVu[] };
 type Chargement = { etat: 'en_cours' } | { etat: 'pret'; data: Reponse } | { etat: 'erreur' };
+export type Basculer = (code: string, actif: boolean, motif: string) => Promise<string | null>;
 
 const DECISIONS: Record<Decision, { texte: string; ton: BadgeTone }> = {
   en_service: { texte: 'En service', ton: 'green' },
@@ -40,6 +46,10 @@ const CSS = `
   .pc-drapeau ul { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
   .pc-drapeau code { font-size: 11.5px; overflow-wrap: anywhere; }
   .pc-drapeau .pc-alerte { color: ${BADGE.red.fg}; font-weight: 600; }
+  .pc-inter { margin-top: 8px; display: flex; gap: 6px 8px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
+  .pc-inter input { flex: 1 1 220px; min-width: 0; font-size: 12.5px; padding: 5px 8px; border: 1px solid ${T.border}; border-radius: 6px; }
+  .pc-journal { margin-top: 14px; font-size: 12.5px; color: ${T.text2}; }
+  .pc-journal li { padding: 4px 0; border-top: 1px solid ${T.border}; }
 `;
 
 function Pastille({ texte, ton }: { texte: string; ton: BadgeTone }) {
@@ -53,13 +63,46 @@ function marque(c: EtatDrapeau['cles'][number]) {
   return c.conforme ? 'présente' : c.role === 'secret' ? 'trop courte' : 'illisible';
 }
 
-export function DrapeauxConversionVue({ data }: { data: Reponse }) {
+const date = (s: string | null) => (s ? new Date(s).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+
+/** Interrupteur commercial (clé 2) d'une fonction. */
+function Interrupteur({ i, basculer }: { i: InterrupteurVu; basculer?: Basculer }) {
+  const [motif, setMotif] = useState('');
+  const [message, setMessage] = useState<string | null>(null);
+  const [envoi, setEnvoi] = useState(false);
+  const agir = async (actif: boolean) => {
+    if (!basculer) return;
+    setEnvoi(true);
+    setMessage(await basculer(i.code, actif, motif));
+    setEnvoi(false);
+  };
+  return (
+    <div className="pc-inter">
+      <Pastille texte={i.effective ? 'Active (deux clés)' : i.actif ? 'Interrupteur allumé, clé technique absente' : 'Interrupteur éteint'}
+        ton={i.effective ? 'green' : i.actif ? 'orange' : 'gray'} />
+      {i.modifie_le && <span>par {i.modifie_par} le {date(i.modifie_le)}{i.motif ? ` : ${i.motif}` : ''}</span>}
+      {basculer && !i.actif && i.activable && (
+        <>
+          <input aria-label={`Motif d’activation : ${i.code}`} placeholder="Motif écrit (10 caractères au moins)" value={motif} onChange={e => setMotif(e.target.value)} />
+          <button className="sc-btn sc-btn-secondary" disabled={envoi || motif.trim().length < 10} onClick={() => agir(true)}>Allumer</button>
+        </>
+      )}
+      {basculer && !i.actif && !i.activable && <span>Allumage impossible : {i.cle_technique ? 'décision NO-GO' : 'clé technique absente'}.</span>}
+      {basculer && i.actif && <button className="sc-btn sc-btn-secondary" disabled={envoi} onClick={() => agir(false)}>Éteindre</button>}
+      {message && <span role="status" className="pc-alerte">{message}</span>}
+    </div>
+  );
+}
+
+export function DrapeauxConversionVue({ data, basculer }: { data: Reponse; basculer?: Basculer }) {
   const alertes = data.drapeaux.reduce((n, d) => n + d.alertes.length, 0);
+  const inter = new Map((data.interrupteurs || []).map(i => [i.code, i]));
   return (
     <>
       <p>
-        Environnement : <strong>{data.environnement}</strong>. Lecture seule : pour allumer ou couper une fonction, Growth pose la variable
-        après la recette et l’accord du titulaire. Aucune valeur n’est affichée, seulement sa présence.
+        Environnement : <strong>{data.environnement}</strong>. Une fonction n’est active qu’avec deux clés : la variable technique, posée
+        par Growth après la recette, et l’interrupteur ci-dessous, journalisé. On n’allume qu’une fonction GO, avec un motif écrit ;
+        on peut toujours éteindre. Aucune valeur de variable n’est affichée, seulement sa présence.
         {alertes > 0 && <> <span className="pc-alerte">{alertes} point{alertes > 1 ? 's' : ''} à vérifier.</span></>}
       </p>
       <ol>
@@ -81,15 +124,29 @@ export function DrapeauxConversionVue({ data }: { data: Reponse }) {
             <p>{d.motif}</p>
             {d.dependances !== '—' && <p>Dépend de : {d.dependances}</p>}
             {d.alertes.map((a) => <p key={a} className="pc-alerte">{a}</p>)}
+            {inter.get(d.code) && <Interrupteur i={inter.get(d.code)!} basculer={basculer} />}
           </li>
         ))}
       </ol>
+      {data.journal && (
+        <div className="pc-journal">
+          <strong>Journal des interrupteurs</strong>
+          {data.journal.length === 0 ? <p>Aucun changement.</p> : (
+            <ul style={{ listStyle: 'none', padding: 0, margin: '6px 0 0' }}>
+              {data.journal.map((j, k) => (
+                <li key={k}>{date(j.le)} · {j.code} · {j.actif ? 'allumé' : 'éteint'} par {j.par}{j.motif ? ` : ${j.motif}` : ''}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </>
   );
 }
 
 export default function DrapeauxConversion() {
   const [chargement, setChargement] = useState<Chargement>({ etat: 'en_cours' });
+  const [tour, setTour] = useState(0);
 
   useEffect(() => {
     const controle = new AbortController();
@@ -101,15 +158,29 @@ export default function DrapeauxConversion() {
       })
       .catch(() => { if (!controle.signal.aborted) setChargement({ etat: 'erreur' }); });
     return () => controle.abort();
-  }, []);
+  }, [tour]);
+
+  const basculer: Basculer = async (code, actif, motif) => {
+    try {
+      const res = await adminFetch('/api/admin/conversion-drapeaux', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, actif, motif }),
+      });
+      const r = await res.json().catch(() => ({}));
+      if (!res.ok || !r?.ok) return r?.erreur || r?.error || 'Changement refusé';
+      setTour(t => t + 1);
+      return null;
+    } catch {
+      return 'Réseau indisponible';
+    }
+  };
 
   return (
-    <details className="sc-card sc-card-pad pc-drapeaux">
+    <section className="sc-card sc-card-pad pc-drapeaux">
       <style>{CSS}</style>
-      <summary><h2 style={{ display: 'inline' }}>Fonctions du Conversion Engine</h2></summary>
+      <h2>Fonctions du Conversion Engine</h2>
       {chargement.etat === 'en_cours' && <p role="status">Lecture des drapeaux…</p>}
       {chargement.etat === 'erreur' && <p role="status">État des drapeaux indisponible.</p>}
-      {chargement.etat === 'pret' && <DrapeauxConversionVue data={chargement.data} />}
-    </details>
+      {chargement.etat === 'pret' && <DrapeauxConversionVue data={chargement.data} basculer={basculer} />}
+    </section>
   );
 }

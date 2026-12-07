@@ -134,6 +134,10 @@ test('recette et mode test : signalés en production seulement', () => {
 test('route : 401 sans session admin, booléens avec', async () => {
   let admin = null;
   doublures['@/lib/auth'] = { requireAuth: async () => admin };
+  // Base simulée vide : aucun interrupteur, journal vide.
+  const vide = { select: () => vide, eq: () => vide, order: () => vide, limit: () => vide, then: (ok, ko) => Promise.resolve({ data: [], error: null }).then(ok, ko) };
+  doublures['@/lib/supabase'] = { supabaseAdmin: { from: () => vide } };
+  doublures['@/lib/boutique'] = { BOUTIQUE_DEFAUT: 'sc' };
   const { GET } = require('../src/app/api/admin/conversion-drapeaux/route.ts');
   const req = new Request('https://back.invalid/api/admin/conversion-drapeaux');
   let res = await GET(req);
@@ -145,10 +149,13 @@ test('route : 401 sans session admin, booléens avec', async () => {
   const corps = await res.json();
   assert.equal(corps.drapeaux.length, 13);
   assert.equal(typeof corps.lu_le, 'string');
+  assert.equal(corps.interrupteurs.length, 12, 'un interrupteur par fonction, « recette » exclue');
+  assert.ok(corps.interrupteurs.every((i) => i.actif === false && i.effective === false), 'table vide : tout éteint');
+  assert.deepEqual(corps.journal, []);
 });
 
 test('écran : statut, décision et présence, jamais de valeur', () => {
-  const { DrapeauxConversionVue } = require('../src/app/admin/paniers/DrapeauxConversion.tsx');
+  const { DrapeauxConversionVue } = require('../src/app/admin/conversion-drapeaux/DrapeauxConversion.tsx');
   const data = { ...etatDrapeaux({ CONVERSION_GROWTH_READ_TOKEN: 'VALEUR-ECRAN-' + 'z'.repeat(40) }), lu_le: '2026-12-06T22:00:00.000Z' };
   const html = renderToStaticMarkup(createElement(DrapeauxConversionVue, { data }));
   assert.ok(!html.includes('VALEUR-ECRAN'));
