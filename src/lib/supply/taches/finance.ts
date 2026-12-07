@@ -13,7 +13,9 @@ import { anomaliesStripe, classerStripe, type FactureCaisse, type MouvementClass
 import { mouvementsSansPiece, produitsIncomplets, type MouvementStock } from '../socle/anomalies';
 import { caJourPrudent, disponiblePrudent, fluxProjection, projeter, provisionUrssaf, valeurSaisie } from '../tresorerie/tresorerie';
 import { urssafParPeriode } from '../finance/banque';
-import { dernierSoldeImporte, lireBanque } from './compta';
+import { abonnementsContrats, chargesOdooDuMois, coutIaDuMois, dettesFournisseurs, type FactureFournisseurOdoo, type PieceAchatOdoo, soldeBanqueLePlusRecent, urssafPayeeOdoo } from '../finance/sources';
+import { dernierSoldeImporte, lireAgregatsOdoo, lireBanque, tableAbsente } from './compta';
+import { tauxBce } from '@/lib/devise';
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHES S00 / S07 / S10 / S13 (au type Tache de l'orchestrateur Growth)
@@ -142,12 +144,19 @@ const faitsEtAnomalies: Tache = async (ctx) => {
   const debut = new Date();
   const auj = jourDe(ctx.maintenant);
   const veille = ajouterJours(auj, -1);
-  const [produits, mouvements, commandes, classes, params] = await Promise.all([
+  const [produits, mouvements, commandes, classes, params, depensesMois, usageIa, agregats, eurParUsd] = await Promise.all([
     toutLire((de, a) => supabaseAdmin.from('products').select('*').eq('boutique_id', ctx.boutique).order('id').range(de, a), 'produits'),
     toutLire((de, a) => supabaseAdmin.from('stock_movements').select('id, product_id, delta, quantity, type, reason, reference, created_at').order('id').range(de, a), 'mouvements de stock'),
     commandesPayees(ctx.boutique, moisPrecedent(auj), auj),
     classesStockees(ctx.boutique, ajouterJours(auj, -90)),
     lireParametres(ctx.boutique),
+    // Sources connectées (mission du 7/12, § 5) : dépenses tenues par le back-office, journal IA, agrégats Odoo.
+    toutLire((de, a) => supabaseAdmin.from('accounting_entries').select('id, category, amount, is_personal').eq('type', 'expense')
+      .gte('date', debutMois(auj)).lte('date', auj).order('id').range(de, a), 'dépenses du mois'),
+    toutLire((de, a) => growthDb().from('ai_usage').select('id, cost_usd, status').eq('boutique_id', ctx.boutique).eq('mois', debutMois(auj))
+      .order('id').range(de, a), 'journal IA').catch((e): any[] | null => { if (tableAbsente(e)) return null; throw e; }),
+    lireAgregatsOdoo(ctx.boutique),
+    tauxBce('USD'),
   ]);
 
   const anomalies: Anomalie[] = [];
@@ -208,6 +217,23 @@ const faitsEtAnomalies: Tache = async (ctx) => {
     { domaine: 'stock', cle: 'stock.valeur_cout', valeur: estime(valeurStock, 'products.cost_price (PMP)', 'C'), periodeFin: auj, detail: { unites_sans_cout: unitesSansCout } },
     mesure('encaissements', 'stripe.ventes_web_rapprochees_60j', rap.rapprochees, 'stripe × commandes', 'A', { ecarts: rap.ecarts.length, sans_encaissement: rap.sansEncaissement.length, depuis: depuisRap }, auj),
   ];
+  // Dépenses du mois déjà connues sans saisie. Chacune garde sa source ; le tableau de bord ne les additionne
+  // pas à l'aveugle (les achats du back-office sont aussi dans les charges Odoo).
+  const achatsMois = depensesMois.filter((e: any) => !e.is_personal && ['achat_marchandise', 'frais_logistique'].includes(e.category));
+  const abonnements = abonnementsContrats(eurParUsd);
+  const ia = coutIaDuMois(usageIa, eurParUsd);
+  const odoo = chargesOdooDuMois(agregats, mois(auj));
+  const periode = { periodeDebut: debutMois(auj), periodeFin: auj };
+  faits.push(
+    { domaine: 'achats', cle: 'charges.achats_marchandises.mois', ...periode,
+      valeur: reel(versMinor(achatsMois.reduce((s: number, e: any) => s + Math.abs(Number(e.amount) || 0), 0)), 'back-office (réceptions, frais d’approche)', 'B'),
+      detail: { ecritures: achatsMois.length } },
+    { domaine: 'charges', cle: 'charges.abonnements.mois', ...periode, valeur: abonnements.valeur, detail: abonnements.detail },
+    { domaine: 'charges', cle: 'charges.ia.mois', ...periode, valeur: ia.valeur, detail: ia.detail },
+    { domaine: 'charges', cle: 'charges.odoo.mois', ...periode,
+      valeur: odoo ? reel(odoo.totalMinor, 'Odoo (agrégats du connecteur)', 'B') : manquant('Odoo : charges du mois pas encore remontées'),
+      detail: odoo ? { par_famille_minor: odoo.parFamille, comptes: odoo.comptes, au: odoo.au } : {} },
+  );
   const compteurs = { anomalies: anomalies.length, faits: faits.length };
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };
   await ecrireFaits(ctx.boutique, faits, ctx.maintenant);
@@ -220,7 +246,7 @@ const faitsEtAnomalies: Tache = async (ctx) => {
 const tresorerie: Tache = async (ctx) => {
   const auj = jourDe(ctx.maintenant);
   const debut90 = ajouterJours(auj, -90);
-  const [params, commandes, horsStats, rembourses, soldeStripe, classes, produits, releveImporte, banque] = await Promise.all([
+  const [params, commandes, horsStats, rembourses, soldeStripe, classes, produits, releveImporte, banque, piecesOdoo, facturesOdoo, agregats] = await Promise.all([
     lireParametres(ctx.boutique),
     commandesPayees(ctx.boutique, debut90 < moisPrecedent(auj) ? debut90 : moisPrecedent(auj), auj),
     // Même fenêtre que les commandes payées : un remboursement de ce mois sur une commande plus ancienne compte (N7).
@@ -232,6 +258,12 @@ const tresorerie: Tache = async (ctx) => {
     toutLire((de, a) => supabaseAdmin.from('products').select('id, price, cost_price, stock, track_stock').eq('boutique_id', ctx.boutique).order('id').range(de, a), 'produits'),
     dernierSoldeImporte(ctx.boutique),
     lireBanque(ctx.boutique),
+    // Sources connectées (mission du 7/12, § 5) : retour quotidien du connecteur Odoo, sans saisie.
+    toutLire((de, a) => supabaseAdmin.from('odoo_envois').select('id, numero, date_piece, montant, odoo_etat, odoo_paiement, odoo_vu_le')
+      .eq('type_piece', 'achat').order('id').range(de, a), 'pièces d’achat Odoo'),
+    toutLire((de, a) => supabaseAdmin.from('odoo_factures_fournisseurs').select('odoo_id, numero, odoo_numero, type_piece, date_facture, montant_eur, montant, etat, paiement')
+      .order('odoo_id').range(de, a), 'factures fournisseurs Odoo'),
+    lireAgregatsOdoo(ctx.boutique),
   ]);
   const taux = params['cotisations.taux'] || {};
   const tauxCotisations = (Number(taux.urssaf) || 0) + (Number(taux.cfp) || 0);
@@ -270,25 +302,40 @@ const tresorerie: Tache = async (ctx) => {
   // (cotisations.urssaf_payees) pour un mois l'emporte sur la banque.
   const payees = params['cotisations.urssaf_payees'] && typeof params['cotisations.urssaf_payees'] === 'object' ? params['cotisations.urssaf_payees'] : {};
   const parBanque = urssafParPeriode(banque);
+  // Puis Odoo (comptes 645/646) pour un mois que ni la saisie ni le relevé importé ne couvrent.
+  const parOdoo = urssafPayeeOdoo(agregats);
   const paye = [
     ...Object.entries(payees).map(([m, eur]) => ({ mois: m, minor: versMinor(Number(eur) || 0) })),
     ...Object.entries(parBanque).filter(([m]) => !(m in payees)).map(([m, minor]) => ({ mois: m, minor })),
+    ...Object.entries(parOdoo).filter(([m]) => !(m in payees) && !(m in parBanque)).map(([m, minor]) => ({ mois: m, minor })),
   ];
   const prov = provisionUrssaf([{ mois: precedent, caMinor: caMois(precedent) }, { mois: mois(auj), caMinor: caMois(mois(auj)) }], tauxCotisations, paye)
     .filter(p => p.echeance >= auj);
   const provTotal = prov.reduce((s, p) => s + p.resteMinor, 0);
   const reserveEur = Number(params['tresorerie.reserve_eur']) || 0;
 
-  // Banque : le plus récent du relevé importé et du solde saisi à la main (même vieillissement A → B → D).
+  // Banque : le plus récent du relevé importé, du solde du journal Banque remonté d'Odoo (314) et du solde
+  // saisi à la main (même vieillissement A → B → D). À date égale : importé, puis Odoo, puis saisie.
   const saisi = params['tresorerie.banque_releve'];
-  const importeAuPlusRecent = releveImporte && !(saisi?.au && String(saisi.au) > releveImporte.au);
+  const agBanque = agregats.find(a => a.cle === 'banque.solde');
+  const banqueRetenue = soldeBanqueLePlusRecent([
+    releveImporte ? { libelle: 'Banque (relevé importé)', minor: releveImporte.minor, au: releveImporte.au } : null,
+    agBanque ? { libelle: 'Banque (journal Odoo)', minor: agBanque.montant_minor, au: agBanque.au } : null,
+    saisi && Number.isSafeInteger(saisi.minor) && typeof saisi.au === 'string' ? { libelle: 'Banque (relevé saisi)', minor: saisi.minor, au: String(saisi.au).slice(0, 10) } : null,
+  ]);
+  const SOURCE_BANQUE: Record<string, string> = { 'Banque (relevé importé)': 'releve_importe', 'Banque (journal Odoo)': 'journal_odoo', 'Banque (relevé saisi)': 'releve_banque' };
+  // Dettes fournisseurs : Odoo d'abord ; la saisie du titulaire ne sert qu'en secours, quand Odoo n'a jamais répondu.
+  const restes = new Map(agregats.filter(a => a.cle.startsWith('achat_reste:')).map(a => [a.cle.slice('achat_reste:'.length), a.montant_minor] as [string, number]));
+  const dettes = dettesFournisseurs(piecesOdoo as PieceAchatOdoo[], facturesOdoo as FactureFournisseurOdoo[], restes, auj);
   const composantes = [
-    importeAuPlusRecent
-      ? { libelle: 'Banque (relevé importé)', valeur: valeurSaisie({ minor: releveImporte.minor, au: releveImporte.au }, 'releve_importe', auj), signe: 1 as const }
+    banqueRetenue
+      ? { libelle: banqueRetenue.libelle, valeur: valeurSaisie({ minor: banqueRetenue.minor, au: banqueRetenue.au }, SOURCE_BANQUE[banqueRetenue.libelle], auj), signe: 1 as const }
       : { libelle: 'Banque (relevé saisi)', valeur: valeurSaisie(saisi, 'releve_banque', auj), signe: 1 as const },
     { libelle: 'Solde Stripe', valeur: reel(versMinor(soldeStripe), 'stripe', 'A', auj), signe: 1 as const },
     { libelle: `Provision URSSAF (${(tauxCotisations * 100).toFixed(1)} % du CA)`, valeur: estime(provTotal, 'S07 provision', 'C'), signe: -1 as const },
-    { libelle: 'Factures fournisseurs ouvertes (saisie)', valeur: valeurSaisie(params['tresorerie.dettes_fournisseurs'], 'dettes_fournisseurs', auj, 30), signe: -1 as const },
+    dettes.valeur.statut !== 'manquant'
+      ? { libelle: 'Dettes fournisseurs (Odoo, non soldées)', valeur: dettes.valeur, signe: -1 as const }
+      : { libelle: 'Factures fournisseurs ouvertes (saisie)', valeur: valeurSaisie(params['tresorerie.dettes_fournisseurs'], 'dettes_fournisseurs', auj, 30), signe: -1 as const },
     { libelle: reserveEur ? 'Réserve de sécurité (réglage)' : 'Réserve de sécurité (non réglée : 0)', valeur: reel(versMinor(reserveEur), 'parametres', 'A'), signe: -1 as const },
   ];
   const dispo = disponiblePrudent(composantes);
@@ -344,6 +391,9 @@ const tresorerie: Tache = async (ctx) => {
     { domaine: 'tresorerie', cle: 'tresorerie.solde_stripe', valeur: reel(versMinor(soldeStripe), 'stripe', 'A'), periodeFin: auj },
     { domaine: 'cotisations', cle: 'cotisations.provision', valeur: estime(provTotal, 'S07 provision', 'C'), periodeFin: auj, detail: { taux: tauxCotisations, mois: prov.map(p => p.mois) } },
     { domaine: 'achats', cle: 'achats.budget', valeur: budget === null ? manquant('S03 budget (trésorerie incomplète)') : estime(Math.round(budget * 100), 'S03 budget', 'C'), periodeFin: auj },
+    { domaine: 'achats', cle: 'achats.dettes_fournisseurs', valeur: dettes.valeur, periodeFin: auj, detail: dettes.detail },
+    { domaine: 'tresorerie', cle: 'tresorerie.solde_banque', valeur: composantes[0].valeur, periodeFin: banqueRetenue?.au ?? auj,
+      detail: { source: composantes[0].libelle, au: banqueRetenue?.au ?? null } },
   ], ctx.maintenant);
   return { statut: 'ok', compteurs };
 };

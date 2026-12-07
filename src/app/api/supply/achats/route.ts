@@ -4,7 +4,7 @@ import { analyser } from '@/lib/growth/moteurs/pie/analyse';
 import { reglagesPie } from '@/lib/growth/moteurs/pie/commun';
 import { chargerDonneesPie } from '@/lib/growth/moteurs/pie/donnees';
 import { proposer, REPARTITION_DEFAUT, validerRepartition } from '@/lib/supply/achats/budget';
-import { candidatsSupply } from '@/lib/supply/achats/candidats';
+import { candidatsSupply, lancementsDuFait } from '@/lib/supply/achats/candidats';
 import { corpsJson, estReponse, garde, reponse } from '@/lib/supply/api';
 import { REGLE_VERSION, versMinor } from '@/lib/supply/commun';
 import { lireParametres, supplyDb } from '@/lib/supply/db';
@@ -60,12 +60,20 @@ export async function POST(req: NextRequest) {
   const d = await chargerDonneesPie(g.boutique, new Date());
   const res = analyser(d, r, { budget: null });
   const joursVente = joursDeVente90(mouvementsParProduit(d), res.aujourdhui);
-  const prop = proposer(candidatsSupply(res.produits, res.aujourdhui, joursVente), budget, repartition, minimum);
+  // Lancements vite épuisés (S01) : des opportunités, pas des tests (mission du 7/12, § 5). Fait absent ou périmé : aucun.
+  const { data: fl, error: efl } = await supplyDb().from('faits').select('detail, statut, maj_le')
+    .eq('boutique_id', g.boutique).eq('cle', 'stock.lancements_epuises').eq('regle_version', REGLE_VERSION).maybeSingle();
+  if (efl) return reponse({ error: efl.message }, 500);
+  const lancements = fl && fl.statut !== 'manquant' && !estPerime(fl, new Date()) ? lancementsDuFait(fl.detail) : new Map();
+  const candidats = candidatsSupply(res.produits, res.aujourdhui, joursVente, lancements);
+  const prop = proposer(candidats, budget, repartition, minimum);
+  const opportunites = candidats.filter(x => x.opportunite === 'lancement_epuise').map(x => x.id);
 
   const { data: cree, error } = await supplyDb().from('propositions_achat').insert({
     boutique_id: g.boutique, statut: prop.statut,
     budget_minor: prop.budget === null ? null : versMinor(prop.budget), depense_minor: versMinor(prop.depense),
-    parametres: { repartition, minimum_tournee_eur: minimum, origine_budget: origine, enveloppes: prop.enveloppes, exclus: prop.exclus.length },
+    parametres: { repartition, minimum_tournee_eur: minimum, origine_budget: origine, enveloppes: prop.enveloppes, exclus: prop.exclus.length,
+      lancements_epuises: opportunites.slice(0, 60) },
     motif: prop.motif, decide_par: 'moteur',
   }).select('id').single();
   if (error) return reponse({ error: error.message }, 500);
@@ -86,5 +94,6 @@ export async function POST(req: NextRequest) {
   }
   const noms: Record<string, string> = {};
   for (const a of res.produits) noms[a.id] = a.nom;
-  return reponse({ ok: true, id: cree.id, ...prop, choix: prop.choix.map(x => ({ ...x, nom: noms[x.id] || x.id })) }, 201);
+  const lancement = new Set(opportunites);
+  return reponse({ ok: true, id: cree.id, ...prop, choix: prop.choix.map(x => ({ ...x, nom: noms[x.id] || x.id, ...(lancement.has(x.id) ? { opportunite: 'lancement_epuise' } : {}) })) }, 201);
 }

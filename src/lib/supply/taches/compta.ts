@@ -5,6 +5,7 @@ import { type Anomalie, ecartJours, estime, manquant, reel, type Valeur, versMin
 import { ecrireAnomalies, ecrireFaits, type FaitNouveau, lireParametres, mesure, supplyDb, toutLire } from '../db';
 import { type FamilleBanque, type LigneClassee, mouvementsInternesNonNuls, type RegleTitulaire, resumeParMois, urssafParPeriode, virementsAJustifier } from '../finance/banque';
 import { COMPTES_DEFAUT, type ComptesCles, type FactureFournisseur, justificatifsManquants, type LigneCompta, type PieceJustificative, rapprocher, TYPES_S10 } from '../finance/compta';
+import type { AgregatOdoo } from '../finance/sources';
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHE S10 · RAPPROCHEMENT COMPTABILITÉ ↔ BANQUE ↔ PIÈCES
@@ -22,7 +23,7 @@ const PAYEE = new Set(['paid', 'in_payment', 'reversed']);
 export type LigneBanqueLue = LigneClassee & { justificatifRef: string | null };
 
 /** Table de 312 absente (lot pas encore appliqué) : la banque importée est simplement inconnue. */
-const tableAbsente = (e: unknown) => /PGRST205|does not exist|Could not find the table/i.test(String((e as any)?.message || e));
+export const tableAbsente = (e: unknown) => /PGRST205|does not exist|Could not find the table/i.test(String((e as any)?.message || e));
 
 export async function lireBanque(boutique: string): Promise<LigneBanqueLue[]> {
   const lignes = await toutLire((de, a) => supplyDb().from('banque_lignes')
@@ -34,6 +35,14 @@ export async function lireBanque(boutique: string): Promise<LigneBanqueLue[]> {
     famille: l.famille as FamilleBanque, regle: l.regle, rapprochee: l.rapprochee, justificatifRef: l.justificatif_ref || null,
     soldeApresMinor: l.solde_apres_minor === null ? null : Number(l.solde_apres_minor),
   }));
+}
+
+/** Agrégats remontés d'Odoo (314) ; table absente (lot pas encore appliqué) → aucun. */
+export async function lireAgregatsOdoo(boutique: string): Promise<AgregatOdoo[]> {
+  const lignes = await toutLire((de, a) => supplyDb().from('odoo_agregats').select('cle, montant_minor, au, libelle, recu_le')
+    .eq('boutique_id', boutique).order('cle').range(de, a), 'agrégats Odoo')
+    .catch(e => { if (tableAbsente(e)) return []; throw e; });
+  return lignes.map((l: any) => ({ cle: l.cle, montant_minor: Number(l.montant_minor), au: String(l.au).slice(0, 10), libelle: l.libelle ?? null, recu_le: String(l.recu_le) }));
 }
 
 /** Dernier solde bancaire importé (relevé ou ouverture + lignes du fichier), avec sa date. */

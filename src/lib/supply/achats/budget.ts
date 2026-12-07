@@ -32,7 +32,7 @@ export function budgetAchat(disponiblePrudentEur: number | null, reserveEur: num
   return Math.max(0, Math.round((disponiblePrudentEur - Math.max(0, reserveEur)) * 100) / 100);
 }
 
-export type CandidatSupply = Candidat & { enveloppe: Enveloppe };
+export type CandidatSupply = Candidat & { enveloppe: Enveloppe; opportunite?: 'lancement_epuise' };
 
 export type Proposition = {
   statut: 'proposee' | 'attendre' | 'budget_inconnu';

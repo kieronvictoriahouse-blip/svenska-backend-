@@ -20,6 +20,9 @@ const routes = [];
 
 const nom = (p) => path.relative(RACINE, p).replace(/\\/g, '/');
 const INKOP = new Set(['inkop/route.ts', 'inkop/kvitto/route.ts']);
+// Remontée des agrégats Odoo (314) : appelée par la tâche du connecteur, avec SON jeton (même accès que /api/odoo/retour).
+const CONNECTEUR = new Set(['odoo-agregats/route.ts']);
+const gardeAttendue = (r) => (INKOP.has(r) ? ['acheteurDeRequete(req)', 'Inkop'] : CONNECTEUR.has(r) ? ['jetonConnecteur(req)', 'connecteur'] : ['garde(req)', 'administrateur']);
 
 test('Sécurité : toutes les routes Supply sont gardées avant tout accès aux données', () => {
   assert.ok(routes.length >= 17, 'routes trouvées : ' + routes.length);
@@ -29,8 +32,9 @@ test('Sécurité : toutes les routes Supply sont gardées avant tout accès aux 
     assert.ok(methodes.length > 0, nom(r) + ' : aucune méthode');
     for (const m of methodes) {
       const verbe = m.slice(0, m.indexOf('('));
-      const garde = INKOP.has(nom(r)) ? m.indexOf('acheteurDeRequete(req)') : m.indexOf('garde(req)');
-      assert.ok(garde >= 0, `${nom(r)} ${verbe} : pas de garde ${INKOP.has(nom(r)) ? 'Inkop' : 'administrateur'}`);
+      const [appel, genre] = gardeAttendue(nom(r));
+      const garde = m.indexOf(appel);
+      assert.ok(garde >= 0, `${nom(r)} ${verbe} : pas de garde ${genre}`);
       const acces = ['supplyDb()', 'supabaseAdmin', 'growthDb()', 'lireBanque(', 'corpsJson(', 'req.json('].map(x => m.indexOf(x)).filter(i => i >= 0);
       if (acces.length) assert.ok(garde < Math.min(...acces), `${nom(r)} ${verbe} : données lues avant la garde`);
     }

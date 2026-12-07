@@ -14,12 +14,18 @@ function executer(sc) {
       case 'supply.mouvements_stripe': return { data: sc.stripe || [], error: null };
       case 'supply.parametres': return { data: [
         { cle: 'cotisations.taux', valeur: { urssaf: 0.123, cfp: 0.001 } },
-        { cle: 'tresorerie.banque_releve', valeur: { minor: 100000, au: sc.maintenant.slice(0, 10) } },
+        { cle: 'tresorerie.banque_releve', valeur: sc.banqueSaisie || { minor: 100000, au: sc.maintenant.slice(0, 10) } },
         { cle: 'tresorerie.dettes_fournisseurs', valeur: { minor: 0, au: sc.maintenant.slice(0, 10) } },
       ], error: null };
       case 'public.orders':
         if (a('gt', 'refunded_amount')) return { data: sc.remboursees || [], error: null };
         return { data: [], error: null };
+      // Sources connectées (§ 5) : retour du connecteur Odoo et agrégats 314.
+      case 'public.odoo_envois': return { data: a('eq', 'type_piece') ? (sc.piecesOdoo || []) : [], error: null };
+      case 'public.odoo_factures_fournisseurs': return { data: sc.facturesOdoo || [], error: null };
+      case 'supply.odoo_agregats': return sc.agregatsAbsents
+        ? { data: null, error: { message: 'Could not find the table supply.odoo_agregats in the schema cache (PGRST205)' } }
+        : { data: sc.agregats || [], error: null };
       default: return { data: [], error: null };
     }
   };
@@ -46,7 +52,8 @@ function executer(sc) {
       const inst = ecrits.find(e => e.table === 'supply.tresorerie_instantanes').ligne;
       const flux = ecrits.filter(e => e.table === 'supply.flux_prevus').flatMap(e => e.ligne);
       const urssaf = Object.fromEntries(flux.filter(f => /^URSSAF \d{4}-\d{2}$/.test(f.libelle)).map(f => [f.libelle.slice(7), f.montant_minor]));
-      return { r, inst, urssaf, provision: inst.composantes.find(c => /URSSAF/.test(c.libelle)).minor };
+      const faits = Object.fromEntries(ecrits.filter(e => e.table === 'supply.faits').flatMap(e => e.ligne).map(f => [f.cle, f]));
+      return { r, inst, urssaf, faits, provision: inst.composantes.find(c => /URSSAF/.test(c.libelle)).minor };
     });
 }
 
@@ -150,4 +157,77 @@ test('Hors échéance : J+30 = 876 € (contre-audit du 6/12 toujours conforme)'
     payees: [{ id: 1, order_number: 'SD-0001', jour: '2026-11-01', total: 1000, canal: 'web' }],
   });
   assert.equal(inst.projection.find(p => p.horizon === 30).soldeCertainMinor, 87600);
+});
+
+/* ─── Sources connectées (mission du titulaire du 7/12, § 5) ─────────── */
+
+const piece = (numero, date, montant, paiement, extra = {}) => ({ id: numero, numero, date_piece: date, montant, odoo_etat: 'posted', odoo_paiement: paiement, odoo_vu_le: '2026-12-06T05:40:00Z', ...extra });
+const UNE = [{ id: 1, order_number: 'SD-0001', jour: '2026-11-01', total: 1000, canal: 'web' }];
+
+test('§ 5 : dettes fournisseurs lues dans Odoo, la saisie ne sert plus (réel B si toutes récentes)', async () => {
+  const { inst, faits } = await executer({
+    maintenant: '2026-12-06T06:00:00Z', payees: UNE,
+    piecesOdoo: [piece('PO-2026-030', '2026-12-01', 50, 'not_paid'), piece('PO-2026-029', '2026-11-25', 20, 'paid'), piece('PO-2026-028', '2026-11-20', 9.99, 'in_payment')],
+  });
+  const d = inst.composantes.find(c => /fournisseurs/.test(c.libelle));
+  assert.equal(d.libelle, 'Dettes fournisseurs (Odoo, non soldées)');
+  assert.equal(d.minor, 5000, 'seule la pièce non payée');
+  assert.equal(d.statut, 'reel');
+  assert.equal(faits['achats.dettes_fournisseurs'].montant_minor, 5000);
+  assert.equal(faits['achats.dettes_fournisseurs'].detail.pieces, 1);
+});
+
+test('§ 5 : pièce non payée de plus de 30 jours ou partielle → borne haute estimée, à lettrer ; reste dû remonté → réel', async () => {
+  const { inst, faits } = await executer({
+    maintenant: '2026-12-06T06:00:00Z', payees: UNE,
+    piecesOdoo: [piece('PO-2026-010', '2026-10-20', 40, 'not_paid'), piece('PO-2026-020', '2026-11-28', 100, 'partial'), piece('PO-2026-021', '2026-11-29', 80, 'partial')],
+    agregats: [{ cle: 'achat_reste:PO-2026-021', montant_minor: 3000, au: '2026-12-06', libelle: null, recu_le: '2026-12-06T05:41:00Z' }],
+  });
+  const d = inst.composantes.find(c => /fournisseurs/.test(c.libelle));
+  assert.equal(d.minor, 4000 + 10000 + 3000);
+  assert.equal(d.statut, 'estime');
+  const det = faits['achats.dettes_fournisseurs'].detail;
+  assert.equal(det.a_lettrer, 1);
+  assert.equal(det.bornes_hautes, 2);
+  assert.deepEqual(det.lignes.find(l => l.numero === 'PO-2026-021'), { numero: 'PO-2026-021', date: '2026-11-29', minor: 3000, statut: 'reel', paiement: 'partial' });
+});
+
+test('§ 5 : Odoo muet → la saisie du titulaire reste le secours ; table 314 absente tolérée', async () => {
+  const { inst, r } = await executer({ maintenant: '2026-12-06T06:00:00Z', payees: UNE, agregatsAbsents: true });
+  assert.equal(r.statut, 'ok');
+  assert.ok(inst.composantes.some(c => c.libelle === 'Factures fournisseurs ouvertes (saisie)'));
+  assert.ok(inst.composantes.some(c => c.libelle === 'Banque (relevé saisi)'));
+});
+
+test('§ 5 : solde du journal Banque remonté d’Odoo plus récent que la saisie → retenu, avec sa date', async () => {
+  const { inst, faits } = await executer({
+    maintenant: '2026-12-06T06:00:00Z', payees: UNE,
+    banqueSaisie: { minor: 100000, au: '2026-11-20' },
+    agregats: [{ cle: 'banque.solde', montant_minor: 123456, au: '2026-12-05', libelle: null, recu_le: '2026-12-06T05:41:00Z' }],
+  });
+  const b = inst.composantes[0];
+  assert.equal(b.libelle, 'Banque (journal Odoo)');
+  assert.equal(b.minor, 123456);
+  assert.equal(b.fiabilite, 'A', 'un jour : A');
+  assert.equal(b.ref, '2026-12-05');
+  assert.equal(faits['tresorerie.solde_banque'].montant_minor, 123456);
+  assert.equal(faits['tresorerie.solde_banque'].detail.source, 'Banque (journal Odoo)');
+});
+
+test('§ 5 : saisie plus récente que l’agrégat Odoo → la saisie reste retenue', async () => {
+  const { inst } = await executer({
+    maintenant: '2026-12-06T06:00:00Z', payees: UNE,
+    banqueSaisie: { minor: 100000, au: '2026-12-06' },
+    agregats: [{ cle: 'banque.solde', montant_minor: 1, au: '2026-12-01', libelle: null, recu_le: '2026-12-06T05:41:00Z' }],
+  });
+  assert.equal(inst.composantes[0].libelle, 'Banque (relevé saisi)');
+  assert.equal(inst.composantes[0].minor, 100000);
+});
+
+test('§ 5 : cotisations payées lues dans Odoo (compte 646, paiement de décembre → CA de novembre)', async () => {
+  const { provision } = await executer({
+    maintenant: '2026-12-06T06:00:00Z', payees: UNE,
+    agregats: [{ cle: 'charges:2026-12:646000', montant_minor: 5000, au: '2026-12-06', libelle: 'Cotisations exploitant', recu_le: '2026-12-06T05:41:00Z' }],
+  });
+  assert.equal(provision, 12400 - 5000, '1 000 € × 12,4 % − 50 € déjà payés');
 });

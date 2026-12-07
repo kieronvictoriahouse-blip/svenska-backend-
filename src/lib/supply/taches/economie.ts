@@ -5,6 +5,7 @@ import { calculerContribution, type MontantJustifie, type PosteContribution } fr
 import { supabaseAdmin } from '@/lib/supabase';
 import { ajouterJours, estime, manquant, reel, versMinor } from '../commun';
 import { ecrireFaits, type FaitNouveau, lireParametres, mesure, remplacerDerivee, supplyDb, toutLire } from '../db';
+import { transportSortant } from '../finance/sources';
 import { agreger, type LigneVente, sousRentables } from '../rentabilite/agregats';
 import { type CommandeEco, entreeCommande, type InstantaneConversion, type LigneEconomie, lignesEconomie, type ProduitEco, type ReglagesEco, resumeEconomie } from '../rentabilite/economie';
 
@@ -134,7 +135,13 @@ const economieLignes: Tache = async (ctx: ContexteTache): Promise<ResultatTache>
   const tout = resumeEconomie(lignes);
   const parProduit = agreger(ventes, contributions, 'produit');
   const faibles = sousRentables(parProduit);
+  // Transport sortant du mois : coût réel des étiquettes (cron livraisons), commandes payées du mois ; caisse hors champ.
+  const transportMois = transportSortant(payees.filter((o: any) => String(o.jour).startsWith(mois) && o.canal !== 'caisse').map((o: any) => {
+    const k = coutsPar.get(String(o.id)) || {};
+    return { delivery_mode: k.delivery_mode ?? null, transport_cost_real: nombre(k.transport_cost_real) };
+  }));
   const faits: FaitNouveau[] = [
+    { domaine: 'charges', cle: 'charges.transport_sortant.mois', valeur: transportMois.valeur, periodeDebut: mois + '-01', periodeFin: auj, detail: transportMois.detail },
     { domaine: 'rentabilite', cle: 'resultat.contribution.mois', periodeDebut: mois + '-01', periodeFin: auj,
       valeur: !duMois.commandes ? reel(0, 'S06 : aucune commande payée ce mois', 'B')
         : !duMois.manquantes ? (duMois.estimees ? estime(duMois.contributionMinor, 'S06 contribution avant acquisition') : reel(duMois.contributionMinor, 'S06 contribution avant acquisition', 'B'))

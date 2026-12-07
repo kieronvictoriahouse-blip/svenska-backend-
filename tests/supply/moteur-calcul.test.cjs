@@ -192,6 +192,29 @@ test('S01 en euros : capital par âge, dormant, péremption de PIE chiffrée, la
   assert.deepEqual(val.lancementsEpuises(ec, 14, '2026-11-15'), [], 'lancement plus ancien que la fenêtre : ignoré');
 });
 
+test('§ 5 (7/12) : un lancement vite épuisé est une opportunité, même avec peu de ventes historiques', () => {
+  const a = (id, extra = {}) => ({ id, pack: 6, cout_achat: 2, marge_unit: 1.5, prevision: { moyenne_horizon: 0.8, vmr: 1 }, position: 0,
+    quantite: { finale: 0 }, unites_90j: 2, cree_le: '2026-11-20', ...extra });
+  const l = cand.lancementsDuFait({ produits: [
+    { product_id: 'k1', quantite: 10, joursExposes: 3, plancherJour: 3.33 },
+    { product_id: 'k2', quantite: 12, joursExposes: 2, plancherJour: 6 },
+    { product_id: 'x', quantite: 0 }, null, 'texte',
+  ] });
+  assert.deepEqual(Array.from(l.keys()), ['k1', 'k2'], 'entrées invalides ignorées');
+  const c = cand.candidatsSupply([a('k1'), a('k2', { position: 4 }), a('n1'), a('n2', { quantite: { finale: 6 } })], AUJ, undefined, l);
+  const k1 = c.find(x => x.id === 'k1');
+  assert.equal(k1.enveloppe, 'croissance', 'opportunité, pas test, malgré 2 ventes en 90 j et un produit de 17 jours');
+  assert.equal(k1.opportunite, 'lancement_epuise');
+  assert.equal(k1.qteMax, 12, 'au moins le premier lot (10), au conditionnement de 6 près');
+  assert.equal(k1.moyenne, 10, 'demande plancher = le premier lot, pas la moyenne de 90 jours');
+  assert.equal(c.find(x => x.id === 'k2'), undefined, 'encore en stock et PIE ne recommande rien : pas candidat');
+  assert.equal(c.find(x => x.id === 'n1'), undefined, 'produit ordinaire sans recommandation PIE : inchangé');
+  assert.equal(c.find(x => x.id === 'n2').enveloppe, 'tests', 'nouveauté ordinaire : toujours en tests');
+  assert.deepEqual(cand.lancementsDuFait(null), new Map());
+  const p = bud.proposer(c, 100, bud.REPARTITION_DEFAUT, 0);
+  assert.ok(p.choix.some(x => x.id === 'k1' && x.enveloppe === 'croissance'), 'retenu dans l’enveloppe croissance');
+});
+
 test('contre-audit Growth (6/12) : réassort sur 3 jours de vente, budget jamais dépassé au centime, semaines exposées', () => {
   // 7 : une seule commande de 6 unités (1 jour de vente) n'est pas une demande prouvée.
   assert.equal(cand.enveloppeDe({ unites_90j: 6, cree_le: '2026-01-01' }, AUJ, 1), 'croissance');

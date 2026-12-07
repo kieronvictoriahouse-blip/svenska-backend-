@@ -139,7 +139,8 @@ const scenariosDemande: Tache = async (ctx) => {
       periodeFin: res.aujourdhui, detail: { unites_sans_cout: peremption.total.unitesSansCout, couverture_dluo: peremption.couvertureDluo,
         unites_avec_dluo: peremption.unitesAvecDluo, unites_stock: peremption.unitesStock, produits: peremption.liste.slice(0, 20) } },
     mesure('stock', 'stock.lancements_epuises', lancements.length, 'S01 écoulement des lots', 'B',
-      { produits: lancements.slice(0, 20).map(l => ({ ...l, nom: noms.get(l.product_id) || null })) }, res.aujourdhui),
+      // Liste reprise par les propositions d'achat (S03) : 60 au plus, les plus fortes demandes plancher d'abord.
+      { produits: lancements.slice(0, 60).map(l => ({ ...l, nom: noms.get(l.product_id) || null })) }, res.aujourdhui),
   ], ctx.maintenant);
   return { statut: 'ok', compteurs };
 };

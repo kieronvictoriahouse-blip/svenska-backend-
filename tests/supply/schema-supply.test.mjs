@@ -47,12 +47,13 @@ const DERIVEES = ['disponibilite', 'ecoulement_lots', 'scenarios_demande', 'mouv
   'compta_lignes'];
 const HISTORIQUES = ['erreurs_prevision', 'tresorerie_instantanes', 'depenses', 'propositions_achat', 'proposition_lignes',
   'prix_fournisseurs', 'duree_vie_produits', 'tournees', 'tarifs_transport', 'acheteurs', 'jetons_acheteur', 'saisies_terrain',
-  'hypotheses_fiscales', 'simulations', 'rapports', 'questions', 'decisions_opportunites', 'imports_fichiers', 'banque_lignes'];
+  'hypotheses_fiscales', 'simulations', 'rapports', 'questions', 'decisions_opportunites', 'imports_fichiers', 'banque_lignes',
+  'odoo_agregats'];
 const VUES = ['v_receipts_v1', 'v_availability_v1', 'v_demand_v1', 'v_product_economics_v1', 'v_replenishment_v1',
   'v_bloc_matin_v1', 'v_decisions_opportunites_v1'];
 const MIGRATIONS = ['300_supply_socle.sql', '301_supply_publication.sql', '302_supply_disponibilite.sql',
   '303_supply_finance.sql', '307_supply_achats.sql', '309_supply_direction.sql', '312_supply_banque_compta.sql',
-  '313_supply_inkop_kvitton.sql'];
+  '313_supply_inkop_kvitton.sql', '314_supply_odoo_agregats.sql'];
 const impTs = chargerTs('src/lib/supply/finance/import.ts', doublures);
 
 test('Supply 300–309 : schéma privé, contraintes, journal de publication, contrats, retour arrière', async t => {
@@ -417,6 +418,24 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     assert.deepEqual(ecrites, ['lotfrais01', 'lotprix001']);
   });
 
+  await t.test('314 : agrégats Odoo, des sommes seulement, clés contrôlées, reste dû jamais négatif, remplacés sans suppression', async () => {
+    const ins = (cle, m, au = '2026-12-06', lib = null) => db.query(
+      `INSERT INTO supply.odoo_agregats (boutique_id, cle, montant_minor, au, libelle) VALUES ('sc', $1, $2, $3, $4)
+       ON CONFLICT (boutique_id, cle) DO UPDATE SET montant_minor = EXCLUDED.montant_minor, au = EXCLUDED.au, recu_le = now()`, [cle, m, au, lib]);
+    await ins('banque.solde', 123456);
+    await ins('charges:2026-11:646000', 5000, '2026-11-30', 'Cotisations exploitant');
+    await ins('charges:2026-12:6226', -1250);
+    await ins('achat_reste:PO-2026-031', 0);
+    await ins('banque.solde', 120000, '2026-12-07');
+    assert.deepEqual(await valeur(db, `SELECT montant_minor::int AS m, au::text AS au FROM supply.odoo_agregats WHERE cle = 'banque.solde'`), { m: 120000, au: '2026-12-07' });
+    for (const cle of ['banque.lignes', 'charges:2026-13:646000', 'charges:2026-12:512000', 'achat_reste:x', 'achat_reste:PO 1', 'iban:FR76']) {
+      await assert.rejects(ins(cle, 1), /check constraint/, 'clé refusée : ' + cle);
+    }
+    await assert.rejects(ins('achat_reste:PO-2026-032', -1), /odoo_agregats_reste_positif/);
+    await assert.rejects(ins('charges:2026-12:627', 1, '2026-12-06', 'x'.repeat(81)), /check constraint/);
+    await assert.rejects(ins('banque.solde', 100000000000), /check constraint/);
+    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM supply.odoo_agregats`)).n, 4);
+  });
   await t.test('rejouables, puis retour arrière propre qui laisse products intact', async () => {
     // Base passée par une version antérieure de 309 (contre-audit N6) et une règle corrigée plus tard par le titulaire.
     await db.query(`UPDATE supply.hypotheses_fiscales SET valeur = 188700, verifiee_le = '2026-12-06', a_confirmer = true WHERE cle = 'micro_plafond_ventes'`);
@@ -435,6 +454,7 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     await assert.rejects(fichier(db, rollback('300_supply_socle_down.sql')), /301/, '300 refuse de partir avant 301');
     await assert.rejects(fichier(db, rollback('302_supply_disponibilite_down.sql')), /303/);
     // Les historiques bloquent le retour arrière tant qu'ils ne sont pas exportés.
+    await fichier(db, rollback('314_supply_odoo_agregats_down.sql'));
     await assert.rejects(fichier(db, rollback('313_supply_inkop_kvitton_down.sql')), /exporter/);
     await db.exec("DELETE FROM supply.saisies_terrain WHERE type IN ('frais', 'substitution', 'kvitto')");
     await fichier(db, rollback('313_supply_inkop_kvitton_down.sql'));
