@@ -1,0 +1,231 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { magasinMemoire, profils, KIERON } from './magasin-memoire.mjs';
+
+/* Lot 5 : prix groupés, catégorie, promotions produit (garde-fou de
+   rentabilité) et publication d'un article validé comme page du site.
+   Base et pont factices : on compte les écritures transmises aux routes. */
+
+const require = createRequire(import.meta.url);
+const { charger } = require('./outillage.cjs');
+const proto = charger('src/lib/mcp/protocole.ts');
+const { OUTILS } = charger('src/lib/mcp/outils/index.ts');
+const actions = charger('src/lib/mcp/actions.ts');
+const { configMcp } = charger('src/lib/mcp/config.ts');
+const mk = charger('src/lib/mcp/outils/marketing.ts');
+const oc = charger('src/lib/mcp/outils/offres-contenu.ts');
+
+process.env.NEXT_PUBLIC_FRONT_URL = 'https://boutique.exemple.test';
+const C = configMcp({ MCP_ACTIF: '1', MCP_ORIGINE: 'https://admin.exemple.test' });
+const P1 = 'f2200000-0000-4000-8000-000000000001';
+const P2 = 'f2200000-0000-4000-8000-000000000002';
+const CAT_A = 'c0000000-0000-4000-8000-00000000000a';
+const CAT_B = 'c0000000-0000-4000-8000-00000000000b';
+const BR = 'b0000000-0000-4000-8000-000000000001';
+
+function requete(lignes) {
+  const filtres = []; let lim = 1000;
+  const ch = {
+    select: () => ch, order: () => ch,
+    eq: (k, v) => { filtres.push(r => r[k] === v); return ch; },
+    in: (k, vs) => { filtres.push(r => vs.includes(r[k])); return ch; },
+    gte: (k, v) => { filtres.push(r => String(r[k]) >= String(v)); return ch; },
+    limit: (n) => { lim = n; return ch; },
+    rows: () => lignes().filter(x => filtres.every(f => f(x))).slice(0, lim).map(x => ({ ...x })),
+    maybeSingle: () => Promise.resolve({ data: ch.rows()[0] ?? null, error: null }),
+    then: (ok, ko) => Promise.resolve({ data: ch.rows(), error: null }).then(ok, ko),
+  };
+  return ch;
+}
+
+const sources = (sur = {}) => ({
+  devise: 'EUR',
+  produits: new Map([[P1, { cout: 3, lot: false, categorieId: null, fournisseurId: null }], [P2, { cout: 4, lot: false, categorieId: null, fournisseurId: null }]]),
+  reglages: { tauxCotisations: 0.124, preparationMinor: 50, autresVariablesMinor: 10, emballageCaisseMinor: null, emballageWebMinor: 20 },
+  franchiseTva: true, transport: { mondial_relay: { minor: 520, points: 12 } }, frais: { fixeMinor: 25, taux: 0.015, points: 40 },
+  plancherMinor: 400, tauxMin: null, ...sur,
+});
+
+function monde(reglages = {}, { src = sources(), brouillon = {} } = {}) {
+  const m = magasinMemoire({ reglages }); profils(m);
+  const payees = [];
+  for (let i = 0; i < 15; i++) payees.push({ id: `o${i}`, jour: '2026-12-01', canal: 'web', currency: 'EUR', shipping: 4.9, lines: [{ product_id: P1, qty: 2, price: 12 }] });
+  const tables = {
+    products: [
+      { id: P1, name_fr: 'Kanelbulle', price: 12, cost_price: 3, category_id: CAT_A, is_active: true, discount_type: null, discount_value: null, discount_start: null, discount_end: null },
+      { id: P2, name_fr: 'Daim', price: 10, cost_price: 4, category_id: CAT_A, is_active: true, discount_type: null, discount_value: null, discount_start: null, discount_end: null },
+    ],
+    categories: [{ id: CAT_A, name_fr: 'Fika', is_active: true, discount_type: null }, { id: CAT_B, name_fr: 'Noël', is_active: true, discount_type: 'percent', discount_value: 10, discount_end: '2099-12-24' }],
+    orders: payees.map(o => ({ id: o.id, delivery_mode: 'mondial_relay' })),
+    cms_pages: [],
+  };
+  const br = { id: BR, canal: 'blog', statut: 'valide', titre: 'La fika, un art de vivre', corps: 'Introduction sur la **fika**.\n\n## Les classiques\n- Kanelbulle\n- Kladdkaka\n\nVoir [la boutique](https://boutique.exemple.test/fika).', ...brouillon };
+  const ecritures = [];
+  const db = {
+    from: (t) => requete(() => tables[t] || []),
+    schema: (s) => ({ from: (t) => requete(() => (s === 'growth' && t === 'v_paid_orders' ? payees : s === 'mcp' && t === 'actions' ? Array.from(m.t.actions.values()) : [])) }),
+  };
+  const pont = {
+    async appeler(_h, appel) {
+      const methode = appel.methode || 'GET';
+      if (appel.chemin.startsWith('/api/products/') && methode === 'PUT') {
+        ecritures.push({ quoi: 'produit', id: appel.params.id, corps: appel.corps });
+        Object.assign(tables.products.find(p => p.id === appel.params.id), appel.corps);
+        return { statut: 200, json: { ok: true } };
+      }
+      if (appel.chemin === `/api/growth/redaction/${BR}` && methode === 'GET') return { statut: 200, json: { ...br } };
+      if (appel.chemin === `/api/growth/redaction/${BR}` && methode === 'PATCH') { ecritures.push({ quoi: 'redaction', corps: appel.corps }); br.statut = appel.corps.statut; return { statut: 200, json: { ok: true } }; }
+      if (appel.chemin === '/api/pages' && methode === 'POST') { ecritures.push({ quoi: 'page', corps: appel.corps }); tables.cms_pages.push(appel.corps); return { statut: 200, json: { page: appel.corps } }; }
+      return { statut: 404, json: {} };
+    },
+  };
+  mk.dependances.sourcesRentabilite = async () => src;
+  return { m, tables, ecritures, db, pont, br };
+}
+
+function acteur(m, niveau, domaines) {
+  const p = m.t.profils.get(KIERON);
+  return { userId: KIERON, libelle: p.libelle, emailMasque: null, clientId: 'c-k', assistant: 'claude', niveau, domaines: new Set(domaines || p.domaines), outilsInterdits: new Set(), natureJeton: 'acces' };
+}
+async function appel(w, a, name, args) {
+  const reglages = await w.m.reglages();
+  const env = { acteur: a, outils: OUTILS, desactives: new Set(), arret: false, limiteOctets: 60000, contexte: { magasin: w.m, config: C, reglages, pont: w.pont, maintenant: new Date(), db: w.db } };
+  return (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, env)).result;
+}
+async function confirmer(w, d, canal = 'back_office') {
+  return actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: acteur(w.m, 3), canal, pontPour: () => w.pont, db: w.db });
+}
+const jour = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+
+test('prix groupés : une action, back-office seulement, tous les prix appliqués', async () => {
+  const w = monde({ 'execution.active': true, 'actions.produit.prix_groupe.conversation': true });
+  const r = await appel(w, acteur(w.m, 3), 'produits_preparer_prix_groupes', { lignes: [{ produit_id: P1, nouveau_prix_eur: 12.9 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], motif: 'Arrondi en .90' });
+  assert.equal(r.isError, false, r.content[0].text);
+  const d = r.structuredContent.donnees;
+  assert.equal((await confirmer(w, d, 'conversation')).ok, false);
+  const ok = await confirmer(w, d);
+  assert.equal(ok.ok, true, ok.raison);
+  assert.deepEqual(w.tables.products.map(p => p.price), [12.9, 9.9]);
+});
+
+test('prix groupés : sous le coût, variation > 50 %, doublon refusés ; un prix changé entre-temps bloque tout', async () => {
+  const w = monde({ 'execution.active': true });
+  for (const [lignes, motif] of [
+    [[{ produit_id: P1, nouveau_prix_eur: 2.5 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], /coût/],
+    [[{ produit_id: P1, nouveau_prix_eur: 25 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], /50 %/],
+    [[{ produit_id: P1, nouveau_prix_eur: 12.9 }, { produit_id: P1, nouveau_prix_eur: 11.9 }], /deux fois/],
+  ]) {
+    const r = await appel(w, acteur(w.m, 3), 'produits_preparer_prix_groupes', { lignes, motif: 'Essai' });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, motif);
+  }
+  const r = await appel(w, acteur(w.m, 3), 'produits_preparer_prix_groupes', { lignes: [{ produit_id: P1, nouveau_prix_eur: 12.9 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], motif: 'Essai' });
+  w.tables.products[1].price = 10.5;
+  const ko = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(ok(ko), false);
+  assert.equal(w.ecritures.length, 0, 'aucun prix modifié');
+  function ok(x) { return x.ok; }
+});
+
+test('prix groupés : sans la portée finance, le coût n’est jamais dit', async () => {
+  const w = monde();
+  const r = await appel(w, acteur(w.m, 3, ['catalogue']), 'produits_preparer_prix_groupes', { lignes: [{ produit_id: P1, nouveau_prix_eur: 2.5 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], motif: 'Essai' });
+  assert.equal(r.isError, true);
+  assert.ok(!/3\.00/.test(r.content[0].text));
+});
+
+test('catégorie : la remise de la catégorie cible est annoncée ; confirmable en conversation si autorisé', async () => {
+  const w = monde({ 'execution.active': true, 'actions.produit.categorie.conversation': true });
+  const r = await appel(w, acteur(w.m, 3), 'produit_preparer_categorie', { produit_id: P1, categorie_id: CAT_B });
+  assert.equal(r.isError, false, r.content[0].text);
+  assert.ok(r.structuredContent.donnees.consequences.some(c => /Remise de catégorie en cours/.test(c)));
+  const ok = await confirmer(w, r.structuredContent.donnees, 'conversation');
+  assert.equal(ok.ok, true, ok.raison);
+  assert.equal(w.tables.products[0].category_id, CAT_B);
+});
+
+test('promotion produit : garde-fou rejoué, remise posée, back-office seulement', async () => {
+  const w = monde({ 'execution.active': true });
+  const r = await appel(w, acteur(w.m, 3), 'produits_preparer_promotion', { produits: [P1], pourcentage: 10, du: jour(0), au: jour(14), motif: 'Semaine de la fika' });
+  assert.equal(r.isError, false, r.content[0].text);
+  assert.equal(r.structuredContent.donnees.garde_fou.simulees, 15);
+  assert.equal((await confirmer(w, r.structuredContent.donnees, 'conversation')).ok, false);
+  const ok = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(ok.ok, true, ok.raison);
+  assert.equal(w.tables.products[0].discount_value, 10);
+  assert.equal(w.tables.products[0].discount_type, 'percent');
+});
+
+test('promotion produit : refus sous le coût, coût inconnu, remise déjà en cours, plancher non fixé, trop peu de commandes', async () => {
+  const base = { produits: [P1], pourcentage: 10, du: jour(0), au: jour(14), motif: 'Essai' };
+  const cas = [
+    [() => { const w = monde(); w.tables.products[1].cost_price = 8; return w; }, { ...base, pourcentage: 50, produits: [P2] }, /sous le coût/],
+    [() => { const w = monde(); w.tables.products[0].cost_price = null; return w; }, base, /coût d’achat inconnu/],
+    [() => { const w = monde(); Object.assign(w.tables.products[0], { discount_type: 'percent', discount_value: 5, discount_end: jour(3) }); return w; }, base, /déjà en cours/],
+    [() => { const w = monde(); w.tables.products[0].category_id = CAT_B; return w; }, base, /catégorie/],
+    [() => monde({}, { src: sources({ plancherMinor: null }) }), base, /plancher/],
+    [() => monde(), { ...base, produits: [P2] }, /trop peu/],
+    [() => monde(), { ...base, au: jour(60) }, /45 jours/],
+  ];
+  for (const [creer, args, motif] of cas) {
+    const w = creer();
+    const r = await appel(w, acteur(w.m, 3), 'produits_preparer_promotion', args);
+    assert.equal(r.isError, true, JSON.stringify(args));
+    assert.match(r.content[0].text, motif);
+    assert.equal(w.m.t.actions.size, 0);
+  }
+});
+
+test('article : mise en page en sections, liens et gras retirés, texte jamais en HTML', () => {
+  const b = oc.blocsArticle('Intro **gras** et [lien](https://x.test).\n\n## Partie 1\n- a\n- b\n\n### Partie 2\nFin.');
+  assert.equal(b.length, 3);
+  assert.equal(b[0].body_fr, 'Intro gras et lien.');
+  assert.equal(b[1].title_fr, 'Partie 1');
+  assert.equal(b[1].body_fr, '• a\n• b');
+  assert.equal(b[2].title_fr, 'Partie 2');
+});
+
+test('publication : article validé → page hors menu puis brouillon « publié », back-office seulement', async () => {
+  const w = monde({ 'execution.active': true });
+  const r = await appel(w, acteur(w.m, 3), 'redaction_preparer_publication', { brouillon_id: BR, adresse: 'fika-art-de-vivre' });
+  assert.equal(r.isError, false, r.content[0].text);
+  assert.equal(w.ecritures.length, 0, 'rien publié à la préparation');
+  assert.equal((await confirmer(w, r.structuredContent.donnees, 'conversation')).ok, false);
+  const ok = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(ok.ok, true, ok.raison);
+  const page = w.tables.cms_pages[0];
+  assert.equal(page.slug, 'fika-art-de-vivre');
+  assert.equal(page.show_in_nav, false);
+  assert.equal(page.blocks[1].title_fr, 'Les classiques');
+  assert.equal(w.br.statut, 'publie');
+});
+
+test('publication : refusée si non validé, autre canal, lien externe, adresse prise ou texte changé', async () => {
+  const cas = [
+    [{ statut: 'brouillon' }, /validé/],
+    [{ canal: 'instagram' }, /blog/],
+    [{ corps: 'Voir https://concurrent.test/promo pour comparer.' }, /lien|Lien/],
+  ];
+  for (const [b, motif] of cas) {
+    const w = monde({ 'execution.active': true }, { brouillon: b });
+    const r = await appel(w, acteur(w.m, 3), 'redaction_preparer_publication', { brouillon_id: BR, adresse: 'article-test' });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, motif);
+  }
+  const w = monde({ 'execution.active': true });
+  w.tables.cms_pages.push({ slug: 'article-test' });
+  assert.match((await appel(w, acteur(w.m, 3), 'redaction_preparer_publication', { brouillon_id: BR, adresse: 'article-test' })).content[0].text, /déjà/);
+  const w2 = monde({ 'execution.active': true });
+  const r = await appel(w2, acteur(w2.m, 3), 'redaction_preparer_publication', { brouillon_id: BR, adresse: 'article-ok' });
+  w2.br.corps += '\nAjout après validation.';
+  assert.equal((await confirmer(w2, r.structuredContent.donnees)).ok, false);
+  assert.equal(w2.tables.cms_pages.length, 0);
+});
+
+test('aucun type du lot 5 n’est délégable', () => {
+  for (const t of ['produit.prix_groupe', 'produit.categorie', 'produit.promotion', 'redaction.publication']) {
+    assert.ok(actions.typeAction(t), t);
+    assert.equal(actions.typeAction(t).delegation, undefined, t);
+  }
+});

@@ -12,6 +12,7 @@ import { outilsFinance } from './finance';
 import { outilsInfra } from './infra';
 import { outilsMarche } from './marche';
 import { outilsMarketing } from './marketing';
+import { outilsOffresContenu } from './offres-contenu';
 import { outilsServiceClient } from './service-client';
 import { outilsStocks } from './stocks';
 
@@ -21,7 +22,7 @@ import { outilsStocks } from './stocks';
    d'entrée ouvert (propriétés inconnues, texte ou liste sans borne). */
 
 export const OUTILS: readonly Outil[] = [
-  ...outilsDirection, ...outilsCommandes, ...outilsServiceClient, ...outilsCatalogue, ...outilsStocks, ...outilsAchats,
+  ...outilsDirection, ...outilsCommandes, ...outilsServiceClient, ...outilsCatalogue, ...outilsOffresContenu, ...outilsStocks, ...outilsAchats,
   ...outilsFinance, ...outilsCroissance, ...outilsMarketing, ...outilsMarche, ...outilsConversion, ...outilsInfra, ...outilsActions, ...outilsAgent,
 ];
 

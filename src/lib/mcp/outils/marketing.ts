@@ -233,8 +233,30 @@ type VerdictCode = { accepte: boolean; raison: string; compte: { simulees: numbe
 const MIN_COMMANDES = 10;
 const PART_SOUS_MAX = 0.2;
 
+type LigneOffre = { productId: string; quantite: number; prixUnitaireMinor: number };
+/** Transforme une commande passée en commande « avec l'offre » ; null = commande non concernée. */
+export type AppliquerOffre = (c: { lignes: LigneOffre[]; portMinor: number; sousTotalMinor: number }) => { lignes: LigneOffre[]; portMinor: number } | null;
+
 /** Rejoue le code sur les commandes web payées des 90 derniers jours éligibles (minimum atteint), avec le garde-fou Conversion. */
 export async function jugerCode(db: any, p: CodePromo, maintenant: Date): Promise<VerdictCode> {
+  const minCentimes = Math.round(p.minimum_eur * 100);
+  return rejouerOffre(db, maintenant, ({ lignes, portMinor, sousTotalMinor }) => {
+    if (sousTotalMinor < minCentimes) return null;
+    let port = portMinor, facteur = 1;
+    if (p.type === 'percent') facteur = 1 - p.valeur / 100;
+    else if (p.type === 'fixed') facteur = Math.max(0, sousTotalMinor - Math.round(p.valeur * 100)) / sousTotalMinor;
+    else port = 0;
+    return { lignes: lignes.map(l => ({ ...l, prixUnitaireMinor: Math.floor(l.prixUnitaireMinor * facteur) })), portMinor: port };
+  });
+}
+
+/**
+ * Garde-fou de rentabilité Conversion rejoué sur les commandes web payées
+ * des 90 derniers jours (200 au plus) que l'offre concerne. Refus par
+ * défaut : plancher non fixé, taxe inconnue, moins de 10 commandes
+ * concernées ou jugeables, plus de 20 % sous le plancher.
+ */
+export async function rejouerOffre(db: any, maintenant: Date, appliquer: AppliquerOffre): Promise<VerdictCode> {
   const compte = { simulees: 0, au_dessus: 0, sous_plancher: 0, couts_manquants: 0 };
   const non = (raison: string): VerdictCode => ({ accepte: false, raison, compte });
   const depuis = new Date(maintenant.getTime() - 90 * 86_400_000).toISOString().slice(0, 10);
@@ -249,20 +271,15 @@ export async function jugerCode(db: any, p: CodePromo, maintenant: Date): Promis
   }
   let s: SourcesRentabilite;
   try { s = await dependances.sourcesRentabilite(maintenant); } catch { return non('sources de coûts illisibles'); }
-  const minCentimes = Math.round(p.minimum_eur * 100);
   for (const o of web) {
-    const lignes = (Array.isArray(o.lines) ? o.lines : []).filter((l: any) => l && typeof l.product_id === 'string' && Number(l.qty) > 0)
+    const lignes: LigneOffre[] = (Array.isArray(o.lines) ? o.lines : []).filter((l: any) => l && typeof l.product_id === 'string' && Number(l.qty) > 0)
       .map((l: any) => ({ productId: l.product_id.toLowerCase(), quantite: Number(l.qty), prixUnitaireMinor: Math.round(Number(l.price) * 100) }));
-    const sous = lignes.reduce((t: number, l: any) => t + l.prixUnitaireMinor * l.quantite, 0);
-    if (!lignes.length || !(sous > 0) || sous < minCentimes) continue;
-    let port = Math.round(Number(o.shipping || 0) * 100);
-    let facteur = 1;
-    if (p.type === 'percent') facteur = 1 - p.valeur / 100;
-    else if (p.type === 'fixed') facteur = Math.max(0, sous - Math.round(p.valeur * 100)) / sous;
-    else port = 0;
-    const apres = lignes.map((l: any) => ({ ...l, prixUnitaireMinor: Math.floor(l.prixUnitaireMinor * facteur) }));
-    const total = apres.reduce((t: number, l: any) => t + l.prixUnitaireMinor * l.quantite, 0) + port;
-    const v = evaluerRentabilite({ devise: 'EUR', mode: modes.get(String(o.id)) || 'inconnu', portMinor: port, totalMinor: total, lignes: apres }, s);
+    const sous = lignes.reduce((t, l) => t + l.prixUnitaireMinor * l.quantite, 0);
+    if (!lignes.length || !(sous > 0)) continue;
+    const offre = appliquer({ lignes, portMinor: Math.round(Number(o.shipping || 0) * 100), sousTotalMinor: sous });
+    if (!offre) continue;
+    const total = offre.lignes.reduce((t, l) => t + l.prixUnitaireMinor * l.quantite, 0) + offre.portMinor;
+    const v = evaluerRentabilite({ devise: 'EUR', mode: modes.get(String(o.id)) || 'inconnu', portMinor: offre.portMinor, totalMinor: total, lignes: offre.lignes }, s);
     compte.simulees++;
     if (v.ok) compte.au_dessus++;
     else if (v.motif === 'sous_plancher' || v.motif === 'sous_taux') compte.sous_plancher++;
