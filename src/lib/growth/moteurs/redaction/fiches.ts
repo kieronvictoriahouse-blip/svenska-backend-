@@ -8,8 +8,10 @@ import type { ProduitRed } from './types';
    3 · ce qu'un acheteur doit pouvoir lire avant d'acheter une denrée
        (composition ou allergènes, règlement INCO 1169/2011, art. 14),
        ou une fiche sans photo ;
-   2 · description courte, poids absent (denrée), adresse absente ;
+   2 · description courte, adresse absente ;
    1 · traductions, photos supplémentaires, GTIN, titre long, origine.
+   Le poids n'est pas jugé ici : l'anomalie produit_sans_poids de Supply
+   le tient déjà (et, après 20261207200000, prix_unitaire_motif).
    Une fiche dont la gravité totale atteint 3 devient une proposition
    SEO (« seo.fiche_incomplete ») : rien n'est corrigé automatiquement.
    ═══════════════════════════════════════════════════════════════ */
@@ -17,10 +19,12 @@ import type { ProduitRed } from './types';
 export type Defaut = { code: string; gravite: 1 | 2 | 3 };
 
 const len = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim().length;
-const NON_ALIMENTAIRE = /serviette|bougie|nappe|textile|vaisselle|d[ée]coration|torchon|mug|tasse|livre|carte cadeau/i;
 
-/** Denrée alimentaire : ni objet de maison (nom ou tags), ni carte cadeau. */
-export const estDenree = (p: ProduitRed) => !NON_ALIMENTAIRE.test(`${p.name_fr || ''} ${(p.tags || []).join(' ')}`);
+/** Rayons « maison » : même règle que le front (scripts/lib/produits.js, HOME_CATS / isHome). */
+export const RAYONS_MAISON = ['art-de-la-table', 'maison-deco'];
+
+/** Denrée alimentaire : tout produit hors des rayons « maison » (règle unique du front). */
+export const estDenree = (p: ProduitRed) => !RAYONS_MAISON.includes(String(p.categorie || ''));
 
 export function auditerFiche(p: ProduitRed, descMin: number): Defaut[] {
   if (p.is_active === false) return [];
@@ -30,7 +34,6 @@ export function auditerFiche(p: ProduitRed, descMin: number): Defaut[] {
   if (!p.image_url) d.push({ code: 'photo_absente', gravite: 3 });
   if (denree && !lot && len(p.ingredients_fr) === 0 && len(p.allergens_fr) === 0) d.push({ code: 'composition_absente', gravite: 3 });
   if (len(p.desc_fr) < descMin) d.push({ code: 'description_courte', gravite: 2 });
-  if (denree && !lot && len(p.weight) === 0) d.push({ code: 'poids_absent', gravite: 2 });
   if (!p.slug) d.push({ code: 'adresse_absente', gravite: 2 });
   if (len(p.desc_en) === 0) d.push({ code: 'traduction_en_absente', gravite: 1 });
   if (len(p.desc_sv) === 0) d.push({ code: 'traduction_sv_absente', gravite: 1 });

@@ -52,7 +52,7 @@ export function brouillonBlog(c: Creneau, produits: ProduitRed[], ev: EvenementC
   const intro = c.theme === 'evenement' && ev
     ? `${ev.name_fr} approche. ${phrase(ev.content_angles?.[0] || '')} Voici quelques idées venues de Suède, à retrouver dans la boutique.`
     : c.theme === 'recherche'
-      ? `Vous êtes nombreux à chercher « ${c.sujet_ref} ». Voici ce qu’il faut savoir, et ce que vous trouverez chez Swedish Cravings.`
+      ? `Vous cherchez « ${c.sujet_ref} » ? Voici ce qu’il faut savoir, et ce que vous trouverez chez Swedish Cravings.`
       : `Une sélection de la boutique, avec ce qu’il faut savoir pour bien la choisir.`;
   const corps = [
     `# ${c.titre}`, '', phrase(intro), '',
@@ -114,23 +114,4 @@ export function brouillonFiche(p: ProduitRed): Brouillon | null {
     titre: couper(`Description : ${propre(p.name_fr)}`, 200), corps: couper(corps, 2000), langue: 'fr', prevu_le: null,
     meta: { produit: p.id, slug: p.slug, actuelle: propre(p.desc_fr).slice(0, 2000), longueur_actuelle: propre(p.desc_fr).length },
   };
-}
-
-/** Titre et description de page (≤ 60 et ≤ 155 caractères) pour une page peu cliquée. */
-export function propositionSnippet(p: ProduitRed): { title: string; description: string } {
-  const poids = p.weight && !estLot(p) ? ` ${propre(p.weight)}` : '';
-  const title = couper(`${nomCourt(p)}${poids} | Swedish Cravings`, 60);
-  const base = propre(p.subtitle_fr) || propre(p.desc_fr);
-  const description = couper(`${base ? phrase(base) + ' ' : ''}Épicerie suédoise en ligne, livraison en France.`, 155);
-  return { title, description };
-}
-
-/** Titre Merchant : marque, nom, format, origine saisie ; 150 caractères au plus. Rien d'inventé. */
-export function titreMerchant(p: ProduitRed): string {
-  const marque = propre(p.manufacturer);
-  const nom = propre(p.name_fr);
-  const debut = marque && !nom.toLowerCase().includes(marque.toLowerCase()) ? `${marque} ${nom}` : nom;
-  const poids = p.weight && !estLot(p) ? ` – ${propre(p.weight)}` : '';
-  const origine = p.origin_fr && !estLot(p) ? ` – ${propre(p.origin_fr)}` : '';
-  return couper(`${debut}${poids}${origine}`, 150);
 }

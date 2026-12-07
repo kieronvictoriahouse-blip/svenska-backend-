@@ -9,9 +9,12 @@
    envoi de message.
    ═══════════════════════════════════════════════════════════════ */
 
+type Ventes = { commandes: number; total_eur: number; web?: { commandes: number; total_eur: number }; caisse?: { commandes: number; total_eur: number } };
+
 export type DonneesRapport = {
   jour: string;
-  ventes: { hier: { commandes: number; total_eur: number } | null; sept_jours: { commandes: number; total_eur: number } | null };
+  /** Commandes payées, web et caisse, remboursements non déduits : le périmètre est écrit avec les chiffres. */
+  ventes: { hier: Ventes | null; sept_jours: Ventes | null; perimetre?: string };
   opportunites: Array<{ engine: string; nouvelles: number; ouvertes: number }>;
   actions_en_attente: number | null;
   brouillons: Array<{ canal: string; a_relire: number }>;

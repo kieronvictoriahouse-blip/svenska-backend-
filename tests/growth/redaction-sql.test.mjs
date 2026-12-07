@@ -28,10 +28,9 @@ test('six tâches sur des moteurs déclarés, maillage le lundi', async () => {
 });
 
 test('réglages lisibles par le code', async () => {
-  const v = Object.fromEntries((await db.query(`SELECT key, value FROM growth.settings WHERE boutique_id = 'sc'
-    AND key IN ('red.horizon_jours','red.avance_jours','red.rythme','red.brouillons_max','red.repos_produit_jours','red.gamme','red.site',
-                'seo.fiche_desc_min','seo.fiches_brouillons_max','seo.maillage_liens_min','seo.maillage_pages_max')`)).rows.map(r => [r.key, r.value]));
-  assert.equal(Object.keys(v).length, 11);
+  const v = Object.fromEntries((await db.query(`SELECT key, value FROM growth.settings WHERE boutique_id = 'sc' AND key LIKE 'red.%'`)).rows.map(r => [r.key, r.value]));
+  assert.equal(Object.keys(v).length, 12);
+  assert.equal(v['red.fiches_propositions_max'], 20);
   assert.equal(v['red.horizon_jours'], 42);
   assert.deepEqual(v['red.rythme'], { blog: [4], instagram: [2, 5], facebook: [3] });
   assert.equal(v['red.gamme'], 'haiku');
@@ -86,9 +85,16 @@ test('ré-exécutable : réglage du titulaire et données gardés', async () => 
 });
 
 test('retour arrière puis réapplication', async () => {
+  // Propositions ouvertes des types de 123 : fermées par le retour arrière ; les autres, intactes.
+  await db.exec(`INSERT INTO growth.opportunities (boutique_id, engine, type, subject_type, dedupe_key, title) VALUES
+    ('sc', 'SEO', 'seo.fiche_incomplete', 'product', 'seo.fiche_incomplete:x', 'Fiche à compléter'),
+    ('sc', 'SEO', 'seo.maillage_faible', 'page', 'seo.maillage_faible:/produit/x', 'Fiche peu liée'),
+    ('sc', 'SEO', 'seo.indexation', 'page', 'seo.indexation:x', 'Page non indexée')`);
   await db.exec(bas);
+  const st = Object.fromEntries((await db.query(`SELECT type, status FROM growth.opportunities WHERE dedupe_key IN ('seo.fiche_incomplete:x', 'seo.maillage_faible:/produit/x', 'seo.indexation:x')`)).rows.map(r => [r.type, r.status]));
+  assert.deepEqual(st, { 'seo.fiche_incomplete': 'expired', 'seo.maillage_faible': 'expired', 'seo.indexation': 'new' });
   assert.equal(Number((await un(`SELECT count(*) AS n FROM growth.jobs WHERE code = ANY($1)`, [TACHES])).n), 0);
-  assert.equal(Number((await un(`SELECT count(*) AS n FROM growth.settings WHERE key LIKE 'red.%' OR key IN ('seo.fiche_desc_min','seo.fiches_brouillons_max','seo.maillage_liens_min','seo.maillage_pages_max')`)).n), 0);
+  assert.equal(Number((await un(`SELECT count(*) AS n FROM growth.settings WHERE key LIKE 'red.%'`)).n), 0);
   assert.equal((await un(`SELECT to_regclass('growth.brouillons') AS t`)).t, null);
   // Les réglages et tâches SEO de 120 ne sont pas touchés.
   assert.equal(Number((await un(`SELECT count(*) AS n FROM growth.jobs WHERE code IN ('seo.detecteurs', 'shp.diagnostics')`)).n), 2);

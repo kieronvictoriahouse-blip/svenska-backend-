@@ -58,6 +58,10 @@ export default function RedactionCroissancePage() {
   const nb = (n: any, d = 0) => (n === null || n === undefined ? '—' : Number(n).toLocaleString(loc, { maximumFractionDigits: d }));
   const eur = (n: any) => (n === null || n === undefined ? '—' : (Number(n) || 0).toLocaleString(loc, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €');
   const usd = (n: any) => (n === null || n === undefined ? '—' : (Number(n) || 0).toLocaleString(loc, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $');
+  // Répartition web / caisse (rapports écrits avant la séparation : rien d'affiché).
+  const parCanal = (v: any) => (v?.web && v?.caisse
+    ? ` · ${t('web')} ${nb(v.web.commandes)} (${eur(v.web.total_eur)}) · ${t('caisse')} ${nb(v.caisse.commandes)} (${eur(v.caisse.total_eur)})`
+    : '');
   const jour = (d?: string | null) => (d ? new Date(String(d).slice(0, 10) + 'T12:00:00Z').toLocaleDateString(loc, { timeZone: 'UTC', weekday: 'short', day: '2-digit', month: '2-digit' }) : '—');
   const quand = (d?: string | null) => (d ? new Date(d).toLocaleString(loc, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : t('jamais'));
   const tt = (cle: string) => (cle in TRED ? t(cle as Cle) : cle);
@@ -151,12 +155,12 @@ export default function RedactionCroissancePage() {
                 <div className="rd-tuile">
                   <div className="rd-l">{t('ventesHier')}</div>
                   <div className="rd-v">{nb(rap.ventes?.hier?.commandes)} <span style={{ fontSize: 12, fontWeight: 500 }}>{t('commandes')}</span></div>
-                  <div className="rd-s">{eur(rap.ventes?.hier?.total_eur)} · {t('horsEur')}</div>
+                  <div className="rd-s">{eur(rap.ventes?.hier?.total_eur)}{parCanal(rap.ventes?.hier)}</div>
                 </div>
                 <div className="rd-tuile">
                   <div className="rd-l">{t('ventes7')}</div>
                   <div className="rd-v">{nb(rap.ventes?.sept_jours?.commandes)} <span style={{ fontSize: 12, fontWeight: 500 }}>{t('commandes')}</span></div>
-                  <div className="rd-s">{eur(rap.ventes?.sept_jours?.total_eur)}</div>
+                  <div className="rd-s">{eur(rap.ventes?.sept_jours?.total_eur)}{parCanal(rap.ventes?.sept_jours)}</div>
                 </div>
                 <div className="rd-tuile">
                   <div className="rd-l">{t('propositions')}</div>
@@ -169,6 +173,7 @@ export default function RedactionCroissancePage() {
                   <div className="rd-s">{rap.actions_en_attente ? `${nb(rap.actions_en_attente)} ${t('actionsAttente')}` : '—'}</div>
                 </div>
               </div>
+              {rap.ventes && <div className="rd-note" style={{ borderTop: `1px solid ${T.borderFaint}`, fontSize: 11.5, color: T.text2b }}>{t('perimetre')}</div>}
               <div className="rd-note" style={{ borderTop: `1px solid ${T.borderFaint}` }}>
                 <strong>{t('alertes')} : </strong>
                 {(rap.alertes || []).length ? <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>{rap.alertes.map((a: string) => <li key={a}>{a}</li>)}</ul> : t('aucuneAlerte')}

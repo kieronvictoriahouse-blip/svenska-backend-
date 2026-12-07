@@ -19,13 +19,25 @@ import type { Brouillon, Creneau, EvenementCal, ProduitRed, SujetRecherche } fro
 export const CHAMPS_PRODUIT = [
   'id', 'slug', 'name_fr', 'name_en', 'name_sv', 'subtitle_fr', 'desc_fr', 'desc_en', 'desc_sv', 'weight', 'origin_fr',
   'manufacturer', 'image_url', 'extra_images', 'tags', 'is_active', 'is_new', 'is_bestseller', 'stock', 'track_stock',
-  'usage_fr', 'ingredients_fr', 'allergens_fr', 'storage_fr', 'ean', 'bundle_items', 'category_id',
+  'usage_fr', 'ingredients_fr', 'allergens_fr', 'storage_fr', 'ean', 'bundle_items', 'category_id', 'categories(slug)',
 ].join(', ');
 
 export async function chargerProduits(boutique: string): Promise<ProduitRed[]> {
   const lignes = await toutLire<any>((de, a) => supabaseAdmin.from('products').select(CHAMPS_PRODUIT)
     .eq('boutique_id', boutique).order('id').range(de, a), 'produits');
-  return lignes.map(p => ({ ...p, id: String(p.id), tags: Array.isArray(p.tags) ? p.tags.map(String) : [] }));
+  return lignes.map(({ categories, ...p }) => ({
+    ...p, id: String(p.id), tags: Array.isArray(p.tags) ? p.tags.map(String) : [], categorie: categories?.slug ?? null,
+  }));
+}
+
+/** Sources publiques dont une recherche peut devenir un titre d'article : jamais une demande de client. */
+export const SOURCES_PUBLIQUES = ['gsc', 'trends_manuel', 'trends_api'];
+
+/** Une proposition MIE ne nourrit un article que si toutes ses sources de demande sont publiques. */
+export function sourcesPubliques(signals: any): boolean {
+  const par = signals?.demande?.par_source;
+  const cles = par && typeof par === 'object' ? Object.keys(par) : [];
+  return cles.length > 0 && cles.every(k => SOURCES_PUBLIQUES.includes(k));
 }
 
 /** Angles de contenu : chaînes, ou objets { titre | angle | sujet } ramenés à leur texte. */
@@ -59,6 +71,7 @@ export async function chargerRecherches(boutique: string): Promise<SujetRecherch
   const vus = new Set<string>();
   const out: SujetRecherche[] = [];
   for (const o of lignes || []) {
+    if (!sourcesPubliques(o.signals)) continue; // suggestions, alertes, paniers : jamais dans un titre public
     const requete = String(o.signals?.sujet || o.subject_ref || '').replace(/\s+/g, ' ').trim().slice(0, 120);
     if (!requete || vus.has(requete.toLowerCase())) continue;
     vus.add(requete.toLowerCase());
@@ -137,6 +150,12 @@ export async function lierBrouillon(boutique: string, creneauId: string, brouill
     .eq('boutique_id', boutique).eq('id', creneauId).eq('statut', 'prevu'), 'calendrier éditorial');
 }
 
+/** Annule un créneau encore prévu (plus rien de présentable à mettre en avant). */
+export async function annulerCreneau(boutique: string, creneauId: string): Promise<void> {
+  verifier(await growthDb().from('calendrier_editorial').update({ statut: 'annule', updated_at: new Date().toISOString() })
+    .eq('boutique_id', boutique).eq('id', creneauId).eq('statut', 'prevu'), 'calendrier éditorial');
+}
+
 export type OpportuniteOuverte = { id: string; engine: string; type: string; subject_type: string; subject_ref: string | null; title: string; signals: Record<string, any> };
 
 /** Propositions ouvertes des types donnés, les plus prioritaires d'abord. */
@@ -152,17 +171,28 @@ export async function chargerOpportunites(boutique: string, types: string[], max
 
 /* ─── Rapport quotidien ───────────────────────────────────────── */
 
-const euros = (lignes: any[]) => lignes.filter(l => String(l.currency || 'eur').toLowerCase() === 'eur')
-  .reduce((s, l) => s + (Number(l.total) || 0), 0);
+const euros = (lignes: any[]) => Math.round(lignes.filter(l => String(l.currency || 'eur').toLowerCase() === 'eur')
+  .reduce((s, l) => s + (Number(l.total) || 0), 0) * 100) / 100;
+
+/** Commandes payées d'une période, au total et par canal (web, caisse). */
+export function bilanVentes(lignes: any[]) {
+  const de = (canal: string) => lignes.filter(l => (l.canal === 'caisse' ? 'caisse' : 'web') === canal);
+  return {
+    commandes: lignes.length, total_eur: euros(lignes),
+    web: { commandes: de('web').length, total_eur: euros(de('web')) },
+    caisse: { commandes: de('caisse').length, total_eur: euros(de('caisse')) },
+  };
+}
+export const PERIMETRE_VENTES = 'Commandes payées (web et caisse), remboursements non déduits, montants en euros seulement.';
 
 /** Photo du jour : uniquement des tables déjà tenues, en lectures courtes (comptes, colonnes utiles). */
 export async function chargerDonneesRapport(boutique: string, jour: string, reglages: Record<string, any>): Promise<DonneesRapport> {
   const hier = ajouterJours(jour, -1);
   const db = growthDb();
   const [ventes, opps, actions, brouillons, jobs, sources, bilan] = await Promise.all([
-    toutLire<any>((de, a) => db.from('v_paid_orders').select('id, jour, total, currency').eq('boutique_id', boutique)
+    toutLire<any>((de, a) => db.from('v_paid_orders').select('id, jour, total, currency, canal').eq('boutique_id', boutique)
       .gte('jour', ajouterJours(hier, -6)).lte('jour', hier).order('id').range(de, a), 'ventes'),
-    toutLire<any>((de, a) => db.from('opportunities').select('id, engine, created_at').eq('boutique_id', boutique)
+    toutLire<any>((de, a) => db.from('opportunities').select('id, engine, detected_at').eq('boutique_id', boutique)
       .in('status', ['new', 'queued']).order('id').range(de, a), 'propositions'),
     db.from('actions').select('id', { count: 'exact', head: true }).eq('boutique_id', boutique).eq('status', 'proposed'),
     db.from('brouillons').select('canal').eq('boutique_id', boutique).eq('statut', 'brouillon').limit(2000),
@@ -176,7 +206,7 @@ export async function chargerDonneesRapport(boutique: string, jour: string, regl
   for (const o of opps) {
     const e = parEngine.get(o.engine) || { nouvelles: 0, ouvertes: 0 };
     e.ouvertes++;
-    if (Date.parse(o.created_at) >= depuis) e.nouvelles++;
+    if (Date.parse(o.detected_at) >= depuis) e.nouvelles++;
     parEngine.set(o.engine, e);
   }
   const parCanal = new Map<string, number>();
@@ -184,10 +214,7 @@ export async function chargerDonneesRapport(boutique: string, jour: string, regl
   const g = !bilan.error && bilan.data && typeof bilan.data === 'object' ? (bilan.data as any).growth : null;
   return {
     jour,
-    ventes: {
-      hier: { commandes: deHier.length, total_eur: Math.round(euros(deHier) * 100) / 100 },
-      sept_jours: { commandes: ventes.length, total_eur: Math.round(euros(ventes) * 100) / 100 },
-    },
+    ventes: { hier: bilanVentes(deHier), sept_jours: bilanVentes(ventes), perimetre: PERIMETRE_VENTES },
     opportunites: Array.from(parEngine.entries()).map(([engine, v]) => ({ engine, ...v })).sort((a, b) => a.engine.localeCompare(b.engine)),
     actions_en_attente: actions.error ? null : actions.count ?? null,
     brouillons: Array.from(parCanal.entries()).map(([canal, a_relire]) => ({ canal, a_relire })).sort((a, b) => a.canal.localeCompare(b.canal)),

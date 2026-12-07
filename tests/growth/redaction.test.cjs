@@ -111,8 +111,18 @@ test('article de blog : liens internes, aucun prix ni promesse, clé dérivée d
 
 test('lot : ni origine ni poids affichés (poids brut, composition hétérogène)', () => {
   const lot = P('a', { tags: ['box'], weight: '1,8 kg', origin_fr: 'Suède' });
-  assert.doesNotMatch(M.paragrapheProduit(lot, SITE), /Format|Origine/);
-  assert.doesNotMatch(M.titreMerchant(lot), /1,8 kg/);
+  assert.doesNotMatch(M.paragrapheProduit(lot, SITE), /Format|Origine|1,8 kg/);
+  assert.equal(M.titreMerchant, undefined, 'aucun titre Shopping concurrent de titleOf');
+  assert.equal(M.propositionSnippet, undefined, 'aucun titre de page concurrent de titreSeo');
+});
+
+test('article sur une recherche : aucune affirmation non mesurée', () => {
+  const c = { jour: '2026-12-10', canal: 'blog', theme: 'recherche', titre: 'Biscottes suédoises : le guide', evenement_code: null, produit_ids: [], angle: null, sujet_ref: 'biscottes suédoises', dedupe_key: 'cal:blog:2026-12-10' };
+  const b = M.brouillonBlog(c, [], null, SITE);
+  assert.match(b.corps, /Vous cherchez « biscottes suédoises » \?/);
+  assert.doesNotMatch(b.corps, /nombreu|beaucoup de|de plus en plus|tendance/i);
+  assert.match(b.corps, /À compléter/);
+  assert.equal(b.type, 'article_seo');
 });
 
 test('publication Instagram : lien suivi en métadonnée, « lien dans la bio », mots-dièse ≤ 10', () => {
@@ -134,22 +144,21 @@ test('description de fiche : rien d’inventé ; trop peu de matière → aucun 
   assert.equal(M.brouillonFiche({ id: 'x', name_fr: 'X' }), null);
 });
 
-test('titre et description de page dans les longueurs Google', () => {
-  const s = M.propositionSnippet(P('a', { name_fr: 'Un nom de produit fictif vraiment très long pour dépasser la limite – variante' }));
-  assert.ok(s.title.length <= 60, s.title);
-  assert.ok(s.description.length <= 155);
-  assert.ok(M.titreMerchant(P('a', { name_fr: 'x'.repeat(200) })).length <= 150);
-  assert.equal(M.titreMerchant(P('a', { manufacturer: 'Produit' })), 'Produit fictif A – 100 g – Suède', 'marque déjà dans le nom : pas répétée');
-});
-
 /* ─── Fiches ─── */
 
-test('audit de fiche : gravités et règle INCO pour les denrées seulement', () => {
+test('audit de fiche : gravités et règle INCO pour les denrées seulement (rayon, comme le front)', () => {
   const codes = (p) => F.auditerFiche(p, 250).map(d => d.code).sort();
   assert.deepEqual(codes(P('a')), []);
   assert.deepEqual(codes(P('a', { ingredients_fr: '', allergens_fr: '', desc_fr: 'Court.' })), ['composition_absente', 'description_courte']);
-  assert.deepEqual(codes(P('a', { name_fr: 'Serviette fictive', ingredients_fr: '', weight: '', origin_fr: '' })), [], 'objet : ni composition, ni poids, ni origine exigés');
-  assert.deepEqual(codes(P('a', { tags: ['box'], ingredients_fr: '', ean: '' })), [], 'lot : composition sur les fiches des produits');
+  for (const categorie of F.RAYONS_MAISON) {
+    assert.deepEqual(codes(P('a', { categorie, ingredients_fr: '', allergens_fr: '', weight: '', origin_fr: '' })), [], `${categorie} : ni composition, ni origine exigées`);
+  }
+  // Le nom ne décide pas : une denrée nommée comme un objet reste une denrée.
+  assert.deepEqual(codes(P('a', { name_fr: 'Serviette fictive', categorie: 'bonbons', ingredients_fr: '', allergens_fr: '', origin_fr: '' })), ['composition_absente', 'origine_absente']);
+  assert.equal(F.estDenree(P('a', { categorie: null })), true, 'sans rayon : traité comme denrée (règle la plus stricte)');
+  // Le poids n'est pas jugé ici (anomalie produit_sans_poids de Supply).
+  assert.deepEqual(codes(P('a', { weight: '' })), []);
+  assert.deepEqual(codes(P('a', { tags: ['box'], ingredients_fr: '', allergens_fr: '', ean: '', origin_fr: '' })), [], 'lot : composition sur les fiches des produits');
   assert.deepEqual(F.auditerFiche(P('a', { is_active: false, image_url: null }), 250), []);
   const liste = F.fichesAProposer([P('a'), P('b', { image_url: null }), P('c', { desc_fr: 'x', desc_en: '', desc_sv: '' })], 250);
   assert.deepEqual(liste.map(x => [x.produit.id, x.gravite]), [[id('b'), 3], [id('c'), 4]].sort((x, y) => y[1] - x[1]));
@@ -204,6 +213,25 @@ test('rapport : alertes et natures', () => {
   assert.deepEqual(r.natures, { ventes: 'manquant', actions_en_attente: 'reel', ia: 'reel' });
 });
 
+test('ventes du rapport : web et caisse séparés, euros seulement, périmètre écrit', () => {
+  const v = D.bilanVentes([
+    { total: 10.5, currency: 'eur', canal: 'web' }, { total: 20, currency: 'EUR', canal: 'caisse' },
+    { total: 5, currency: 'sek', canal: 'web' }, { total: 1.1, canal: null },
+  ]);
+  assert.deepEqual(v, { commandes: 4, total_eur: 31.6, web: { commandes: 3, total_eur: 11.6 }, caisse: { commandes: 1, total_eur: 20 } });
+  assert.match(D.PERIMETRE_VENTES, /web et caisse/); assert.match(D.PERIMETRE_VENTES, /remboursements non déduits/);
+});
+
+test('sujets de blog : sources de demande publiques seulement', () => {
+  const s = (par_source) => D.sourcesPubliques({ demande: { par_source } });
+  assert.equal(s({ gsc: 3 }), true);
+  assert.equal(s({ gsc: 3, trends_api: 1 }), true);
+  assert.equal(s({ gsc: 3, suggestions_clients: 1 }), false, 'une demande de client ne nourrit pas un article');
+  for (const k of ['alertes_stock', 'paniers_agregats', 'wikipedia_vues']) assert.equal(s({ [k]: 1 }), false, k);
+  assert.equal(s({}), false);
+  assert.equal(D.sourcesPubliques(null), false);
+});
+
 /* ─── Passerelle IA ─── */
 
 const BROUILLON = { engine: 'BLG', canal: 'blog', type: 'article_produit', sujet_ref: null, dedupe_key: 'red:x', titre: 'Titre fictif', corps: 'Corps', langue: 'fr', meta: {}, prevu_le: null };
@@ -248,25 +276,47 @@ test('canal sans IA (seo, merchant) : aucune demande', () => {
 
 /* ─── Corrections préparées ─── */
 
-test('corrections : extrait, indexation, titre Merchant, fiches Merchant', () => {
-  const a = P('a', { manufacturer: 'Marque' });
-  const index = new Map([[a.id.toLowerCase(), a], [a.id.slice(0, 8), a]]);
-  const snip = K.brouillonCorrection({ id: 'o1', type: 'seo.snippet_ctr', subject_ref: `${SITE}/produit/${a.slug}`, title: 't', signals: { produit_id: a.id, impressions: 900, clics: 2, position: 3.2, requetes: [{ query: 'bonbon fictif' }, 'autre'], periode: { du: '2026-11-01', au: '2026-11-28' } } }, index, index, SITE);
-  assert.equal(snip.canal, 'seo'); assert.equal(snip.engine, 'SEO');
-  assert.ok(snip.meta.title.length <= 60 && snip.meta.description.length <= 155);
+const indexDe = (...ps) => new Map(ps.flatMap(p => [[p.id.toLowerCase(), p], [p.id.slice(0, 8), p]]));
+
+test('mots absents : sans accents, sans mots vides, sous-chaîne acceptée', () => {
+  assert.deepEqual(K.motsAbsents('réglisse salée', 'Reglisse salee forte'), []);
+  assert.deepEqual(K.motsAbsents('bonbons de la Suède', 'Bonbons acidulés'), ['suede']);
+  assert.deepEqual(K.motsAbsents('bonbon fictif', 'Bonbons fictifs'), []);
+  assert.deepEqual(K.requetesDe({ requetes: [{ query: ' a  b ' }, 'c', { requete: 'd' }, null] }), ['a b', 'c', 'd']);
+});
+
+test('extrait peu cliqué : diagnostic de la fiche, aucun titre proposé ; rien si rien ne manque', () => {
+  const a = P('a');
+  const index = indexDe(a);
+  const o = (x) => ({ id: 'o1', type: 'seo.snippet_ctr', subject_ref: `${SITE}/produit/${a.slug}`, title: 't', signals: { produit_id: a.id, impressions: 900, clics: 2, position: 3.2, periode: { du: '2026-11-01', au: '2026-11-28' }, ...x } });
+  const snip = K.brouillonCorrection(o({ requetes: [{ query: 'bonbon fictif' }, 'autre'] }), index, SITE);
+  assert.equal(snip.canal, 'seo'); assert.equal(snip.engine, 'SEO'); assert.equal(snip.type, 'snippet');
+  assert.equal(snip.dedupe_key, `seo:snippet:${SITE}/produit/${a.slug}`);
+  assert.match(snip.corps, /Ce qui manque :\n- la requête « bonbon fictif » : « bonbon » absent du nom et du sous-titre/);
+  assert.match(snip.corps, /nom \(name_fr, 16 car\.\) : Produit fictif A/);
+  assert.equal(snip.meta.title, undefined); assert.equal(snip.meta.description, undefined);
   assert.deepEqual(snip.meta.requetes, ['bonbon fictif', 'autre']);
-  const page = K.brouillonCorrection({ id: 'o2', type: 'seo.snippet_ctr', subject_ref: `${SITE}/faq`, title: 't', signals: { requetes: ['epicerie scandinave'] } }, index, index, SITE);
-  assert.equal(page.meta.title, 'Epicerie scandinave | Swedish Cravings');
-  const idx = K.brouillonCorrection({ id: 'o3', type: 'seo.indexation', subject_ref: `${SITE}/x`, title: 'Page non indexée : /x', signals: { verdict: 'NEUTRAL', couverture: 'Crawled - currently not indexed', action: 'Enrichir la page.' } }, index, index, SITE);
+  assert.equal(K.brouillonCorrection(o({ requetes: ['produit fictif'] }), index, SITE), null, 'la fiche dit déjà tout');
+  assert.match(K.brouillonCorrection(o({ requetes: ['produit fictif'] }), indexDe(P('a', { subtitle_fr: '' })), SITE).corps, /- pas de sous-titre/);
+  // Les autres pages ne viennent pas du catalogue : pas de brouillon.
+  assert.equal(K.brouillonCorrection({ id: 'o2', type: 'seo.snippet_ctr', subject_ref: `${SITE}/faq`, title: 't', signals: { requetes: ['epicerie scandinave'] } }, index, SITE), null);
+});
+
+test('corrections : indexation, fiches Merchant sans titre concurrent, qualité', () => {
+  const a = P('a');
+  const index = indexDe(a, P('b', { manufacturer: '', weight: '' }));
+  const idx = K.brouillonCorrection({ id: 'o3', type: 'seo.indexation', subject_ref: `${SITE}/x`, title: 'Page non indexée : /x', signals: { verdict: 'NEUTRAL', couverture: 'Crawled - currently not indexed', action: 'Enrichir la page.' } }, index, SITE);
   assert.match(idx.corps, /Enrichir la page\./);
-  const titre = K.brouillonCorrection({ id: 'o4', type: 'shp.sans_clic', subject_ref: a.id, title: 't', signals: { titre_google: 'Produit fictif A', impressions: 300 } }, index, index, SITE);
-  assert.equal(titre.canal, 'merchant'); assert.equal(titre.engine, 'SHP');
-  assert.equal(titre.meta.propose, 'Marque Produit fictif A – 100 g – Suède');
-  assert.equal(K.brouillonCorrection({ id: 'o5', type: 'shp.sans_clic', subject_ref: a.id, title: 't', signals: { titre_google: 'Marque Produit fictif A – 100 g – Suède' } }, index, index, SITE), null, 'déjà bon');
-  const q = K.brouillonCorrection({ id: 'o6', type: 'shp.qualite', subject_ref: 'image_too_small', title: 'Qualité', signals: { code: 'image_too_small', attribut: 'image link', resolution: 'Use larger images', offres: [a.id.slice(0, 8), 'zzzz'] } }, index, index, SITE);
+  assert.equal(K.brouillonCorrection({ id: 'o4', type: 'shp.sans_clic', subject_ref: a.id, title: 't', signals: { titre_google: 'Produit fictif A', impressions: 300 } }, index, SITE), null, 'fiche complète : rien à préparer');
+  const b = K.brouillonCorrection({ id: 'o5', type: 'shp.sans_clic', subject_ref: id('b'), title: 't', signals: { titre_google: 'Produit fictif B', impressions: 300 } }, index, SITE);
+  assert.equal(b.canal, 'merchant'); assert.equal(b.engine, 'SHP'); assert.equal(b.type, 'fiche_merchant');
+  assert.equal(b.dedupe_key, `merchant:fiche:${id('b')}`);
+  assert.match(b.corps, /fabricant \(manufacturer\) vide/); assert.match(b.corps, /poids \(weight\) vide/);
+  assert.equal(b.meta.propose, undefined, 'aucun titre proposé : titleOf (flux) le tire de la fiche');
+  const q = K.brouillonCorrection({ id: 'o6', type: 'shp.qualite', subject_ref: 'image_too_small', title: 'Qualité', signals: { code: 'image_too_small', attribut: 'image link', resolution: 'Use larger images', offres: [a.id.slice(0, 8), 'zzzz'] } }, index, SITE);
   assert.match(q.corps, /Produit fictif A/); assert.match(q.corps, /offre zzzz/);
   assert.equal(q.dedupe_key, 'merchant:shp.qualite:image_too_small:image link:2');
-  assert.equal(K.brouillonCorrection({ id: 'o7', type: 'shp.masques', subject_ref: null, title: 't', signals: {} }, index, index, SITE), null);
+  assert.equal(K.brouillonCorrection({ id: 'o7', type: 'shp.masques', subject_ref: null, title: 't', signals: {} }, index, SITE), null);
 });
 
 /* ─── Décisions et lectures ─── */

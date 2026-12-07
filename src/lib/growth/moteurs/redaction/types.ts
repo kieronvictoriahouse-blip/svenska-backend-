@@ -41,6 +41,8 @@ export type ProduitRed = {
   ean?: string | null;
   bundle_items?: unknown;
   category_id?: string | null;
+  /** Adresse (slug) du rayon, lue par jointure : décide « maison » ou « denrée » comme le front. */
+  categorie?: string | null;
 };
 
 /** Événement du calendrier commercial (growth.calendar_events, tenu par la MIE). */

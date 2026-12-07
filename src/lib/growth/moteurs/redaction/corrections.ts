@@ -1,15 +1,17 @@
-import { propositionSnippet, titreMerchant, urlProduit } from './modeles';
+import { urlProduit } from './modeles';
 import type { Brouillon, ProduitRed } from './types';
 
 /* ═══════════════════════════════════════════════════════════════
    CORRECTIONS PRÉPARÉES (tâche seo.corrections)
 
-   Pour chaque proposition SEO ou Shopping ouverte, la correction prête à
-   appliquer, tirée des seuls faits connus (Search Console, Merchant
-   Center, catalogue) : titre et description de page, démarche
-   d'indexation, canonique, titre Merchant, liste des fiches à reprendre
-   avec la consigne de Google. Rien n'est appliqué : le titulaire valide,
-   corrige ou rejette chaque brouillon.
+   Pour chaque proposition SEO ou Shopping ouverte, la fiche de travail
+   tirée des seuls faits connus (Search Console, Merchant Center,
+   catalogue) : le constat, ce que Google affiche, les champs de la fiche
+   qui le produisent et ce qui y manque. AUCUN TITRE CONCURRENT n'est
+   calculé : le titre de page vient de titreSeo (front,
+   scripts/prerender-products.js) et le titre Shopping de titleOf
+   (scripts/generate-shopping-feed.js), tous deux tirés de la fiche ;
+   corriger la fiche suffit. Rien n'est appliqué.
    ═══════════════════════════════════════════════════════════════ */
 
 export type PropositionLue = { id: string; type: string; subject_ref: string | null; title: string; signals: Record<string, any> };
@@ -17,7 +19,8 @@ export type PropositionLue = { id: string; type: string; subject_ref: string | n
 const propre = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const couper = (s: string, n: number) => (s.length <= n ? s : s.slice(0, Math.max(0, n - 1)).replace(/\s+\S*$/, '') + '…');
 const chemin = (url: string) => { try { return new URL(url).pathname || '/'; } catch { return url; } };
-const majuscule = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const sansAccent = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const MOTS_VIDES = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'en', 'et', 'a', 'au', 'aux', 'un', 'une', 'pour', 'sur']);
 
 /** Requêtes principales d'une proposition « extrait peu cliqué » (tableau d'objets ou de chaînes). */
 export function requetesDe(signals: Record<string, any>): string[] {
@@ -25,44 +28,58 @@ export function requetesDe(signals: Record<string, any>): string[] {
   return r.map((x: any) => propre(typeof x === 'string' ? x : x?.query ?? x?.requete ?? '')).filter(Boolean).slice(0, 8);
 }
 
-/** Titre et description pour une page sans fiche produit : autour de la première requête, rien d'inventé. */
-export function snippetPage(requetes: string[]): { title: string; description: string } {
-  const base = requetes[0] ? majuscule(requetes[0]) : 'Épicerie suédoise en ligne';
-  return {
-    title: couper(`${base} | Swedish Cravings`, 60),
-    description: couper(`${base} : produits suédois sélectionnés, épicerie suédoise en ligne avec livraison en France.`, 155),
-  };
+/** Mots d'une requête absents d'un texte (sans accents ni mots vides) : ce que la fiche ne dit pas. */
+export function motsAbsents(requete: string, texte: string): string[] {
+  const t = sansAccent(texte);
+  return sansAccent(requete).split(/[^a-z0-9]+/).filter(m => m.length >= 3 && !MOTS_VIDES.has(m) && !t.includes(m));
+}
+
+/** Champs de la fiche qui produisent le titre et l'extrait, avec leur valeur actuelle. */
+function champsFiche(p: ProduitRed): string[] {
+  return [
+    `- nom (name_fr, ${propre(p.name_fr).length} car.) : ${propre(p.name_fr) || '(vide)'}`,
+    `- sous-titre (subtitle_fr) : ${propre(p.subtitle_fr) || '(vide)'}`,
+    `- description (desc_fr) : ${propre(p.desc_fr).length} car.${propre(p.desc_fr) ? ` · « ${couper(propre(p.desc_fr), 120)} »` : ''}`,
+    `- fabricant (manufacturer) : ${propre(p.manufacturer) || '(vide)'}`,
+    `- poids (weight) : ${propre(p.weight) || '(vide)'}`,
+  ];
 }
 
 /**
- * Brouillon de correction d'une proposition, ou null si le type n'en
- * prépare pas (ou si rien d'utile ne peut être proposé).
- * `produits` : par identifiant en minuscules ; `parOffre` : offre Merchant → produit.
+ * Brouillon de travail d'une proposition, ou null si le type n'en
+ * prépare pas, ou si la fiche ne présente aucun manque à signaler.
+ * `produits` : par identifiant en minuscules et par ses 8 premiers caractères.
  */
-export function brouillonCorrection(
-  o: PropositionLue, produits: Map<string, ProduitRed>, parOffre: Map<string, ProduitRed>, site: string,
-): Brouillon | null {
+export function brouillonCorrection(o: PropositionLue, produits: Map<string, ProduitRed>, site: string): Brouillon | null {
   const s = o.signals || {};
-  const produit = s.produit_id ? produits.get(String(s.produit_id).toLowerCase()) ?? null : null;
   const commun = { langue: 'fr' as const, prevu_le: null };
 
   switch (o.type) {
     case 'seo.snippet_ctr': {
-      if (!o.subject_ref) return null;
+      // Fiches produit seulement : le titre et l'extrait des autres pages ne viennent pas du catalogue.
+      const p = s.produit_id ? produits.get(String(s.produit_id).toLowerCase()) ?? null : null;
+      if (!o.subject_ref || !p) return null;
       const req = requetesDe(s);
-      const p = produit ? propositionSnippet(produit) : snippetPage(req);
+      const visible = `${propre(p.name_fr)} ${propre(p.subtitle_fr)}`;
+      const manques = [
+        ...req.slice(0, 3).map(q => ({ q, m: motsAbsents(q, visible) })).filter(x => x.m.length)
+          .map(x => `la requête « ${x.q} » : ${x.m.map(m => `« ${m} »`).join(', ')} absent${x.m.length > 1 ? 's' : ''} du nom et du sous-titre`),
+        !propre(p.subtitle_fr) ? 'pas de sous-titre' : '',
+        propre(p.desc_fr).length < 120 ? 'description trop courte pour un extrait (moins de 120 caractères)' : '',
+      ].filter(Boolean);
+      if (!manques.length) return null;
       const corps = [
         `Page : ${o.subject_ref}`,
         `Constat (Search Console, ${s.periode?.du ?? '?'} → ${s.periode?.au ?? '?'}) : ${s.impressions ?? '?'} impressions, ${s.clics ?? '?'} clics, position ${s.position ?? '?'}.`,
         req.length ? `Requêtes principales : ${req.join(', ')}.` : '',
-        '', `Balise title proposée (${p.title.length} car.) :`, p.title,
-        '', `Meta description proposée (${p.description.length} car.) :`, p.description,
-        '', 'À vérifier avant de publier : le titre et la description actuels de la page, et que la requête principale y figure.',
+        '', 'Le titre de la page et sa description sont tirés de la fiche :', ...champsFiche(p),
+        '', 'Ce qui manque :', ...manques.map(m => `- ${m}`),
+        '', 'Corriger la fiche suffit : la page est régénérée au prochain passage.',
       ].filter(x => x !== '').join('\n');
       return {
         ...commun, engine: 'SEO', canal: 'seo', type: 'snippet', sujet_ref: o.subject_ref, dedupe_key: `seo:snippet:${o.subject_ref}`,
-        titre: couper(`Titre et description : ${chemin(o.subject_ref)}`, 200), corps,
-        meta: { opportunite_id: o.id, page: o.subject_ref, produit: produit?.id ?? null, title: p.title, description: p.description, requetes: req },
+        titre: couper(`Extrait peu cliqué : ${chemin(o.subject_ref)}`, 200), corps,
+        meta: { opportunite_id: o.id, page: o.subject_ref, produit: p.id, requetes: req, manques },
       };
     }
     case 'seo.indexation': {
@@ -95,20 +112,25 @@ export function brouillonCorrection(
     case 'shp.sans_clic': {
       const p = o.subject_ref ? produits.get(String(o.subject_ref).toLowerCase()) : null;
       if (!p) return null;
-      const propose = titreMerchant(p);
-      const actuel = propre(s.titre_google);
-      if (!propose || propose === actuel) return null;
+      const manques = [
+        !propre(p.manufacturer) ? 'fabricant (manufacturer) vide : la marque ne peut venir que du nom' : '',
+        !propre(p.weight) ? 'poids (weight) vide : le titre Shopping n’a pas de format' : '',
+        propre(p.name_fr).length > 70 ? `nom long (${propre(p.name_fr).length} car.) : Google coupe le titre vers 70 caractères` : '',
+        !propre(p.subtitle_fr) ? 'pas de sous-titre' : '',
+      ].filter(Boolean);
+      if (!manques.length) return null;
       const corps = [
         `Produit : ${propre(p.name_fr)} (${urlProduit(site, p)})`,
         `Constat (Merchant Center, fiches gratuites) : ${s.impressions ?? '?'} affichages, 0 clic.`,
-        '', 'Titre actuel chez Google :', actuel || '(inconnu)',
-        '', `Titre proposé (${propose.length} car.) :`, propose,
-        '', 'Le titre du flux vient du nom de la fiche : corriger la fiche, puis le flux le reprend au prochain passage.',
+        `Titre affiché par Google : ${propre(s.titre_google) || '(inconnu)'}`,
+        '', 'Le titre du flux est tiré de la fiche :', ...champsFiche(p),
+        '', 'Ce qui manque :', ...manques.map(m => `- ${m}`),
+        '', 'Corriger la fiche suffit : le flux la reprend au prochain passage.',
       ].join('\n');
       return {
-        ...commun, engine: 'SHP', canal: 'merchant', type: 'titre_merchant', sujet_ref: p.id, dedupe_key: `merchant:titre:${p.id}`,
-        titre: couper(`Titre Google Shopping : ${propre(p.name_fr)}`, 200), corps,
-        meta: { opportunite_id: o.id, produit: p.id, actuel: actuel || null, propose },
+        ...commun, engine: 'SHP', canal: 'merchant', type: 'fiche_merchant', sujet_ref: p.id, dedupe_key: `merchant:fiche:${p.id}`,
+        titre: couper(`Google Shopping, vu sans clic : ${propre(p.name_fr)}`, 200), corps,
+        meta: { opportunite_id: o.id, produit: p.id, titre_google: propre(s.titre_google) || null, manques },
       };
     }
     case 'shp.qualite':
@@ -116,7 +138,7 @@ export function brouillonCorrection(
       const offres: string[] = Array.isArray(s.offres) ? s.offres.map(String) : [];
       if (!offres.length) return null;
       const lignes = offres.map(off => {
-        const p = parOffre.get(off.toLowerCase());
+        const p = produits.get(off.toLowerCase());
         return p ? `- ${propre(p.name_fr)} (${urlProduit(site, p)})` : `- offre ${off} (produit introuvable dans le catalogue)`;
       });
       const corps = [
@@ -127,7 +149,8 @@ export function brouillonCorrection(
       ].filter(x => x !== '').join('\n');
       return {
         ...commun, engine: 'SHP', canal: 'merchant', type: o.type === 'shp.refus' ? 'merchant_refus' : 'merchant_qualite',
-        sujet_ref: String(s.code ?? o.subject_ref ?? ''), // Le nombre de fiches fait partie de la clé : une liste qui change donne un nouveau brouillon.
+        sujet_ref: String(s.code ?? o.subject_ref ?? ''),
+        // Le nombre de fiches fait partie de la clé : une liste qui change donne un nouveau brouillon.
         dedupe_key: `merchant:${o.type}:${s.code ?? o.subject_ref}:${s.attribut ?? '-'}:${offres.length}`,
         titre: couper(o.title, 200), corps, meta: { opportunite_id: o.id, code: s.code ?? null, attribut: s.attribut ?? null, offres },
       };

@@ -6,7 +6,7 @@ import type { ContexteTache, ResultatTache, Tache } from '../types';
 import { ajouterJours, estLot, lireRythme, planifier, presentable } from '../moteurs/redaction/calendrier';
 import { brouillonCorrection } from '../moteurs/redaction/corrections';
 import {
-  brouillonsPresents, chargerCalendrier, chargerDonneesRapport, chargerEvenements, chargerOpportunites, chargerProduits,
+  annulerCreneau, brouillonsPresents, chargerCalendrier, chargerDonneesRapport, chargerEvenements, chargerOpportunites, chargerProduits,
   chargerRecherches, creneauxARediger, ecrireBrouillon, ecrireCreneaux, ecrireRapport, lierBrouillon,
 } from '../moteurs/redaction/donnees';
 import { fichesAProposer } from '../moteurs/redaction/fiches';
@@ -100,14 +100,20 @@ const brouillons: Tache = async (ctx) => {
   const [produits, evenements] = await Promise.all([chargerProduits(ctx.boutique), chargerEvenements(ctx.boutique, jour, ajouterJours(jour, avance))]);
   const parId = new Map(produits.map(p => [p.id.toLowerCase(), p]));
   const parCode = new Map(evenements.map(e => [e.code, e]));
-  const c = { rediges: 0, ia: 0, modele: 0, sans_produit: 0, cout_usd_millioniemes: 0 };
+  const c = { rediges: 0, ia: 0, modele: 0, annules: 0, cout_usd_millioniemes: 0 };
   const motifs: Record<string, number> = {};
   for (const cr of creneaux) {
     if (!tempsRestant(ctx, 20_000)) break;
-    const ps = cr.produit_ids.map(id => parId.get(id.toLowerCase())).filter((p): p is ProduitRed => !!p);
+    // Revérifié au moment d'écrire : un produit passé en rupture, masqué ou désactivé depuis la planification sort du créneau.
+    const ps = cr.produit_ids.map(id => parId.get(id.toLowerCase())).filter((p): p is ProduitRed => !!p && presentable(p));
     const ev = cr.evenement_code ? parCode.get(cr.evenement_code) ?? null : null;
-    const creneau = { jour: cr.jour, canal: cr.canal as Canal, theme: cr.theme as any, titre: cr.titre, evenement_code: cr.evenement_code, produit_ids: cr.produit_ids, angle: cr.angle, sujet_ref: cr.sujet_ref, dedupe_key: cr.dedupe_key };
-    if (cr.canal !== 'blog' && !ps.length && cr.theme !== 'evenement') { c.sans_produit++; continue; }
+    // Plus rien à montrer : publication sociale sans produit, ou article produit sans produit (seuls l'événement et la recherche s'en passent).
+    if (!ps.length && (cr.canal !== 'blog' || !['evenement', 'recherche'].includes(cr.theme))) {
+      await annulerCreneau(ctx.boutique, cr.id);
+      c.annules++;
+      continue;
+    }
+    const creneau = { jour: cr.jour, canal: cr.canal as Canal, theme: cr.theme as any, titre: cr.titre, evenement_code: cr.evenement_code, produit_ids: ps.map(p => p.id), angle: cr.angle, sujet_ref: cr.sujet_ref, dedupe_key: cr.dedupe_key };
     const b = cr.canal === 'blog' ? brouillonBlog(creneau, ps, ev, site) : brouillonSocial(creneau, ps[0] ?? null, ev, site);
     const faits = {
       canal: cr.canal, theme: cr.theme, angle: cr.angle, recherche: cr.sujet_ref,
@@ -123,7 +129,7 @@ const brouillons: Tache = async (ctx) => {
     if (red.motif) motifs[`motif_${red.motif}`] = (motifs[`motif_${red.motif}`] || 0) + 1;
   }
   return {
-    statut: c.rediges + c.sans_produit < creneaux.length ? 'partiel' : 'ok',
+    statut: c.rediges + c.annules < creneaux.length ? 'partiel' : 'ok',
     message: `${c.rediges} brouillon(s) : ${c.ia} par l'IA, ${c.modele} par le modèle`, compteurs: { ...c, ...motifs },
   };
 };
@@ -133,13 +139,19 @@ const brouillons: Tache = async (ctx) => {
 const fiches: Tache = async (ctx) => {
   const r = await lireReglages(ctx.boutique);
   const jour = jourParis(ctx.maintenant);
-  const descMin = nombre(r['seo.fiche_desc_min'], 250, 40, 2000);
-  const max = nombre(r['seo.fiches_brouillons_max'], 5, 0, 30);
+  const descMin = nombre(r['red.fiche_desc_min'], 250, 40, 2000);
+  const max = nombre(r['red.fiches_brouillons_max'], 5, 0, 30);
+  const maxPropositions = nombre(r['red.fiches_propositions_max'], 20, 0, 200);
   const site = siteDe(r);
   const produits = (await chargerProduits(ctx.boutique)).filter(p => p.is_active === true);
-  const aProposer = fichesAProposer(produits, descMin);
+  const incompletes = fichesAProposer(produits, descMin);
+  // Les plus graves d'abord (fichesAProposer les trie), plafonnées comme les détecteurs SEO (seo.max_opportunites).
+  const aProposer = incompletes.slice(0, maxPropositions);
   const expire = new Date(Date.parse(ajouterJours(jour, 14) + 'T00:00:00Z')).toISOString();
+  let proposees = 0;
   for (const f of aProposer) {
+    if (!tempsRestant(ctx, 15_000)) break;
+    proposees++;
     const p = f.produit;
     await proposerOpportunite(ctx.boutique, {
       engine: 'SEO', type: 'seo.fiche_incomplete', subject_type: 'product', subject_ref: p.id, dedupe_key: `seo.fiche_incomplete:${p.id}`,
@@ -167,8 +179,9 @@ const fiches: Tache = async (ctx) => {
     if (nouveau) { ecrits++; if (red.source === 'ia') ia++; }
   }
   return {
-    statut: 'ok', message: `${aProposer.length} fiche(s) à compléter sur ${produits.length} active(s)`,
-    compteurs: { actives: produits.length, a_completer: aProposer.length, descriptions_courtes: courtes.length, brouillons: ecrits, brouillons_ia: ia },
+    statut: proposees < aProposer.length ? 'partiel' : 'ok',
+    message: `${incompletes.length} fiche(s) à compléter sur ${produits.length} active(s), ${proposees} proposée(s)`,
+    compteurs: { actives: produits.length, a_completer: incompletes.length, proposees, descriptions_courtes: courtes.length, brouillons: ecrits, brouillons_ia: ia },
   };
 };
 
@@ -187,8 +200,8 @@ const maillage: Tache = async (ctx): Promise<ResultatTache> => {
   const r = await lireReglages(ctx.boutique);
   const jour = jourParis(ctx.maintenant);
   const site = siteDe(r);
-  const min = nombre(r['seo.maillage_liens_min'], 2, 1, 20);
-  const pagesMax = nombre(r['seo.maillage_pages_max'], 250, 10, 1000);
+  const min = nombre(r['red.maillage_liens_min'], 2, 1, 20);
+  const pagesMax = nombre(r['red.maillage_pages_max'], 250, 10, 1000);
   const racine = await lire(`${site}/sitemap.xml`);
   if (!racine) return { statut: 'erreur', message: 'Sitemap illisible' };
   let adresses = adressesSitemap(racine);
@@ -245,7 +258,7 @@ const corrections: Tache = async (ctx) => {
   const site = siteDe(r);
   const [opps, produits] = await Promise.all([chargerOpportunites(ctx.boutique, TYPES_CORRECTION, 200), chargerProduits(ctx.boutique)]);
   const index = indexer(produits);
-  const candidats = opps.map(o => brouillonCorrection(o, index, index, site)).filter((b): b is NonNullable<typeof b> => !!b);
+  const candidats = opps.map(o => brouillonCorrection(o, index, site)).filter((b): b is NonNullable<typeof b> => !!b);
   const deja = await brouillonsPresents(ctx.boutique, candidats.map(b => b.dedupe_key));
   let ecrits = 0;
   for (const b of candidats) {

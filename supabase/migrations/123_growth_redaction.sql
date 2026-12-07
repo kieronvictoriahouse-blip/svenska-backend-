@@ -20,6 +20,8 @@
 -- Ré-exécutable. Retour arrière : supabase/rollback/123_growth_redaction_down.sql.
 -- ═══════════════════════════════════════════════════════════════════
 
+BEGIN;
+
 CREATE TABLE IF NOT EXISTS growth.calendrier_editorial (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   boutique_id  text NOT NULL,
@@ -104,8 +106,11 @@ INSERT INTO growth.settings (boutique_id, key, value, comment) VALUES
   ('sc', 'red.repos_produit_jours', '21', 'Un produit n''est pas remis en avant avant ce nombre de jours'),
   ('sc', 'red.gamme', '"haiku"', 'Gamme de modèle des brouillons quand la passerelle IA est active'),
   ('sc', 'red.site', '"https://www.swedishcravings.fr"', 'Adresse publique du site (liens des brouillons, maillage)'),
-  ('sc', 'seo.fiche_desc_min', '250', 'Longueur minimale d''une description française de fiche (caractères)'),
-  ('sc', 'seo.fiches_brouillons_max', '5', 'Descriptions de fiche préparées au plus par passage'),
-  ('sc', 'seo.maillage_liens_min', '2', 'Liens internes entrants minimaux d''une fiche produit active'),
-  ('sc', 'seo.maillage_pages_max', '250', 'Pages du site lues au plus par passage du maillage')
+  ('sc', 'red.fiche_desc_min', '250', 'Longueur minimale d''une description française de fiche (caractères)'),
+  ('sc', 'red.fiches_brouillons_max', '5', 'Descriptions de fiche préparées au plus par passage'),
+  ('sc', 'red.maillage_liens_min', '2', 'Liens internes entrants minimaux d''une fiche produit active'),
+  ('sc', 'red.maillage_pages_max', '250', 'Pages du site lues au plus par passage du maillage'),
+  ('sc', 'red.fiches_propositions_max', '20', 'Fiches incomplètes proposées au plus par passage (les plus graves d''abord)')
 ON CONFLICT DO NOTHING;
+
+COMMIT;
