@@ -1,9 +1,10 @@
 import { growthDb, verifier } from './db';
 import { journaliser } from './journal';
 
-/* Mode global : la production réelle exige GROWTH_MODE=production
-   dans l'environnement ET un moteur sorti de simulation. Par défaut,
-   tout est simulé : rien ne sort du schéma growth. */
+/* Mode global : une action réelle (garde.ts) exige GROWTH_MODE=production
+   dans l'environnement ET un moteur sorti de simulation. Par défaut, toute
+   action est simulée. Les tâches de calcul, elles, suivent le seul réglage
+   de leur moteur (orchestrateur.ts, simulationDeTache). */
 export function modeGlobal(): 'simulation' | 'production' {
   return process.env.GROWTH_MODE === 'production' ? 'production' : 'simulation';
 }

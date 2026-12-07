@@ -35,6 +35,15 @@ export type BilanPassage = {
 
 const MARGE_MS = 10_000;
 
+/* Simulation d'une TÂCHE : elle suit le seul réglage du moteur. Une tâche
+   calcule dans les tables de son moteur (ex. Supply : schéma supply) et
+   n'agit pas au-dehors. Les ACTIONS externes (publication, prix, envoi,
+   dépense) restent sous double verrou dans garde.ts : GROWTH_MODE=production
+   ET moteur hors simulation. Réglage absent : simulation. */
+export function simulationDeTache(moteur: { simulation?: boolean | null }): boolean {
+  return moteur.simulation !== false;
+}
+
 export async function passage(boutique: string, opts: { maintenant?: Date; budgetMs?: number; taches?: Record<string, Tache> } = {}): Promise<BilanPassage> {
   const debut = Date.now();
   const maintenant = opts.maintenant ?? new Date();
@@ -86,7 +95,7 @@ export async function passage(boutique: string, opts: { maintenant?: Date; budge
     try {
       const r = await tache({
         boutique, maintenant, echeance: echeanceGlobale - MARGE_MS, cursor: job.cursor ?? null,
-        simulation: bilan.mode === 'simulation' || !!moteur.simulation,
+        simulation: simulationDeTache(moteur),
       });
       await fin(r.statut, r.message, r.cursor, r.compteurs);
     } catch (e: any) {
