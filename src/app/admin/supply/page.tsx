@@ -471,7 +471,7 @@ function Questions() {
   }
   return (
     <Carte titre="Poser une question">
-      <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Réponse calculée à partir des faits. Si l’IA est active, elle la reformule seulement : une reformulation qui ajoute ou perd un chiffre est écartée. Exemples : « Combien dois-je provisionner pour l’URSSAF ? », « Combien puis-je investir cette semaine ? ».</p>
+      <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Réponse calculée à partir des faits. Si l’IA est active, elle la reformule seulement : une reformulation qui ajoute un chiffre, perd un montant ou efface une réserve est écartée. Exemples : « Combien dois-je provisionner pour l’URSSAF ? », « Combien puis-je investir cette semaine ? ».</p>
       <input style={{ ...champ, width: '100%' }} value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && demander()} />
       <button style={{ ...boutonPlein, marginTop: 6 }} onClick={demander}>Demander</button>
       {err && <p style={{ color: T.orange }}>{err}</p>}
