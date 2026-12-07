@@ -7,7 +7,8 @@ const { chargerTs } = require('../growth/charger-ts.cjs');
 /* Seuils des écrans de comptabilité (src/lib/finance/seuils.ts) : par
    année civile, une seule source à partir de 2026 (REGLES_2026 du moteur
    Supply, migration 309). Les écrans affichaient encore le plafond micro
-   2025 (188 700 €) et la franchise de TVA 2023-2025 (91 900 €) en 2026. */
+   2025 (188 700 €) et la franchise de TVA 2023-2024 (91 900 €), en 2025
+   comme en 2026. */
 
 const RACINE = path.join(__dirname, '../..');
 const lire = (f) => fs.readFileSync(path.join(RACINE, f), 'utf8');
@@ -25,8 +26,9 @@ test('seuils : 2026 et après lus dans les règles datées du moteur Supply', ()
   assert.equal(s.seuilsComptables(2026).franchiseTva, 85000);
 });
 
-test('seuils : années passées inchangées (barème 2023-2025), année illisible jamais 2026 par erreur', () => {
-  for (const annee of [2023, 2024, 2025]) {
+test('seuils : 2025 a la franchise de TVA à 85 000 € (LF 2024 art. 82), 2023-2024 à 91 900 €, année illisible jamais 2026 par erreur', () => {
+  assert.deepEqual(s.seuilsComptables(2025), { plafondMicro: 188700, franchiseTva: 85000 });
+  for (const annee of [2023, 2024]) {
     assert.deepEqual(s.seuilsComptables(annee), { plafondMicro: 188700, franchiseTva: 91900 }, String(annee));
   }
   assert.deepEqual(s.seuilsComptables(Number.NaN), { plafondMicro: 188700, franchiseTva: 91900 });
