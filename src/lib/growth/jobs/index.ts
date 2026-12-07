@@ -4,6 +4,7 @@ import { TACHES_SOURCES } from './sources-google';
 import { TACHES_PIE } from './pie';
 import { TACHES_RET } from './ret';
 import { TACHES_PANIERS } from './paniers';
+import { TACHES_MIE } from '../marche/taches';
 
 /* Registre des tâches de l'orchestrateur, par code (growth.jobs.code).
    Chaque moteur ajoute UNE ligne d'import et UNE ligne d'étalement ;
@@ -14,4 +15,5 @@ export const TACHES: Record<string, Tache> = {
   ...TACHES_PIE,
   ...TACHES_RET,
   ...TACHES_PANIERS,
+  ...TACHES_MIE,
 };
