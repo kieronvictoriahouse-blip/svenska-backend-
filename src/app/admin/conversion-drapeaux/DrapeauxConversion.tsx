@@ -6,11 +6,11 @@ import { adminFetch } from '@/lib/auth-client';
 import type { Decision, EtatDrapeau, Statut, etatDrapeaux } from '@/lib/conversion/drapeaux';
 
 export type InterrupteurVu = {
-  code: string; actif: boolean; motif: string | null; modifie_par: string | null; modifie_le: string | null;
-  cle_technique: boolean; activable: boolean; effective: boolean;
+  code: string; actif: boolean; motif: string | null; decision_allumage?: string | null; modifie_par: string | null; modifie_le: string | null;
+  cle_technique: boolean; vitrine?: boolean; activable: boolean; effective: boolean;
 };
 export type JournalVu = { code: string; actif: boolean; avant: boolean | null; motif: string | null; par: string; le: string };
-type Reponse = ReturnType<typeof etatDrapeaux> & { lu_le: string; interrupteurs?: InterrupteurVu[]; journal?: JournalVu[] };
+type Reponse = ReturnType<typeof etatDrapeaux> & { lu_le: string; interrupteurs?: InterrupteurVu[]; journal?: JournalVu[]; moi?: string | null };
 type Chargement = { etat: 'en_cours' } | { etat: 'pret'; data: Reponse } | { etat: 'erreur' };
 export type Basculer = (code: string, actif: boolean, motif: string) => Promise<string | null>;
 
@@ -65,8 +65,18 @@ function marque(c: EtatDrapeau['cles'][number]) {
 
 const date = (s: string | null) => (s ? new Date(s).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 
+/** Auteur d'un changement : l'identifiant du compte est gardé, jamais l'e-mail. */
+const qui = (par: string | null, moi?: string | null) => (!par ? '—' : moi && par === moi ? 'vous' : `un autre compte (${par.slice(0, 8)})`);
+
+function etiquette(i: InterrupteurVu) {
+  if (i.effective) return { texte: 'Active (deux clés)', ton: 'green' as BadgeTone };
+  if (!i.actif) return { texte: 'Interrupteur éteint', ton: 'gray' as BadgeTone };
+  if (!i.cle_technique) return { texte: 'Interrupteur allumé, clé technique absente', ton: 'orange' as BadgeTone };
+  return { texte: 'Allumé sous une autre décision : sans effet', ton: 'orange' as BadgeTone };
+}
+
 /** Interrupteur commercial (clé 2) d'une fonction. */
-function Interrupteur({ i, basculer }: { i: InterrupteurVu; basculer?: Basculer }) {
+function Interrupteur({ i, basculer, moi }: { i: InterrupteurVu; basculer?: Basculer; moi?: string | null }) {
   const [motif, setMotif] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
@@ -78,9 +88,9 @@ function Interrupteur({ i, basculer }: { i: InterrupteurVu; basculer?: Basculer 
   };
   return (
     <div className="pc-inter">
-      <Pastille texte={i.effective ? 'Active (deux clés)' : i.actif ? 'Interrupteur allumé, clé technique absente' : 'Interrupteur éteint'}
-        ton={i.effective ? 'green' : i.actif ? 'orange' : 'gray'} />
-      {i.modifie_le && <span>par {i.modifie_par} le {date(i.modifie_le)}{i.motif ? ` : ${i.motif}` : ''}</span>}
+      <Pastille {...etiquette(i)} />
+      {i.modifie_le && <span>par {qui(i.modifie_par, moi)} le {date(i.modifie_le)}{i.motif ? ` : ${i.motif}` : ''}</span>}
+      {i.actif && !i.effective && i.cle_technique && <span>La décision a changé depuis l’allumage : éteignez, puis rallumez avec un nouveau motif si elle le permet.</span>}
       {basculer && !i.actif && i.activable && (
         <>
           <input aria-label={`Motif d’activation : ${i.code}`} placeholder="Motif écrit (10 caractères au moins)" value={motif} onChange={e => setMotif(e.target.value)} />
@@ -89,6 +99,7 @@ function Interrupteur({ i, basculer }: { i: InterrupteurVu; basculer?: Basculer 
       )}
       {basculer && !i.actif && !i.activable && <span>Allumage impossible : {i.cle_technique ? 'décision NO-GO' : 'clé technique absente'}.</span>}
       {basculer && i.actif && <button className="sc-btn sc-btn-secondary" disabled={envoi} onClick={() => agir(false)}>Éteindre</button>}
+      {i.vitrine && <span>La vitrine suit sous 2 minutes au plus (cache).</span>}
       {message && <span role="status" className="pc-alerte">{message}</span>}
     </div>
   );
@@ -124,7 +135,7 @@ export function DrapeauxConversionVue({ data, basculer }: { data: Reponse; bascu
             <p>{d.motif}</p>
             {d.dependances !== '—' && <p>Dépend de : {d.dependances}</p>}
             {d.alertes.map((a) => <p key={a} className="pc-alerte">{a}</p>)}
-            {inter.get(d.code) && <Interrupteur i={inter.get(d.code)!} basculer={basculer} />}
+            {inter.get(d.code) && <Interrupteur i={inter.get(d.code)!} basculer={basculer} moi={data.moi} />}
           </li>
         ))}
       </ol>
@@ -134,7 +145,7 @@ export function DrapeauxConversionVue({ data, basculer }: { data: Reponse; bascu
           {data.journal.length === 0 ? <p>Aucun changement.</p> : (
             <ul style={{ listStyle: 'none', padding: 0, margin: '6px 0 0' }}>
               {data.journal.map((j, k) => (
-                <li key={k}>{date(j.le)} · {j.code} · {j.actif ? 'allumé' : 'éteint'} par {j.par}{j.motif ? ` : ${j.motif}` : ''}</li>
+                <li key={k}>{date(j.le)} · {j.code} · {j.actif ? 'allumé' : 'éteint'} par {qui(j.par, data.moi)}{j.motif ? ` : ${j.motif}` : ''}</li>
               ))}
             </ul>
           )}

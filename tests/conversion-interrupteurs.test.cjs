@@ -29,10 +29,10 @@ function base({ lignes = [], erreurLecture = false, panne = false } = {}) {
   return { ecrits, doublures: { '@/lib/supabase': { supabaseAdmin: { from } }, '@/lib/boutique': { BOUTIQUE_DEFAUT: 'sc' } } };
 }
 const charger = (b) => chargerTs('src/lib/conversion/interrupteurs.ts', b.doublures);
-const ligne = (code, actif = true) => ({ code, actif, motif: 'Recette faite, accord titulaire', modifie_par: 'admin', modifie_le: '2026-12-07T16:00:00Z' });
+const ligne = (code, actif = true, decision = actif ? 'go' : null) => ({ code, actif, motif: 'Recette faite, accord titulaire', decision, modifie_par: 'admin', modifie_le: '2026-12-07T16:00:00Z' });
 
 test('drapeauActif : les deux clés, sinon éteint', async () => {
-  const allume = base({ lignes: [ligne('lecture_growth'), ligne('offres'), ligne('achat_direct'), ligne('racheter')] });
+  const allume = base({ lignes: [ligne('lecture_growth'), ligne('offres'), ligne('achat_direct', true, 'go_conditions'), ligne('racheter')] });
   const I = charger(allume);
   assert.equal(await I.drapeauActif('lecture_growth', { env: ENV_GO }), true, 'GO + variable + interrupteur');
   assert.equal(await I.drapeauActif('lecture_growth', { env: {} }), false, 'sans clé technique');
@@ -46,6 +46,20 @@ test('drapeauActif : les deux clés, sinon éteint', async () => {
   assert.equal(await charger(base()).drapeauActif('lecture_growth', { env: ENV_GO }), false, 'ligne absente');
   assert.equal(await charger(base({ lignes: [ligne('lecture_growth')], erreurLecture: true })).drapeauActif('lecture_growth', { env: ENV_GO }), false, 'table absente ou erreur');
   assert.equal(await charger(base({ panne: true })).drapeauActif('lecture_growth', { env: ENV_GO }), false, 'base injoignable');
+});
+
+test('décision gardée à l’allumage ; fonction déjà en service jamais coupée (contre-audit Supply)', async () => {
+  // Allumé sous une autre décision (GO sous conditions, ou avant un NO-GO puis un nouveau GO) : sans effet.
+  const autre = charger(base({ lignes: [ligne('lecture_growth', true, 'go_conditions'), ligne('achat_direct', true, 'go')] }));
+  assert.equal(await autre.drapeauActif('lecture_growth', { env: ENV_GO }), false, 'décision changée depuis l’allumage');
+  assert.deepEqual(await autre.etatVitrine(), { achat_direct: false, racheter: false }, 'vitrine : même règle');
+  assert.equal(await charger(base({ lignes: [{ ...ligne('lecture_growth'), decision: null }] })).drapeauActif('lecture_growth', { env: ENV_GO }), false, 'sans décision gardée');
+  // Paniers conformes (en service) : aucun interrupteur, jamais coupé, même base injoignable.
+  const I = charger(base({ panne: true }));
+  assert.ok(!I.CODES_INTERRUPTEUR.includes('paniers_conformes'));
+  assert.equal(await I.drapeauActif('paniers_conformes', { env: {} }), true);
+  const r = await charger(base()).basculer('paniers_conformes', false, null, 'id-admin', { env: {} });
+  assert.deepEqual(r, { ok: false, erreur: 'Fonction inconnue' });
 });
 
 test('basculer : allumer exige GO, la clé technique et un motif ; éteindre, jamais refusé', async () => {
@@ -63,21 +77,23 @@ test('basculer : allumer exige GO, la clé technique et un motif ; éteindre, ja
   r = await I.basculer('lecture_growth', true, 'Branchement   de la lecture\nGrowth', '', { env: ENV_GO });
   assert.match(r.erreur, /Auteur requis/);
   assert.equal(b.ecrits.length, 0, 'aucun refus n’écrit en base');
-  r = await I.basculer('lecture_growth', true, 'Branchement   de la lecture\nGrowth', 'admin@example.com', { env: ENV_GO, maintenant: new Date('2026-12-07T16:00:00Z') });
+  r = await I.basculer('lecture_growth', true, 'Branchement   de la lecture\nGrowth', 'id-admin', { env: ENV_GO, maintenant: new Date('2026-12-07T16:00:00Z') });
   assert.equal(r.ok, true);
-  assert.deepEqual(b.ecrits[0].ligne, { boutique_id: 'sc', code: 'lecture_growth', actif: true, motif: 'Branchement de la lecture Growth', modifie_par: 'admin@example.com', modifie_le: '2026-12-07T16:00:00.000Z' });
+  assert.deepEqual(b.ecrits[0].ligne, { boutique_id: 'sc', code: 'lecture_growth', actif: true, motif: 'Branchement de la lecture Growth', decision: 'go', modifie_par: 'id-admin', modifie_le: '2026-12-07T16:00:00.000Z' });
   assert.equal(b.ecrits[0].opts.onConflict, 'boutique_id,code');
   r = await I.basculer('offres', false, null, 'admin', { env: {} });
   assert.equal(r.ok, true, 'éteindre une fonction NO-GO est toujours possible, sans motif');
+  assert.equal(b.ecrits.at(-1).ligne.decision, null, 'éteint : aucune décision gardée');
   r = await I.basculer('achat_direct', true, 'Recette fr/en/sv faite, accord du titulaire', 'admin', { env: {} });
   assert.equal(r.ok, true, 'achat direct : GO sous conditions, clé technique côté vitrine');
+  assert.equal(b.ecrits.at(-1).ligne.decision, 'go_conditions');
 });
 
 test('route publique de la vitrine : booléens des seules fonctions de vitrine', async () => {
-  const I = charger(base({ lignes: [ligne('achat_direct'), ligne('racheter'), ligne('lecture_growth')] }));
+  const I = charger(base({ lignes: [ligne('achat_direct', true, 'go_conditions'), ligne('racheter'), ligne('lecture_growth')] }));
   assert.deepEqual(await I.etatVitrine(), { achat_direct: true, racheter: false });
   assert.deepEqual(await charger(base({ erreurLecture: true })).etatVitrine(), { achat_direct: false, racheter: false });
-  const b = base({ lignes: [ligne('achat_direct')] });
+  const b = base({ lignes: [ligne('achat_direct', true, 'go_conditions')] });
   const route = chargerTs('src/app/api/conversion/drapeaux/route.ts', { ...b.doublures });
   const res = await route.GET();
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
@@ -100,7 +116,12 @@ test('route admin : POST journalisé au nom de l’administrateur, refus en 400'
   assert.equal(refus.status, 400);
   const ok = await route.POST(req({ code: 'offres', actif: false }));
   assert.equal(ok.status, 200);
-  assert.equal(b.ecrits.at(-1).ligne.modifie_par, 'titulaire@example.com');
+  assert.equal(b.ecrits.at(-1).ligne.modifie_par, 'u1', 'identifiant du compte, jamais l’e-mail (journal ineffaçable)');
+  const get = await route.GET(req(null));
+  const corps = await get.json();
+  assert.equal(corps.moi, 'u1');
+  assert.ok(!JSON.stringify(corps).includes('titulaire@example.com'), 'aucune adresse e-mail renvoyée');
+  assert.equal(corps.interrupteurs.find((i) => i.code === 'achat_direct').vitrine, true);
 });
 
 test('registre ↔ migration : mêmes codes d’interrupteur', () => {

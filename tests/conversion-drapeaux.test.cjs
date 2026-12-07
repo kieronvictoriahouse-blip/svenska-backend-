@@ -149,7 +149,8 @@ test('route : 401 sans session admin, booléens avec', async () => {
   const corps = await res.json();
   assert.equal(corps.drapeaux.length, 13);
   assert.equal(typeof corps.lu_le, 'string');
-  assert.equal(corps.interrupteurs.length, 12, 'un interrupteur par fonction, « recette » exclue');
+  assert.equal(corps.interrupteurs.length, 11, 'un interrupteur par fonction, sans « recette » ni les paniers conformes déjà en service');
+  assert.ok(!corps.interrupteurs.some((i) => i.code === 'paniers_conformes'));
   assert.ok(corps.interrupteurs.every((i) => i.actif === false && i.effective === false), 'table vide : tout éteint');
   assert.deepEqual(corps.journal, []);
 });

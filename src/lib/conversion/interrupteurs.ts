@@ -18,6 +18,12 @@ import { DRAPEAUX, etatDrapeaux, type Drapeau } from './drapeaux';
    On n'allume depuis le back-office qu'une fonction dont la décision est
    GO (ou GO sous conditions), avec un motif écrit. Éteindre est toujours
    possible, sans redéploiement.
+
+   La décision du registre est gardée sur la ligne au moment d'allumer :
+   si elle change ensuite (GO → GO sous conditions, NO-GO puis GO…),
+   l'interrupteur reste sans effet tant qu'on ne le rallume pas avec un
+   nouveau motif. Une fonction déjà en service (paniers conformes) n'a pas
+   d'interrupteur : la double clé ne la coupe jamais.
    ═══════════════════════════════════════════════════════════════ */
 
 type Env = Record<string, string | undefined>;
@@ -25,13 +31,26 @@ type Env = Record<string, string | undefined>;
 export const DECISIONS_ACTIVABLES = ['go', 'go_conditions'] as const;
 export const MOTIF_MIN = 10;
 
-/** Fonctions qui ont un interrupteur : toutes, sauf « recette » (interdite). */
-export const CODES_INTERRUPTEUR = DRAPEAUX.filter(d => d.decision !== 'interdit').map(d => d.code);
+/** Fonctions qui ont un interrupteur : toutes, sauf « recette » (interdite)
+ *  et celles déjà en service, que la double clé ne gouverne pas. */
+export const CODES_INTERRUPTEUR = DRAPEAUX.filter(d => d.decision !== 'interdit' && d.decision !== 'en_service').map(d => d.code);
 
 /** Fonction réglée sur la vitrine seulement (aucune variable côté serveur). */
 export const estVitrine = (d: Drapeau) => d.cles.length === 0 && d.vitrine.length > 0;
 
-export type Interrupteur = { code: string; actif: boolean; motif: string | null; modifie_par: string; modifie_le: string };
+export type Interrupteur = { code: string; actif: boolean; motif: string | null; decision: string | null; modifie_par: string; modifie_le: string };
+
+const activable = (d: Drapeau) => (DECISIONS_ACTIVABLES as readonly string[]).includes(d.decision);
+
+/** Interrupteur en effet : allumé sous la décision GO encore en vigueur. */
+export const interrupteurEnEffet = (d: Drapeau, i: Interrupteur | undefined) =>
+  activable(d) && i?.actif === true && i.decision === d.decision;
+
+const SELECTION = 'code, actif, motif, decision, modifie_par, modifie_le';
+const lue = (l: any): Interrupteur => ({
+  code: l.code, actif: l.actif === true, motif: l.motif ?? null, decision: typeof l.decision === 'string' ? l.decision : null,
+  modifie_par: String(l.modifie_par ?? ''), modifie_le: String(l.modifie_le ?? ''),
+});
 
 /** Clé technique, côté serveur. Une fonction de vitrine renvoie vrai ici :
  *  sa clé technique (SD_SITE) est vérifiée par la vitrine elle-même. */
@@ -47,10 +66,9 @@ export function cleTechnique(code: string, env: Env = process.env): boolean {
 export async function lireInterrupteurs(boutique = BOUTIQUE_DEFAUT): Promise<Map<string, Interrupteur>> {
   try {
     const { data, error } = await supabaseAdmin.from('conversion_interrupteurs')
-      .select('code, actif, motif, modifie_par, modifie_le').eq('boutique_id', boutique);
+      .select(SELECTION).eq('boutique_id', boutique);
     if (error || !Array.isArray(data)) return new Map();
-    return new Map(data.filter((l: any) => CODES_INTERRUPTEUR.includes(l?.code))
-      .map((l: any) => [l.code, { code: l.code, actif: l.actif === true, motif: l.motif ?? null, modifie_par: String(l.modifie_par ?? ''), modifie_le: String(l.modifie_le ?? '') }]));
+    return new Map(data.filter((l: any) => CODES_INTERRUPTEUR.includes(l?.code)).map((l: any) => [l.code, lue(l)]));
   } catch {
     return new Map();
   }
@@ -59,9 +77,11 @@ export async function lireInterrupteurs(boutique = BOUTIQUE_DEFAUT): Promise<Map
 /** Les deux clés réunies. À appeler au moment de servir la fonction. */
 export async function drapeauActif(code: string, opts: { env?: Env; boutique?: string } = {}): Promise<boolean> {
   const d = DRAPEAUX.find(x => x.code === code);
-  if (!d || !DECISIONS_ACTIVABLES.includes(d.decision as any)) return false;
+  if (!d) return false;
+  if (d.decision === 'en_service') return true; // déjà en service : aucun interrupteur ne la coupe
+  if (!activable(d)) return false;
   if (!cleTechnique(code, opts.env ?? process.env)) return false;
-  return (await lireInterrupteurs(opts.boutique ?? BOUTIQUE_DEFAUT)).get(code)?.actif === true;
+  return interrupteurEnEffet(d, (await lireInterrupteurs(opts.boutique ?? BOUTIQUE_DEFAUT)).get(code));
 }
 
 export type Bascule = { ok: true; interrupteur: Interrupteur } | { ok: false; erreur: string };
@@ -75,7 +95,7 @@ export async function basculer(code: string, actif: boolean, motif: string | nul
   const auteur = String(par || '').trim().slice(0, 200);
   if (!auteur) return { ok: false, erreur: 'Auteur requis' };
   if (actif) {
-    if (!DECISIONS_ACTIVABLES.includes(d.decision as any)) {
+    if (!activable(d)) {
       return { ok: false, erreur: `Décision ${d.decision === 'no_go' ? 'NO-GO' : d.decision} dans CONVERSION_FEATURE_FLAGS.md : activation refusée` };
     }
     if (!cleTechnique(code, opts.env ?? process.env)) {
@@ -84,20 +104,20 @@ export async function basculer(code: string, actif: boolean, motif: string | nul
     if (texte.length < MOTIF_MIN) return { ok: false, erreur: `Motif écrit requis (${MOTIF_MIN} caractères au moins)` };
   }
   const ligne = {
-    boutique_id: opts.boutique ?? BOUTIQUE_DEFAUT, code, actif, motif: texte || null,
+    boutique_id: opts.boutique ?? BOUTIQUE_DEFAUT, code, actif, motif: texte || null, decision: actif ? d.decision : null,
     modifie_par: auteur, modifie_le: (opts.maintenant ?? new Date()).toISOString(),
   };
   const { data, error } = await supabaseAdmin.from('conversion_interrupteurs')
-    .upsert(ligne, { onConflict: 'boutique_id,code' }).select('code, actif, motif, modifie_par, modifie_le').single();
+    .upsert(ligne, { onConflict: 'boutique_id,code' }).select(SELECTION).single();
   if (error || !data) return { ok: false, erreur: 'Enregistrement impossible' };
-  return { ok: true, interrupteur: { code: data.code, actif: data.actif === true, motif: data.motif ?? null, modifie_par: data.modifie_par, modifie_le: data.modifie_le } };
+  return { ok: true, interrupteur: lue(data) };
 }
 
 /** Derniers changements (journal en base, jamais modifié). */
 export async function lireJournal(boutique = BOUTIQUE_DEFAUT, limite = 50) {
   try {
     const { data, error } = await supabaseAdmin.from('conversion_interrupteurs_journal')
-      .select('code, actif, avant, motif, par, le').eq('boutique_id', boutique).order('le', { ascending: false }).limit(limite);
+      .select('code, actif, avant, motif, decision, par, le').eq('boutique_id', boutique).order('le', { ascending: false }).limit(limite);
     return error || !Array.isArray(data) ? [] : data;
   } catch {
     return [];
@@ -107,6 +127,5 @@ export async function lireJournal(boutique = BOUTIQUE_DEFAUT, limite = 50) {
 /** État public des fonctions de vitrine : des booléens seulement (route publique). */
 export async function etatVitrine(boutique = BOUTIQUE_DEFAUT): Promise<Record<string, boolean>> {
   const inter = await lireInterrupteurs(boutique);
-  return Object.fromEntries(DRAPEAUX.filter(estVitrine).map(d => [d.code,
-    DECISIONS_ACTIVABLES.includes(d.decision as any) && inter.get(d.code)?.actif === true]));
+  return Object.fromEntries(DRAPEAUX.filter(estVitrine).map(d => [d.code, interrupteurEnEffet(d, inter.get(d.code))]));
 }
