@@ -21,6 +21,17 @@ const produits = [
   { id: idD, price: '4.00', sort_order: 4, frais: false, preorder: true },
   { id: idE, price: '24.00', sort_order: 5, frais: true },
 ];
+/* Sources fictives du garde-fou : prix d'achat 3 €, forfaits et frais
+   Stripe plausibles, plancher de 4 €. Pour 12 € moins 1 € d'offre en
+   retrait, la contribution est de 5,42 € : l'offre passe. */
+const sourcesOk = {
+  devise: 'EUR',
+  produits: new Map([[idA, { cout: 3, lot: false, categorieId: null, fournisseurId: null }]]),
+  reglages: { tauxCotisations: 0.124, preparationMinor: 50, autresVariablesMinor: 10, emballageCaisseMinor: null, emballageWebMinor: 20 },
+  franchiseTva: true, transport: {}, frais: { fixeMinor: 25, taux: 0.015, points: 40 },
+  plancherMinor: 400, tauxMin: null,
+};
+let sourcesGardeFou = sourcesOk;
 let commandes = [];
 let rupture = false;
 let panne = false;
@@ -93,6 +104,8 @@ Module._load = function (name, parent, isMain) {
     rechercherPointsMondialRelay: async () => ({ ok: true, points: [] }),
   };
   if (name === '@/lib/panier-dispo') return { verifierPanier: stock };
+  // Garde-fou de rentabilité : sources de Supply simulées (aucune base réelle).
+  if (name === '@/lib/conversion/garde-fou-sources') return { chargerSourcesRentabilite: async () => sourcesGardeFou };
   if (name.startsWith('@/')) return origLoad.call(this, path.join(root, name.slice(2)), parent, isMain);
   return origLoad.call(this, name, parent, isMain);
 };
@@ -347,6 +360,15 @@ test('PR10 chemin HTTP local, preuve et affectation vérifiées puis quota contr
   assert.equal((await post(un, {}, { 'X-Boutique': 'aa' })).status, 403);
   assert.equal((await post(un, { quote_id: 'a'.repeat(64) })).status, 409);
   assert.equal((await reserverHttp(un, idA)).data.etat, 'non_disponible');
+
+  // Garde-fou de rentabilité : plancher au-dessus de la contribution (5,42 €), ou plancher non fixé → refus, rien d'affecté.
+  sourcesGardeFou = { ...sourcesOk, plancherMinor: 600 };
+  assert.deepEqual((await post(un)).data, { etat: 'non_eligible' });
+  sourcesGardeFou = { ...sourcesOk, plancherMinor: null };
+  assert.deepEqual((await post(un)).data, { etat: 'non_eligible' });
+  sourcesGardeFou = { ...sourcesOk, produits: new Map() };
+  assert.deepEqual((await post(un)).data, { etat: 'non_eligible' });
+  sourcesGardeFou = sourcesOk;
 
   for (const [jeton, bras] of [[un, 'traitement'], [deux, 'traitement'], [temoin, 'temoin']]) {
     const resp = await post(jeton);

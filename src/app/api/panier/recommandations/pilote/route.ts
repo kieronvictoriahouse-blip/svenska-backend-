@@ -5,6 +5,8 @@ import { chargerDevis } from '@/lib/conversion/charger-devis';
 import { porteeOffreCheckoutRecette } from '@/lib/conversion/checkout-offres-recette';
 import { CorpsTropGrand, corpsJson } from '@/lib/conversion/corps-devis';
 import { lireDemandeDevis } from '@/lib/conversion/devis-public';
+import { commandeDepuisDevis, evaluerRentabilite } from '@/lib/conversion/garde-fou-rentabilite';
+import { chargerSourcesRentabilite } from '@/lib/conversion/garde-fou-sources';
 import { contributionBasse, devisComparable } from '@/lib/conversion/offres-recette';
 import { lireDemandePiloteRecette, lirePiloteOffresRecette, verifierPreuvePiloteRecette } from '@/lib/conversion/pilote-offres-recette';
 import { affecterOffreRecette, reserverOffreRecette } from '@/lib/conversion/reservations-offres';
@@ -68,6 +70,14 @@ export async function POST(req: Request) {
     if (basse.minor === null || basse.minor < Math.max(catalogue.plancherMinor, pilote.plancherContributionMinor)) {
       return etat('non_eligible');
     }
+    /* Garde-fou de rentabilité (§ 4) : la commande APRÈS l'offre, jugée
+       avec les coûts réels de Supply et le plancher du titulaire. Il
+       s'ajoute au contrôle du catalogue, il ne le remplace pas : les deux
+       doivent dire oui. Une source illisible refuse (catch plus bas). */
+    const hypothese = commandeDepuisDevis(scenario.quote);
+    const verdict = hypothese && evaluerRentabilite(hypothese, await chargerSourcesRentabilite(boutique, at));
+    if (!verdict || !verdict.ok) return etat('non_eligible');
+    const contributionRetenue = Math.min(basse.minor, verdict.contributionMinor);
 
     if (action.phase === 'affecter') {
       const assignation = await affecterOffreRecette({
@@ -85,7 +95,7 @@ export async function POST(req: Request) {
     const reservation = await reserverOffreRecette({
       boutique, version: pilote.version, jeton: action.jeton, consentementRecette: true,
       cleReservation: action.cleReservation, liaisonHash, idOffre: OFFRE, devise: pilote.devise,
-      engagementMinor: pilote.engagementMinor, contributionBasseMinor: basse.minor,
+      engagementMinor: pilote.engagementMinor, contributionBasseMinor: contributionRetenue,
     });
     if (reservation !== 'reserved') return etat('non_disponible');
 
