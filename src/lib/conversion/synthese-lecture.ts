@@ -27,11 +27,11 @@ export type PeriodeSynthese = NonNullable<ReturnType<typeof lirePeriodeSynthese>
 /** Plus de LIMITE_COMMANDES commandes ou lignes de cohorte : la période doit être réduite. */
 export class PeriodeTropVolumineuse extends Error {}
 
-type Env = Record<string, string | undefined>;
-
-/** Mode test (recette) : mêmes règles que l'enregistrement des paniers. */
-export const statistiquesDeTest = (env: Env = process.env) =>
-  env.CONVERSION_RECIPE_MODE === '1' || env.CONVERSION_CART_REGISTRATION_MODE === 'test';
+/** Mode test (recette) : mêmes règles que l'enregistrement des paniers.
+ *  Lu dans process.env, jamais fourni par l'appelant : le registre des
+ *  interrupteurs (conversion/drapeaux.ts) retrouve ainsi chaque variable lue. */
+export const statistiquesDeTest = () =>
+  process.env.CONVERSION_RECIPE_MODE === '1' || process.env.CONVERSION_CART_REGISTRATION_MODE === 'test';
 
 async function lireCommandes(boutique: string, isTest: boolean, periode: PeriodeSynthese): Promise<CommandePourSynthese[]> {
   const commandes: CommandePourSynthese[] = [];
@@ -70,15 +70,15 @@ async function lireCohorte(boutique: string, isTest: boolean, periode: PeriodeSy
 
 /** Synthèse de conversion d'une boutique sur une période (voir l'en-tête).
  *  Erreurs : PeriodeTropVolumineuse, ou une erreur de lecture (rien de partiel). */
-export async function lireSyntheseConversion(boutique: string, periode: PeriodeSynthese, maintenant: Date, env: Env = process.env) {
+export async function lireSyntheseConversion(boutique: string, periode: PeriodeSynthese, maintenant: Date) {
   // Un code mal formé ne retombe jamais sur la boutique par défaut : refus.
   if (codeBoutique(boutique) !== boutique) throw new Error('Boutique invalide');
-  const isTest = statistiquesDeTest(env);
+  const isTest = statistiquesDeTest();
   const commandes = await lireCommandes(boutique, isTest, periode);
   const cohorte = await lireCohorte(boutique, isTest, periode);
   let experience = null;
   // Expérience de recette seulement : jamais de groupe témoin ni d'A/B en production.
-  if (cohorte && env.CONVERSION_RECIPE_MODE === '1' && env.CONVERSION_OFFRES_RECETTE === '1') {
+  if (cohorte && process.env.CONVERSION_RECIPE_MODE === '1' && process.env.CONVERSION_OFFRES_RECETTE === '1') {
     const { mesurerExperienceRecette } = await import('./synthese-experience');
     experience = await mesurerExperienceRecette(cohorte, boutique, maintenant);
   }

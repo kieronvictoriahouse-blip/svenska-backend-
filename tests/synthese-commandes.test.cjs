@@ -230,7 +230,7 @@ test('lecture partagée (écran admin et MCP) : même synthèse que la route, au
   donneesCohorte = [{ cart_id: 'panier-fixture-prive', cart_created_at: '2026-11-02T10:00:00Z' }];
   reads = [];
   lecturesCohorte = [];
-  const direct = await lireSyntheseConversion('fc', periode, maintenant, {});
+  const direct = await lireSyntheseConversion('fc', periode, maintenant);
   const viaRoute = await (await GET(req('?boutique=fc&from=2026-11-01&to=2026-12-01'))).json();
   assert.deepEqual(direct, viaRoute, 'la route ne fait que contrôler l’accès puis appeler la lecture partagée');
   assert.equal(direct.global.commandes, 2);
@@ -241,7 +241,16 @@ test('lecture partagée (écran admin et MCP) : même synthèse que la route, au
   assert.deepEqual(reads[0].filtres.slice(0, 3), [['eq', 'boutique_id', 'fc'], ['eq', 'is_test', false], ['eq', 'exclude_from_stats', false]]);
   assert.equal(lecturesCohorte[0].params.p_is_test, false);
 
-  const enTest = await lireSyntheseConversion('fc', periode, maintenant, { CONVERSION_CART_REGISTRATION_MODE: 'test' });
+  // Mode test : lu dans process.env, jamais fourni par l'appelant.
+  const ancienMode = process.env.CONVERSION_CART_REGISTRATION_MODE;
+  process.env.CONVERSION_CART_REGISTRATION_MODE = 'test';
+  let enTest;
+  try {
+    enTest = await lireSyntheseConversion('fc', periode, maintenant);
+  } finally {
+    if (ancienMode == null) delete process.env.CONVERSION_CART_REGISTRATION_MODE;
+    else process.env.CONVERSION_CART_REGISTRATION_MODE = ancienMode;
+  }
   assert.equal(enTest.isTest, true);
   assert.deepEqual(reads.at(-1).filtres[1], ['eq', 'is_test', true]);
   data = [];
@@ -254,7 +263,7 @@ test('lecture partagée : boutique mal formée refusée avant toute lecture, jam
   reads = [];
   lecturesCohorte = [];
   for (const b of ['SC', 'x!', '', 'sc ', 'boutique-trop-longue']) {
-    await assert.rejects(lireSyntheseConversion(b, periode, maintenant, {}), /Boutique invalide/, JSON.stringify(b));
+    await assert.rejects(lireSyntheseConversion(b, periode, maintenant), /Boutique invalide/, JSON.stringify(b));
   }
   assert.deepEqual(reads, []);
   assert.deepEqual(lecturesCohorte, []);
@@ -264,14 +273,14 @@ test('lecture partagée : période trop volumineuse et panne levées, jamais de 
   const maintenant = new Date('2026-12-07T12:00:00Z');
   const periode = lirePeriodeSynthese(new URLSearchParams(), maintenant);
   data = Array.from({ length: 10_001 }, () => commande({}));
-  await assert.rejects(lireSyntheseConversion('sc', periode, maintenant, {}), PeriodeTropVolumineuse);
+  await assert.rejects(lireSyntheseConversion('sc', periode, maintenant), PeriodeTropVolumineuse);
   data = [];
   donneesCohorte = Array.from({ length: 10_001 }, (_, i) => ({ cart_id: 'p' + i, cart_created_at: '2026-11-20T10:00:00Z' }));
-  await assert.rejects(lireSyntheseConversion('sc', periode, maintenant, {}), PeriodeTropVolumineuse);
+  await assert.rejects(lireSyntheseConversion('sc', periode, maintenant), PeriodeTropVolumineuse);
   donneesCohorte = [];
   failRead = true;
   try {
-    await assert.rejects(lireSyntheseConversion('sc', periode, maintenant, {}), /Lecture des commandes indisponible/);
+    await assert.rejects(lireSyntheseConversion('sc', periode, maintenant), /Lecture des commandes indisponible/);
   } finally { failRead = false; }
 });
 
