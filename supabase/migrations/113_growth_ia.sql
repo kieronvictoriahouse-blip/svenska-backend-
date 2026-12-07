@@ -338,18 +338,39 @@ CREATE TABLE IF NOT EXISTS growth.ia_cache (
   CHECK (expire_le > cree_le AND expire_le <= cree_le + interval '90 days')
 );
 
--- Lecture : rien si la passerelle est inactive ou arrêtée (une sortie
--- gardée ne sert pas en douce). Chaque lecture est comptée.
+-- Le moteur a-t-il droit à une sortie IA, hors budget ? Mêmes règles et
+-- mêmes motifs que la réservation : passerelle active, aucun arrêt,
+-- moteur connu (Growth), actif et au niveau 2 au moins. NULL = permis.
+-- Contre-audit Conversion du 7/12 : le cache et l'appel identique en
+-- cours ne doivent pas servir un moteur coupé ou au niveau 1.
+CREATE OR REPLACE FUNCTION growth.ia_motif_moteur(p_boutique text, p_engine text, p_task text)
+RETURNS text LANGUAGE plpgsql STABLE SET search_path = growth, pg_catalog AS $$
+DECLARE
+  v_niveau smallint;
+  v_actif  boolean;
+  v_moteur boolean;
+BEGIN
+  SELECT level, enabled INTO v_niveau, v_actif FROM growth.engines WHERE boutique_id = p_boutique AND code = p_engine;
+  v_moteur := FOUND;
+  IF coalesce(growth.ia_reglage(p_boutique, 'ia.actif'), 'false'::jsonb) <> 'true'::jsonb THEN RETURN 'passerelle_inactive'; END IF;
+  IF EXISTS (SELECT 1 FROM growth.kill_switches k
+              WHERE k.boutique_id = p_boutique AND k.active
+                AND (k.scope = 'global' OR k.scope = 'engine:' || p_engine
+                     OR k.scope = 'action_type:ia' OR k.scope = 'action_type:ia.' || p_task)) THEN RETURN 'arret'; END IF;
+  IF growth.ia_machine(p_engine) = 'growth' AND NOT v_moteur THEN RETURN 'moteur_inconnu'; END IF;
+  IF v_moteur AND NOT v_actif THEN RETURN 'moteur_inactif'; END IF;
+  IF v_moteur AND v_niveau < 2 THEN RETURN 'niveau_insuffisant'; END IF;
+  RETURN NULL;
+END $$;
+
+-- Lecture : rien si le moteur n'a pas droit à l'IA (passerelle inactive,
+-- arrêt, moteur coupé ou au niveau 1). Chaque lecture est comptée.
 CREATE OR REPLACE FUNCTION growth.ia_cache_lire(p_boutique text, p_cle text, p_engine text, p_task text)
 RETURNS jsonb LANGUAGE plpgsql SET search_path = growth, pg_catalog AS $$
 DECLARE
   v_sortie jsonb;
 BEGIN
-  IF coalesce(growth.ia_reglage(p_boutique, 'ia.actif'), 'false'::jsonb) <> 'true'::jsonb
-     OR EXISTS (SELECT 1 FROM growth.kill_switches k
-                 WHERE k.boutique_id = p_boutique AND k.active
-                   AND (k.scope = 'global' OR k.scope = 'engine:' || p_engine
-                        OR k.scope = 'action_type:ia' OR k.scope = 'action_type:ia.' || p_task)) THEN
+  IF growth.ia_motif_moteur(p_boutique, p_engine, p_task) IS NOT NULL THEN
     RETURN NULL;
   END IF;
   UPDATE growth.ia_cache SET lectures = lectures + 1, derniere_lecture = now()
@@ -384,12 +405,14 @@ REVOKE ALL ON FUNCTION growth.ia_mois(timestamptz), growth.ia_machine(text), gro
   growth.ia_reglage(text, text), growth.ia_alerte(text, text, text, text, boolean), growth.ia_bilan(text),
   growth.ia_actualiser(text, text), growth.ia_reserver(text, text, text, text, integer, integer, numeric, jsonb),
   growth.ia_regler(bigint, text, integer, integer, numeric, integer), growth.ia_refuser(text, text, text, text, text),
+  growth.ia_motif_moteur(text, text, text),
   growth.ia_cache_lire(text, text, text, text), growth.ia_cache_ecrire(text, text, text, text, text, jsonb, bigint, integer)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION growth.ia_mois(timestamptz), growth.ia_machine(text),
   growth.ia_reglage(text, text), growth.ia_bilan(text), growth.ia_actualiser(text, text),
   growth.ia_reserver(text, text, text, text, integer, integer, numeric, jsonb),
   growth.ia_regler(bigint, text, integer, integer, numeric, integer), growth.ia_refuser(text, text, text, text, text),
+  growth.ia_motif_moteur(text, text, text),
   growth.ia_cache_lire(text, text, text, text), growth.ia_cache_ecrire(text, text, text, text, text, jsonb, bigint, integer)
   TO service_role;
 

@@ -147,6 +147,12 @@ test('données personnelles (durcissement du 7/12) : numéros sans indicatif, IB
     ['3782 822463 10005', 'carte', 'American Express'],
     ['811218-9876', 'identifiant', 'personnummer'],
     ['2 55 08 14 168 025 38', 'identifiant', 'NIR'],
+    // Contre-audit Conversion du 7/12 : formes qui passaient.
+    ['06  12 34 56 78', 'telephone', 'double espace'],
+    ['070 - 123 45 67', 'telephone', 'tiret entouré d’espaces'],
+    ['070 – 123 45 67', 'telephone', 'tiret demi-cadratin'],
+    ['070.123.45.67', 'telephone', 'points'],
+    ['FR76-3000-6000-0112-3456-7890-189', 'iban', 'IBAN à tirets'],
   ];
   for (const [t, nature, pourquoi] of refuses) assert.ok(d(t).includes(nature), `${pourquoi} : ${JSON.stringify(d(t))}`);
   const permis = [
@@ -163,6 +169,12 @@ test('données personnelles (durcissement du 7/12) : numéros sans indicatif, IB
     ['horodatage 1765000000000', 'horodatage'],
     ['CA 3 456 € sur 12 commandes, panier moyen 28,80 €', 'agrégats'],
     ['kexchoklad-se12-pack SD-0400', 'références'],
+    // Contre-audit Conversion du 7/12 : dates jj-mm-aaaa prises pour des téléphones.
+    ['07-12-2026', 'date à tirets'],
+    ['le 01-02-2027', 'date à tirets'],
+    ['du 15-12-2026 au 06-01-2027', 'période'],
+    ['07 12 2026', 'date à espaces'],
+    ['01.12.2026', 'date à points'],
   ];
   for (const [t, pourquoi] of permis) assert.deepEqual(d(t), [], pourquoi);
   assert.equal(gtinValide('7310350118137'), true);
@@ -319,19 +331,23 @@ test('cache : sortie validée relue sans appel ni réservation ; écrite après 
   assert.equal(m.s.appels.length, 1);
 });
 
-test('demandes identiques simultanées : un seul appel au fournisseur', async () => {
-  let liberer;
-  const attente = new Promise((ok) => { liberer = ok; });
-  const m = monter();
-  m.deps.client = () => ({ messages: { create: async (corps) => { m.s.appels.push({ corps }); await attente; return reponseOk(); } } });
-  const p1 = demanderIA(demande(), m.deps);
-  const p2 = demanderIA(demande(), m.deps);
-  await new Promise((ok) => setTimeout(ok, 20));
-  liberer();
-  const [r1, r2] = await Promise.all([p1, p2]);
-  assert.equal(m.s.appels.length, 1);
-  assert.equal(m.s.reservations.length, 1);
-  assert.deepEqual(r1, r2);
+test('demandes identiques simultanées : un seul appel, et seulement pour un moteur qui a droit à l’IA', async () => {
+  for (const [motif, appelsAttendus] of [[null, 1], ['niveau_insuffisant', 2], ['erreur', 2], [undefined, 2]]) {
+    let liberer;
+    const attente = new Promise((ok) => { liberer = ok; });
+    const m = monter();
+    if (motif === 'erreur') m.deps.stockage.motifMoteur = async () => { throw new Error('base'); };
+    else if (motif !== undefined) m.deps.stockage.motifMoteur = async () => motif;
+    m.deps.client = () => ({ messages: { create: async (corps) => { m.s.appels.push({ corps }); await attente; return reponseOk(); } } });
+    const p1 = demanderIA(demande(), m.deps);
+    await new Promise((ok) => setTimeout(ok, 10));
+    const p2 = demanderIA(demande({ engine: 'MIE', tache: 'mie.plan' }), m.deps);
+    await new Promise((ok) => setTimeout(ok, 20));
+    liberer();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(m.s.appels.length, appelsAttendus, `motif ${motif}`);
+    if (appelsAttendus === 1) assert.deepEqual(r1, r2);
+  }
 });
 
 test('sortie avec une donnée personnelle : ni rendue ni gardée, coût réglé', async () => {

@@ -151,6 +151,19 @@ test('cache : lu seulement passerelle active et sans arrêt, compté, périmé i
   await reglage('ia.actif', false);
   assert.equal(await lire(cle), null, 'passerelle inactive : rien n’est servi');
   await reglage('ia.actif', true);
+  // Moteur sans droit à l'IA : rien servi, même gardé par un autre moteur (contre-audit Conversion).
+  const lirePour = async (engine) => (await un(`SELECT growth.ia_cache_lire('sc', $1, $2, 'x.plan') AS s`, [cle, engine])).s;
+  await niveau('RET', 1);
+  assert.equal(await lirePour('RET'), null, 'moteur au niveau 1');
+  assert.equal((await un(`SELECT growth.ia_motif_moteur('sc', 'RET', 'x') AS m`)).m, 'niveau_insuffisant');
+  await niveau('RET', 2);
+  await db.query(`UPDATE growth.engines SET enabled = false WHERE boutique_id = 'sc' AND code = 'RET'`);
+  assert.equal(await lirePour('RET'), null, 'moteur coupé');
+  assert.equal((await un(`SELECT growth.ia_motif_moteur('sc', 'RET', 'x') AS m`)).m, 'moteur_inactif');
+  await db.query(`UPDATE growth.engines SET enabled = true WHERE boutique_id = 'sc' AND code = 'RET'`);
+  assert.deepEqual(await lirePour('RET'), { points: ['x'] }, 'actif au niveau 2 : servi');
+  assert.equal(await lirePour('ZZZ'), null, 'moteur Growth inconnu');
+  assert.equal((await un(`SELECT growth.ia_motif_moteur('sc', 'BLG', 'blg.plan') AS m`)).m, null);
   await db.query(`UPDATE growth.ia_cache SET cree_le = now() - interval '10 days', expire_le = now() - interval '1 day' WHERE cle = $1`, [cle]);
   assert.equal(await lire(cle), null, 'périmé');
   await ecrire('b'.repeat(64), 0);

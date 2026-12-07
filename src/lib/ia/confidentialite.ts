@@ -20,6 +20,15 @@
    Les codes produits restent reconnus : une suite de 8, 12, 13 ou 14
    chiffres dont la clé GTIN est juste n'est pas un numéro. Le doute
    (code-barres mal saisi) donne un refus : c'est le sens sûr.
+
+   Contre-audit Conversion du 7/12 :
+     · dates jj-mm-aaaa, jj mm aaaa, jj.mm.aaaa : jamais des téléphones ;
+     · avant la recherche de téléphones, espaces multiples ramenés à un,
+       tirets longs et « - » entourés d'espaces ramenés à « - », point
+       admis comme séparateur suédois (070.123.45.67) ; IBAN à tirets lus.
+   Faux positifs connus, acceptés (refus, donc sans fuite) : un nombre nu
+   de 10 chiffres commençant par 3 ou 4 (référence d'article, montant en
+   centimes), un code en majuscules de forme IBAN (PO20261207123456).
    ═══════════════════════════════════════════════════════════════ */
 
 export type DonneePersonnelle = 'email' | 'telephone' | 'iban' | 'carte' | 'identifiant';
@@ -35,7 +44,7 @@ const TEL_INTERNATIONAL = new RegExp(`(?:\\+|\\b00)[1-9](?:[\\d.\\-()]|${SEP}){6
 // France : 06 12 34 56 78, 01.23.45.67.89, 0612345678 (même séparateur partout).
 const TEL_FRANCE = new RegExp(`(?<!\\d)0[1-9]((?:${SEP}|[.\\-])?)\\d{2}(?:\\1\\d{2}){3}(?!\\d)`);
 // Suède : 070-123 45 67, 08-123 456 78, 031 12 34 56.
-const TEL_SUEDE = new RegExp(`(?<!\\d)0\\d{1,3}(?:${SEP}|-)\\d{2,3}(?:(?:${SEP}|-)?\\d{2,3}){1,3}(?!\\d)`, 'g');
+const TEL_SUEDE = new RegExp(`(?<!\\d)0\\d{1,3}(?:${SEP}|[\\-.])\\d{2,3}(?:(?:${SEP}|[\\-.])?\\d{2,3}){1,3}(?!\\d)`, 'g');
 /* Suites de chiffres nues, isolées (ni lettre, ni tiret, ni décimale autour) :
    · 10 à 13 chiffres commençant par un indicatif européen (3x, 4x) ;
    · 8 à 10 chiffres commençant par 0 (ligne suédoise sans séparateur). */
@@ -44,7 +53,7 @@ const NU_APRES = '(?![\\w\\-]|[.,]\\d)';
 const TEL_NU_INTERNATIONAL = new RegExp(`${NU_AVANT}[34]\\d{9,12}${NU_APRES}`, 'g');
 const TEL_NU_NATIONAL = new RegExp(`${NU_AVANT}0[1-9]\\d{6,8}${NU_APRES}`, 'g');
 // IBAN : deux lettres, deux chiffres, puis 11 à 30 caractères (espaces permis), toutes casses.
-const IBAN = /\b[A-Za-z]{2}\d{2}(?:[ ]?[A-Za-z0-9]){11,30}\b/g;
+const IBAN = /\b[A-Za-z]{2}\d{2}(?:[ -]?[A-Za-z0-9]){11,30}\b/g;
 // Cartes : 4 groupes de 4 (même séparateur), ou American Express 4-6-5.
 const CARTE = /(?<![\w-])(?:\d{4}([ -]?)\d{4}\1\d{4}\1\d{4}|3[47]\d{2}([ -]?)\d{6}\2\d{5})(?![\w-])/g;
 // Personnummer : (19|20)AAMMJJ-NNNC, tiret ou « + » facultatif.
@@ -91,7 +100,7 @@ function cleIban(compact: string): boolean {
 }
 
 function estIban(m: string): boolean {
-  const brut = m.replace(/ /g, '');
+  const brut = m.replace(/[ -]/g, '');
   const compact = brut.toUpperCase();
   const longueur = IBAN_LONGUEURS[compact.slice(0, 2)];
   // Pays connu : on lit exactement sa longueur (la suite peut être du texte collé).
@@ -120,7 +129,18 @@ function estNir(m: string): boolean {
   return 97 - (Number(corps) % 97) === Number(c.slice(13));
 }
 
-function telephone(t: string): boolean {
+/** Forme réduite pour la recherche de téléphones : espaces multiples → un,
+ *  tirets longs → « - », « 070 - 123 » → « 070-123 ». Jamais de retour à la ligne. */
+const DATE_SEPAREE = /(?<!\d)(?:0[1-9]|[12]\d|3[01])([./ \-])(?:0[1-9]|1[0-2])\1(?:19|20)\d{2}(?!\d)/g;
+const reduireTel = (t: string) => t
+  // Dates jj-mm-aaaa, jj.mm.aaaa, jj mm aaaa, jj/mm/aaaa : retirées avant tout (07.12.2026 14:30 n'est pas un numéro).
+  .replace(/[‐-―−]/g, '-')
+  .replace(DATE_SEPAREE, ' date ')
+  .replace(/[   ]*-[   ]*/g, '-')
+  .replace(/[   ]{2,}/g, ' ');
+
+function telephone(brut: string): boolean {
+  const t = reduireTel(brut);
   for (const m of t.match(TEL_INTERNATIONAL) || []) {
     /* « 00 » collé à des chiffres seuls : code produit seulement si la clé GTIN
        est juste ET qu'aucun indicatif ne suit (000…, 001…). 0046701234567 est
@@ -130,8 +150,9 @@ function telephone(t: string): boolean {
   }
   if (TEL_FRANCE.test(t)) return true;
   for (const m of t.match(TEL_SUEDE) || []) {
-    const n = chiffres(m).length;
-    if (n >= 8 && n <= 10) return true;
+    const n = chiffres(m);
+    if (n.length === 8 && dateCompacte(n)) continue; // 07-12-2026, 07 12 2026, 01.12.2026
+    if (n.length >= 8 && n.length <= 10) return true;
   }
   for (const m of t.match(TEL_NU_INTERNATIONAL) || []) if (!gtinValide(m)) return true;
   for (const m of t.match(TEL_NU_NATIONAL) || []) {

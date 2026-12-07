@@ -40,6 +40,11 @@ export const stockageSupabase: StockageIA = {
     return Number.isFinite(Number(id)) ? Number(id) : null;
   },
 
+  async motifMoteur(r) {
+    const m = await rpc('ia_motif_moteur', { p_boutique: r.boutique, p_engine: r.engine, p_task: r.tache });
+    return typeof m === 'string' ? m : null;
+  },
+
   async lireCache(r) {
     return (await rpc('ia_cache_lire', { p_boutique: r.boutique, p_cle: r.cle, p_engine: r.engine, p_task: r.tache })) ?? null;
   },

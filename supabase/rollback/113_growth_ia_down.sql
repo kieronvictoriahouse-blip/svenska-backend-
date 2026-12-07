@@ -10,6 +10,7 @@ END $$;
 DROP FUNCTION IF EXISTS growth.ia_cache_ecrire(text, text, text, text, text, jsonb, bigint, integer);
 DROP FUNCTION IF EXISTS growth.ia_cache_lire(text, text, text, text);
 DROP TABLE IF EXISTS growth.ia_cache;
+DROP FUNCTION IF EXISTS growth.ia_motif_moteur(text, text, text);
 DROP FUNCTION IF EXISTS growth.ia_refuser(text, text, text, text, text);
 DROP FUNCTION IF EXISTS growth.ia_regler(bigint, text, integer, integer, numeric, integer);
 DROP FUNCTION IF EXISTS growth.ia_reserver(text, text, text, text, integer, integer, numeric, jsonb);

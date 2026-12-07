@@ -16,7 +16,8 @@ import type { DemandeIA, DependancesIA, GammeModele, MotifNonGenere, ResultatAve
         modèle de la gamme, tarif présent et revérifié depuis 90 jours ;
      5. cache : une demande identique déjà servie relit sa sortie validée,
         sans appel ni coût ; deux demandes identiques simultanées dans la
-        même instance n'en font qu'une ;
+        même instance n'en font qu'une. L'un et l'autre seulement pour un
+        moteur qui a lui-même droit à l'IA (actif, niveau 2, sans arrêt) ;
      6. taille de la demande ; max_tokens borné, jamais sous la plus
         longue réponse permise par le schéma (plus le raisonnement) ;
      7. réservation en base (passerelle active, Opus autorisé, arrêts,
@@ -128,11 +129,18 @@ export async function demanderIA(d: DemandeIA, deps: DependancesIA): Promise<Res
       }
     } catch { /* cache illisible : on appelle, comme sans cache */ }
   }
+  /* Rejoindre un appel identique en cours : seulement si ce moteur a lui-même
+     droit à l'IA (contre-audit Conversion du 7/12). Sinon, son propre
+     chemin : la réservation en base dit pourquoi il est refusé. */
   const deja = EN_COURS.get(empreinte);
-  if (deja) return deja;
+  if (deja && stockage.motifMoteur) {
+    let motif: string | null = 'inconnu';
+    try { motif = await stockage.motifMoteur({ boutique: d.boutique, engine: d.engine, tache: d.tache }); } catch { /* doute : pas de partage */ }
+    if (motif === null) return deja;
+  }
   const appel = appeler(d, deps, { cle, reglages, modele, t, effort, besoin, schemaApi, empreinte, cacheJours, refuser });
-  EN_COURS.set(empreinte, appel);
-  try { return await appel; } finally { EN_COURS.delete(empreinte); }
+  if (!EN_COURS.has(empreinte)) EN_COURS.set(empreinte, appel);
+  try { return await appel; } finally { if (EN_COURS.get(empreinte) === appel) EN_COURS.delete(empreinte); }
 }
 
 type Prepare = {

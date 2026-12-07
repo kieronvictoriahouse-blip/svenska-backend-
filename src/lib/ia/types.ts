@@ -104,7 +104,9 @@ export interface StockageIA {
   reserver(r: Reservation): Promise<ReponseReservation>;
   regler(id: number, r: Reglement): Promise<void>;
   refuser(r: { boutique: string; engine: string; tache: string; motif: MotifNonGenere; modele?: string | null }): Promise<number | null>;
-  /** Sortie validée gardée pour cette empreinte (null : absente, périmée, passerelle inactive ou arrêtée). */
+  /** Motif pour lequel ce moteur n'a pas droit à l'IA (hors budget), null s'il y a droit. Sans cette fonction, jamais de partage d'appel en cours. */
+  motifMoteur?(r: { boutique: string; engine: string; tache: string }): Promise<string | null>;
+  /** Sortie validée gardée pour cette empreinte (null : absente, périmée, ou moteur sans droit à l'IA). */
   lireCache?(r: { boutique: string; cle: string; engine: string; tache: string }): Promise<unknown | null>;
   ecrireCache?(r: { boutique: string; cle: string; engine: string; tache: string; modele: string; sortie: unknown; usage_id: number; jours: number }): Promise<void>;
 }
