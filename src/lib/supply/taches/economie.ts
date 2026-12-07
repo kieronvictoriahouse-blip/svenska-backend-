@@ -69,6 +69,20 @@ export function medianesTransport(envois: Array<{ mode: string | null; minor: nu
   return out;
 }
 
+/**
+ * Frais de paiement lus par S10 (mouvements_stripe) pour une commande : une vente web par
+ * son numéro de commande ; une vente de caisse (Tap to Pay, sans numéro de commande chez
+ * Stripe) par le numéro de SA facture. Ce numéro vient de public.invoices :
+ * orders.invoice_number n'est pas renseigné pour la caisse (constat du 7/12, 68 sur 68).
+ * Somme des frais de ses factures rattachées ; null si aucun mouvement, jamais 0.
+ */
+export function fraisLus(numeroCommande: string | null, numerosFacture: Array<string | null | undefined>, fraisPar: Map<string, number>): number | null {
+  if (numeroCommande && fraisPar.has('commande:' + numeroCommande)) return fraisPar.get('commande:' + numeroCommande)!;
+  const cles = Array.from(new Set(numerosFacture.filter((n): n is string => typeof n === 'string' && n.length > 0)))
+    .map(n => 'facture:' + n).filter(c => fraisPar.has(c));
+  return cles.length ? cles.reduce((s, c) => s + fraisPar.get(c)!, 0) : null;
+}
+
 /** Dernier prix de ticket validé par produit, en € (prix en couronnes ÷ change du ticket), hors port d'approche. */
 export function derniersPrixTicket(lignes: Array<{ product_id: string; releve_le: string; prix_sek: number | string; change_estime: number | string; source: string }>): Map<string, number> {
   const dernier = new Map<string, { jour: string; eur: number }>();
@@ -112,7 +126,7 @@ const economieLignes: Tache = async (ctx: ContexteTache): Promise<ResultatTache>
       return r.data || [];
     }),
     parLots(ids, async lot => {
-      const r = await supabaseAdmin.from('invoices').select('order_id, total_tva, total_ttc, status, finalized_at').in('order_id', lot).eq('status', 'paid');
+      const r = await supabaseAdmin.from('invoices').select('order_id, number, total_tva, total_ttc, status, finalized_at').in('order_id', lot).eq('status', 'paid');
       if (r.error) throw new Error('factures : ' + r.error.message);
       return r.data || [];
     }),
@@ -151,6 +165,12 @@ const economieLignes: Tache = async (ctx: ContexteTache): Promise<ResultatTache>
   }]));
   const facturesPar = new Map<string, any[]>();
   for (const f of factures) if (f.finalized_at) facturesPar.set(String(f.order_id), [...(facturesPar.get(String(f.order_id)) || []), f]);
+  // Numéros de facture par commande (invoices.order_id est du texte) : seule clé d'une vente de caisse.
+  const numerosPar = new Map<string, string[]>();
+  for (const f of factures) {
+    const cle = String(f.order_id).toLowerCase();
+    if (typeof f.number === 'string' && f.number) numerosPar.set(cle, [...(numerosPar.get(cle) || []), f.number]);
+  }
   const fraisPar = new Map<string, number>();
   for (const m of frais) {
     const cle = m.commande ? 'commande:' + m.commande : 'facture:' + m.facture;
@@ -170,8 +190,7 @@ const economieLignes: Tache = async (ctx: ContexteTache): Promise<ResultatTache>
     const fs = facturesPar.get(id) || [];
     const facture = fs.length === 1 && minorOuNull(fs[0].total_ttc) === totalMinor ? minorOuNull(fs[0].total_tva) : null;
     const verifie = k.fx_source === 'stripe' && k.stripe_balance_tx && rembourseMinor === 0 ? minorOuNull(k.stripe_fee_eur) : null;
-    const cleFrais = [o.order_number && 'commande:' + o.order_number, k.invoice_number && 'facture:' + k.invoice_number].find(x => x && fraisPar.has(x));
-    const lu = cleFrais ? fraisPar.get(cleFrais)! : null;
+    const lu = fraisLus(o.order_number || null, [k.invoice_number, ...(numerosPar.get(id.toLowerCase()) || [])], fraisPar);
     const commande: CommandeEco = {
       id, numero: o.order_number || null, jour: String(o.jour).slice(0, 10), canal: o.canal === 'caisse' ? 'caisse' : 'web', devise,
       totalMinor, portMinor: minorOuNull(o.shipping) ?? 0, rembourseMinor, livraison: k.delivery_mode || null,

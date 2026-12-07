@@ -207,6 +207,19 @@ test('§ 3 : répartition comptable, médianes, derniers tickets, 12 mois, régl
   assert.equal(par.validerParametre('economie.hypotheses', { temps_titulaire_non_compte: 'non' }, '2026-12-07').ok, false);
 });
 
+test('frais de paiement : vente web par numéro de commande, vente de caisse par sa facture (public.invoices)', () => {
+  const tache = chargerTs('src/lib/supply/taches/economie.ts', { ...doublures, '@/lib/growth/db': { growthDb: () => ({}) }, '../db': {}, './compta': { lireAgregatsOdoo: async () => [] } });
+  const frais = new Map([['commande:SD-0001', 45], ['facture:FAC-2026-0001', 12], ['facture:FAC-2026-0002', 7]]);
+  assert.equal(tache.fraisLus('SD-0001', [], frais), 45, 'web');
+  // Caisse : orders.invoice_number vide, le numéro vient de public.invoices.
+  assert.equal(tache.fraisLus(null, [null, 'FAC-2026-0001'], frais), 12, 'caisse');
+  assert.equal(tache.fraisLus('POS-1', [undefined, 'FAC-2026-0001', 'FAC-2026-0001'], frais), 12, 'une facture vue deux fois : comptée une fois');
+  assert.equal(tache.fraisLus(null, ['FAC-2026-0001', 'FAC-2026-0002'], frais), 19, 'deux paiements, deux factures');
+  assert.equal(tache.fraisLus('SD-0001', ['FAC-2026-0002'], frais), 45, 'le numéro de commande prime');
+  assert.equal(tache.fraisLus(null, ['FAC-2026-0099', ''], frais), null, 'aucun mouvement : manquant, jamais 0');
+  assert.equal(tache.fraisLus(null, [], new Map()), null);
+});
+
 test('réglage du plancher des offres (garde-fou Conversion § 4) : bornes de la lecture, rien par défaut', () => {
   const v = (x) => par.validerParametre('conversion.garde_fou_rentabilite', x, '2026-12-07');
   assert.deepEqual(v({ plancher_contribution_eur: 4.5 }), { ok: true, valeur: { plancher_contribution_eur: 4.5 } });
