@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
   if (!UUID.test(id) || !DECISIONS.has(decision) || (motif !== null && !MOTIFS.has(motif))) return reponse({ error: 'décision invalide' }, 400);
   if (decision === 'ecartee' && !motif) return reponse({ error: 'un motif est requis pour écarter' }, 400);
   const { error } = await supplyDb().from('decisions_opportunites').upsert({
-    boutique_id: g.boutique, opportunite_id: id, version_contrat: 1, decision, motif_code: motif, decide_par: 'titulaire', decide_le: new Date().toISOString(),
+    boutique_id: g.boutique, opportunite_id: id, version_contrat: 1, decision, motif_code: motif, decide_par: g.auteur, decide_le: new Date().toISOString(),
   }, { onConflict: 'boutique_id,opportunite_id' });
   if (error) return reponse({ error: error.message }, 500);
   return reponse({ ok: true });
