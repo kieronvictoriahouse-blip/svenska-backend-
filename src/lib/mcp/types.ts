@@ -145,6 +145,9 @@ export type Outil = {
   /** Effet irréversible possible (remboursement, envoi…) : les clients demandent confirmation. */
   destructif?: boolean;
   idempotent?: boolean;
+  /** Outil financier par nature (trésorerie, bénéfice, coûts, contribution) : exige EN PLUS le
+      domaine finance, présent seulement si la connexion a la portée mcp:finance. */
+  finance?: boolean;
   executer(ctx: ContexteOutil, args: Record<string, any>): Promise<ResultatOutil>;
 };
 

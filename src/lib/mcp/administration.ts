@@ -153,11 +153,11 @@ export async function operation(user: User, corps: any, d: DepsAdmin): Promise<R
       if (libelle.length < 2) return refus('Libellé requis (ex. Kieron, Victoria).');
       const niveau = Math.trunc(Number(corps.niveau_max));
       if (!(niveau >= 0 && niveau <= 4)) return refus('Niveau 0 à 4.');
-      const domaines = Array.isArray(corps.domaines) ? corps.domaines.map(String).filter((x: string) => (DOMAINES as readonly string[]).includes(x)) : [...DOMAINES];
+      const domaines = Array.isArray(corps.domaines) ? corps.domaines.map(String).filter((x: string) => (DOMAINES as readonly string[]).includes(x)) : DOMAINES.filter(x => x !== 'finance');   // finance jamais par défaut
       const interdits = Array.isArray(corps.outils_interdits) ? corps.outils_interdits.map(String).filter((n: string) => d.outils.some(o => o.nom === n)) : [];
       ok(await d.mcp.from('profils').upsert({ user_id: uid, libelle, email_masque: compte.email_masque, niveau_max: niveau, domaines, outils_interdits: interdits, actif: corps.actif === true, modifie_le: new Date().toISOString(), modifie_par: qui }, { onConflict: 'user_id' }), 'profils');
       if (corps.actif !== true) await revoquerUtilisateur(d, uid, 'profil désactivé');
-      await trace(`profil ${libelle} : niveau ${niveau}, ${domaines.length} domaines, ${corps.actif === true ? 'actif' : 'inactif'}`);
+      await trace(`profil ${libelle} : niveau ${niveau}, ${domaines.length} domaines (${domaines.includes('finance') ? 'avec' : 'sans'} finance), ${corps.actif === true ? 'actif' : 'inactif'}`);
       return { status: 200, json: { ok: true } };
     }
     case 'revoquer_connexion': {
@@ -186,8 +186,8 @@ export async function operation(user: User, corps: any, d: DepsAdmin): Promise<R
     case 'jeton_personnel': {
       if (!d.config.ressource) return refus('Serveur MCP non configuré.');
       try {
-        const r = await creerJetonPersonnel(d.magasin, { userId: user.id, nom: String(corps.nom || 'Jeton personnel'), niveau: Number(corps.niveau) || 1, jours: Number(corps.jours) || 30 }, d.config);
-        await trace(`jeton personnel créé (${r.client_id}), expire ${r.expire_le.slice(0, 10)}`);
+        const r = await creerJetonPersonnel(d.magasin, { userId: user.id, nom: String(corps.nom || 'Jeton personnel'), niveau: Number(corps.niveau) || 1, jours: Number(corps.jours) || 30, finance: corps.finance === true }, d.config);
+        await trace(`jeton personnel créé (${r.client_id}), expire ${r.expire_le.slice(0, 10)}${corps.finance === true ? ', avec données financières si le profil les a' : ''}`);
         return { status: 200, json: { ok: true, jeton: r.jeton, expire_le: r.expire_le, avertissement: 'Affiché une seule fois. À coller dans l’outil qui l’utilise, jamais dans un fichier du dépôt.' } };
       } catch (e: any) { return refus(String(e?.message || e)); }
     }

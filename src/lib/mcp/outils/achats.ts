@@ -36,6 +36,7 @@ export const outilsAchats: Outil[] = [
   },
   {
     nom: 'achats_budget',
+    finance: true,
     titre: 'Budget d’achat disponible',
     domaine: 'achats',
     niveau: 1,
@@ -134,6 +135,7 @@ export const outilsAchats: Outil[] = [
   },
   {
     nom: 'achats_historique_couts',
+    finance: true,
     titre: 'Historique des coûts d’achat d’un produit',
     domaine: 'achats',
     niveau: 1,
@@ -147,6 +149,7 @@ export const outilsAchats: Outil[] = [
   },
   {
     nom: 'achats_simuler_tournee',
+    finance: true,
     titre: 'Simuler le coût d’une tournée d’achat',
     domaine: 'achats',
     niveau: 2,
@@ -165,6 +168,7 @@ export const outilsAchats: Outil[] = [
   },
   {
     nom: 'achats_simuler_niveaux',
+    finance: true,
     titre: 'Simuler la rentabilité à un niveau de chiffre d’affaires',
     domaine: 'achats',
     niveau: 2,

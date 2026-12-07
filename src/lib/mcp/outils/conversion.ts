@@ -74,6 +74,7 @@ export const outilsConversion: Outil[] = [
   },
   {
     nom: 'conversion_simuler_commande',
+    finance: true,
     titre: 'Rentabilité d’une offre, d’une promotion ou d’un port',
     domaine: 'conversion',
     niveau: 1,

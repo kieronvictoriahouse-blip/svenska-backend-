@@ -14,7 +14,7 @@
    `donnees` et documentées dans MCP_TOOLS_REGISTRY.md.
    ═══════════════════════════════════════════════════════════════════ */
 import { LIBELLES_NIVEAU, VERSION_CONTRAT, VERSION_SERVEUR, VERSIONS_PROTOCOLE } from './config';
-import { caviarder, protegerSortie } from './confidentialite';
+import { caviarder, protegerSortie, retirerFinance } from './confidentialite';
 import { avecDefauts, type Schema, valider } from './schema';
 import { type Acteur, type ContexteOutil, ErreurOutil, type Outil, type ResultatOutil } from './types';
 
@@ -61,6 +61,7 @@ export function refusOutil(acteur: Acteur, outil: Outil, desactives: Set<string>
   if (desactives.has(outil.nom)) return 'Outil désactivé par le titulaire.';
   if (acteur.outilsInterdits.has(outil.nom)) return 'Outil interdit pour ce profil.';
   if (!acteur.domaines.has(outil.domaine)) return `Domaine « ${outil.domaine} » non autorisé pour ce profil.`;
+  if (outil.finance && !acteur.domaines.has('finance')) return 'Données financières non accordées à cette connexion (portée « mcp:finance », à cocher à l’autorisation de l’assistant).';
   if (outil.niveau > acteur.niveau) {
     return `Niveau ${outil.niveau} (${LIBELLES_NIVEAU[outil.niveau]}) requis ; cette connexion a le niveau ${acteur.niveau} (${LIBELLES_NIVEAU[acteur.niveau]}).`;
   }
@@ -181,7 +182,9 @@ async function appelerOutil(id: unknown, params: any, env: EnvironnementProtocol
     return outilErreur('Erreur interne pendant l’exécution de l’outil (détail au journal technique).', 'erreur');
   }
   // Garde de sortie commune : aucune donnée personnelle ni secret, quel que soit l'outil.
-  const protege: ResultatOutil = { ...r, donnees: protegerSortie(r.donnees), resume: r.resume ? caviarder(r.resume) : r.resume };
+  // Sans la portée finance, les champs financiers sont retirés de TOUTE réponse (filet commun).
+  const donnees = env.acteur.domaines.has('finance') ? r.donnees : retirerFinance(r.donnees);
+  const protege: ResultatOutil = { ...r, donnees: protegerSortie(donnees), resume: r.resume ? caviarder(r.resume) : r.resume };
   const { corps, octets } = plafonner(enveloppe(nom, protege, env.contexte.maintenant), env.limiteOctets);
   const texte = JSON.stringify(corps);
   await fin('ok', octets, null);

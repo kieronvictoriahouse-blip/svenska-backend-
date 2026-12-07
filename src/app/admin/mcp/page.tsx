@@ -36,6 +36,7 @@ export default function AssistantsMcpPage() {
   const [occupe, setOccupe] = useState(false);
   const [jeton, setJeton] = useState<{ jeton: string; expire_le: string } | null>(null);
   const [cible, setCible] = useState<string | null>(null);
+  const [jetonFinance, setJetonFinance] = useState(false);
 
   const charger = useCallback(async () => {
     const r = await adminFetch('/api/admin/mcp');
@@ -130,7 +131,7 @@ export default function AssistantsMcpPage() {
           <div key={c.user_id + c.client_id} style={{ display: 'flex', gap: 10, justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderTop: `1px solid ${T.border}`, flexWrap: 'wrap' }}>
             <div>
               <b>{c.nom}</b> <span style={petit}>({c.assistant}{c.type === 'jeton_personnel' ? ', jeton personnel' : ''})</span>
-              <div style={petit}>{c.personne} · {c.scope.split(' ').length > 0 ? NIVEAUX[Math.min(4, c.scope.split(' ').length)] : ''} · dernier usage {date(c.dernier_usage_le)} · jusqu’au {date(c.expire_le)}</div>
+              <div style={petit}>{c.personne} · {(() => { const p = String(c.scope || '').split(' ').filter(Boolean); const n = p.filter((x: string) => x !== 'mcp:finance').length; return (n > 0 ? NIVEAUX[Math.min(4, n)] : '') + (p.includes('mcp:finance') ? ' + données financières' : ''); })()} · dernier usage {date(c.dernier_usage_le)} · jusqu’au {date(c.expire_le)}</div>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button className="sc-btn" disabled={occupe} onClick={() => op({ op: 'revoquer_connexion', user_id: c.user_id, client_id: c.client_id }, 'Révoquer cette connexion ? L’assistant devra se reconnecter.')}>Révoquer</button>
@@ -198,7 +199,14 @@ export default function AssistantsMcpPage() {
           <div style={{ ...petit, marginBottom: 8 }}>Pour Claude Code, l’API Anthropic ou l’API OpenAI, sans écran de connexion. Affiché une seule fois, 90 jours au plus, révocable ci-dessus.</div>
           {jeton
             ? <div><code style={{ wordBreak: 'break-all', fontSize: 12, background: '#F3F4F6', padding: 8, display: 'block', borderRadius: 6 }}>{jeton.jeton}</code><div style={petit}>Expire le {date(jeton.expire_le)}. Copiez-le maintenant : il ne sera plus affiché.</div></div>
-            : <button className="sc-btn" style={plein} disabled={occupe} onClick={async () => { const d = await op({ op: 'jeton_personnel', nom: 'Jeton personnel', niveau: 1, jours: 30 }, 'Créer un jeton personnel en lecture seule, valable 30 jours ?'); if (d?.jeton) setJeton({ jeton: d.jeton, expire_le: d.expire_le }); }}>Créer un jeton (lecture, 30 jours)</button>}
+            : <div>
+                {etat.moi.profil?.domaines?.includes('finance') && (
+                  <label style={{ ...petit, display: 'block', marginBottom: 8 }}>
+                    <input type="checkbox" checked={jetonFinance} disabled={occupe} onChange={e => setJetonFinance(e.target.checked)} /> Inclure les données financières (coûts, marges, trésorerie). Décoché par défaut.
+                  </label>
+                )}
+                <button className="sc-btn" style={plein} disabled={occupe} onClick={async () => { const fin = jetonFinance && !!etat.moi.profil?.domaines?.includes('finance'); const d = await op({ op: 'jeton_personnel', nom: 'Jeton personnel', niveau: 1, jours: 30, finance: fin }, `Créer un jeton personnel en lecture seule, valable 30 jours, ${fin ? 'AVEC' : 'sans'} données financières ?`); if (d?.jeton) setJeton({ jeton: d.jeton, expire_le: d.expire_le }); }}>Créer un jeton (lecture, 30 jours)</button>
+              </div>}
         </div>
       )}
 

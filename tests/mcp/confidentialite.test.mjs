@@ -57,7 +57,8 @@ const ligne = () => ({
   gtin: '7310350118663', reference: 'PO-2026-031',
   shipping_address: { line1: RUE, city: 'Lyon', postal_code: '69003', country: 'FR' }, address: RUE,
   notes: `Merci de rappeler au ${TEL} ou ${EMAIL}`, message: `Contact ${EMAIL}`, body: `Écrire à ${EMAIL}`, comment: `Tél ${TEL}`,
-  total: 12.5, total_minor: 1250, price: 4.9, cost_price: 2.1, stock: 3, is_active: true, name_fr: 'Produit', created_at: '2026-11-02T10:00:00Z',
+  total: 12.5, total_minor: 1250, price: 4.9, cost_price: 2.17, stock: 3,
+  marge_eur: 913.37, contributionMinor: 91337, tresorerie_disponible: 77341, estimated_cost_eur: 6543.21, transport_cost_real: 4321.09, montant_minor: 55511, is_active: true, name_fr: 'Produit', created_at: '2026-11-02T10:00:00Z',
   stripe_session_id: 'cs_test_123', recovery_token: 'jeton-secret-de-reprise', ip: '203.0.113.9',
 });
 
@@ -120,6 +121,44 @@ test('balayage : aucun outil ne renvoie e-mail, téléphone, nom complet, rue ou
   assert.deepEqual(fuites, []);
   // Une majorité d'outils s'exécute vraiment sur ces données (le balayage n'est pas vide).
   assert.ok(bilan.ok.length >= 35, `outils exécutés : ${bilan.ok.length} ; en erreur : ${bilan.erreur.join(', ')}`);
+});
+
+/* ── Portée finance ─────────────────────────────────────────────── */
+test('clés financières reconnues, le reste intact', () => {
+  for (const k of ['cost_price', 'costPrice', 'cout_transport_reel', 'marge_eur', 'contributionMinor', 'tresorerie', 'benefice_mois', 'stripe_fee', 'frais', 'plancher_eur', 'budget_mensuel', 'prix_achat_sek', 'ad_spend', 'roas', 'cotisations'])
+    assert.ok(conf.cleFinanciere(k), k);
+  for (const k of ['price', 'prix', 'total', 'total_minor', 'stock', 'feed', 'merchant_feed', 'statut', 'resultat', 'code', 'achats_recommandes', 'chargement', 'quantite', 'poids_net_g', 'ca_mois'])
+    assert.ok(!conf.cleFinanciere(k), k);
+  assert.deepEqual(conf.retirerFinance({ a: 1, cost_price: 2, l: [{ marge: 1, ok: true }, { cle: 'tresorerie.disponible_prudent', valeur: 9 }] }), { a: 1, l: [{ ok: true }, {}] });
+});
+
+test('sans portée finance : outils financiers refusés et aucun champ financier dans aucune réponse', async () => {
+  const m = magasinMemoire(); profils(m);
+  const domaines = new Set(OUTILS.map(o => o.domaine).filter(d => d !== 'finance'));
+  const acteur = { userId: KIERON, libelle: 'Kieron', emailMasque: null, clientId: 'c1', assistant: 'claude', niveau: 4, domaines, outilsInterdits: new Set(), natureJeton: 'acces' };
+  const env = { acteur, outils: OUTILS, desactives: new Set(), arret: false, limiteOctets: 200000, contexte: { magasin: m, config: configMcp({ MCP_ACTIF: '1', MCP_ORIGINE: 'https://admin.exemple.test' }), reglages: await m.reglages(), pont: pontRempli, maintenant: new Date('2026-12-07T10:00:00Z'), db: fausseBaseRemplie() } };
+  const liste = (await proto.traiterMessage({ jsonrpc: '2.0', id: 0, method: 'tools/list', params: {} }, env)).result.tools.map(t => t.name);
+  const financiers = OUTILS.filter(o => o.finance || o.domaine === 'finance').map(o => o.nom);
+  assert.ok(financiers.length >= 13, financiers.join(', '));
+  for (const n of financiers) assert.ok(!liste.includes(n), `${n} listé sans finance`);
+  const fuites = [];
+  let executes = 0;
+  const cles = (v, chemin, outil) => {
+    if (!v || typeof v !== 'object') return;
+    for (const [k, x] of Object.entries(v)) { if (conf.cleFinanciere(k)) fuites.push(`${outil} → ${chemin}.${k}`); cles(x, `${chemin}.${k}`, outil); }
+  };
+  const erreurConsole = console.error; console.error = () => {};
+  try {
+    for (const o of OUTILS.filter(x => x.nom !== 'action_confirmer')) {
+      const r = (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: o.nom, arguments: argsValides(o.entree) } }, env)).result;
+      const texte = r.content.map(c => c.text).join('\n');
+      if (financiers.includes(o.nom)) { assert.ok(r.isError && /financ/i.test(texte), `${o.nom} non refusé`); continue; }
+      if (!r.isError) { executes++; cles(r.structuredContent?.donnees, 'donnees', o.nom); }
+      for (const s of ['2.17', '913.37', '91337', '77341', '6543.21', '4321.09', '555.11']) if (texte.includes(s)) fuites.push(`${o.nom} → valeur ${s}`);
+    }
+  } finally { console.error = erreurConsole; }
+  assert.deepEqual(fuites, []);
+  assert.ok(executes >= 30, `outils exécutés : ${executes}`);
 });
 
 /* ── Pont : authentification par l'objet, jamais par l'en-tête ──── */

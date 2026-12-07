@@ -164,7 +164,7 @@ export const outilsCroissance: Outil[] = [
         type: 'croissance.decision_action', params: { id: a.id, decision: a.decision, texte: a.texte ?? null },
         resume: `${a.decision === 'approuver' ? 'Approuver' : 'Rejeter'} l’action ${act.engine} « ${String(act.title).slice(0, 160)} » (${act.action_type}, risque ${act.risk}).`,
         consequences: a.decision === 'approuver'
-          ? ['L’action est soumise au garde-fou Growth au prochain passage ; elle peut encore être bloquée (budget, arrêt, simulation).', `Objectif du moteur : ${String(act.objective ?? 'non précisé').slice(0, 160)} — résultat attendu : ${String(act.expected_result ?? 'non précisé').slice(0, 120)}.`, `Coût estimé : ${Number(act.estimated_cost_eur || 0).toFixed(2)} € ; réversible : ${act.reversible ? 'oui' : 'non'}.`]
+          ? ['L’action est soumise au garde-fou Growth au prochain passage ; elle peut encore être bloquée (budget, arrêt, simulation).', `Objectif du moteur : ${String(act.objective ?? 'non précisé').slice(0, 160)} — résultat attendu : ${String(act.expected_result ?? 'non précisé').slice(0, 120)}.`, `${ctx.acteur.domaines.has('finance') ? `Coût estimé : ${Number(act.estimated_cost_eur || 0).toFixed(2)} €` : 'Coût estimé : visible dans le back-office (données financières non accordées à cet assistant)'} ; réversible : ${act.reversible ? 'oui' : 'non'}.`]
           : ['L’action est fermée ; le moteur peut la reproposer plus tard si le signal persiste.'],
         versionObjet: `statut:${act.status}`, cleIdempotence: a.cle_idempotence,
       });

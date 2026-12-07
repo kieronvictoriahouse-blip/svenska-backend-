@@ -60,6 +60,11 @@ h1{font-size:1.3rem;margin:0 0 1rem}.carte{border:1px solid #e5e7eb;border-radiu
     var max=Math.min(i.niveau_demande,i.niveau_max);
     d.appendChild(el('p',{'class':'petit'},'Choisissez le niveau accordé (au plus '+max+' — '+NIV[max]+'). Les actions sensibles devront toujours être confirmées.'));
     for(var n=1;n<=max;n++){var l=el('label');var r=el('input',{type:'radio',name:'niveau',value:String(n)});if(n===1)r.checked=true;l.appendChild(r);l.appendChild(document.createTextNode(' '+n+' — '+NIV[n]));d.appendChild(l);}
+    if(i.finance_demandee&&i.finance_possible){
+      var f=el('div',{'class':'carte att'});var lf=el('label');var cf=el('input',{type:'checkbox',id:'finance'});lf.appendChild(cf);
+      lf.appendChild(document.createTextNode(' Autoriser aussi les données financières pour cet assistant : coûts d’achat, marges, contributions, trésorerie, résultats.'));
+      f.appendChild(lf);f.appendChild(el('p',{'class':'petit'},'Décoché par défaut. Sans cette case, l’assistant ne voit ni coûts ni marges.'));d.appendChild(f);
+    }else if(i.finance_demandee){d.appendChild(el('p',{'class':'petit'},'Données financières demandées : non accordables, votre profil n’a pas le domaine finance.'));}
     var b=el('div',{'class':'actions'});
     var oui=el('button',{type:'button','class':'ok'},'Autoriser');var non=el('button',{type:'button'},'Refuser');
     oui.onclick=function(){decider(true);};non.onclick=function(){decider(false);};
@@ -69,8 +74,9 @@ h1{font-size:1.3rem;margin:0 0 1rem}.carte{border:1px solid #e5e7eb;border-radiu
   }
   function decider(accepte){
     var c=document.querySelector('input[name=niveau]:checked');var n=c?Number(c.value):1;
+    var cf=document.getElementById('finance');var fin=!!(cf&&cf.checked);
     Array.prototype.forEach.call(document.querySelectorAll('button'),function(b){b.disabled=true;});
-    appeler({op:'decider',demande:demande,accepte:accepte,niveau:n}).then(function(r){
+    appeler({op:'decider',demande:demande,accepte:accepte,niveau:n,finance:fin}).then(function(r){
       if(r.s===200&&r.j.redirect){window.location.replace(r.j.redirect);return;}
       if(r.s===401){connexion();return;}
       message(r.j.erreur||r.j.error||'Décision impossible.',true);
@@ -122,8 +128,9 @@ export async function decisionConsentement(req: NextRequest, m: Magasin, c: Conf
     return json(i, 'erreur' in i ? 409 : 200);
   }
   if (corps.op === 'decider') {
-    const r = await decider(m, demande, user.id, corps.accepte === true, Number(corps.niveau), c);
-    await m.journaliser({ user_id: user.id, client_id: null, methode: 'oauth/consentement', outil: null, niveau: corps.accepte === true ? Math.trunc(Number(corps.niveau)) || null : null, resultat: r.redirect && corps.accepte === true ? 'ok' : 'refuse', duree_ms: null, octets: null, detail: r.erreur ? r.erreur.slice(0, 300) : (corps.accepte === true ? 'accordé' : 'refusé par la personne') });
+    const finance = corps.finance === true;
+    const r = await decider(m, demande, user.id, corps.accepte === true, Number(corps.niveau), c, finance);
+    await m.journaliser({ user_id: user.id, client_id: null, methode: 'oauth/consentement', outil: null, niveau: corps.accepte === true ? Math.trunc(Number(corps.niveau)) || null : null, resultat: r.redirect && corps.accepte === true ? 'ok' : 'refuse', duree_ms: null, octets: null, detail: r.erreur ? r.erreur.slice(0, 300) : (corps.accepte === true ? (finance ? 'accordé, avec données financières' : 'accordé, sans données financières') : 'refusé par la personne') });
     return r.redirect ? json({ redirect: r.redirect }) : json({ erreur: r.erreur }, 409);
   }
   return json({ erreur: 'Opération inconnue' }, 400);

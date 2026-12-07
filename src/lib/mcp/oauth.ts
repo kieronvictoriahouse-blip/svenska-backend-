@@ -12,7 +12,7 @@
      peut accorder que le niveau de son profil MCP (jamais plus).
    ═══════════════════════════════════════════════════════════════════ */
 import { randomUUID } from 'node:crypto';
-import { assistantDeRetour, type ConfigMcp, DUREES, HOTES_BOUCLE, HOTES_CIMD, HOTES_RETOUR, niveauDePortee, PORTEES_LISTE, porteePourNiveau } from './config';
+import { aFinance, assistantDeRetour, type ConfigMcp, DUREES, HOTES_BOUCLE, HOTES_CIMD, HOTES_RETOUR, niveauDePortee, PORTEE_FINANCE, PORTEES_LISTE, porteePourNiveau } from './config';
 import { aleatoire, egalConstant, empreinte, pkceValide } from './crypto';
 import type { Acteur, Client, Magasin } from './types';
 
@@ -189,12 +189,15 @@ export async function infosDemande(m: Magasin, demandeId: string, userId: string
     client: { nom: client.nom, assistant: client.assistant, type: client.type, retour: new URL(d.redirect_uri).host },
     niveau_demande: niveauDePortee(d.scope),
     niveau_max: Math.min(profil.niveau_max, client.niveau_max),
+    // Case « données financières » : proposée seulement si l'assistant la demande ET que le profil a le domaine.
+    finance_demandee: aFinance(d.scope),
+    finance_possible: profil.domaines.includes('finance'),
     profil: profil.libelle,
     expire_le: d.expire_le,
   };
 }
 
-export async function decider(m: Magasin, demandeId: string, userId: string, accepte: boolean, niveauChoisi: number, c: ConfigMcp): Promise<{ redirect?: string; erreur?: string }> {
+export async function decider(m: Magasin, demandeId: string, userId: string, accepte: boolean, niveauChoisi: number, c: ConfigMcp, finance = false): Promise<{ redirect?: string; erreur?: string }> {
   const d = await m.demande(demandeId);
   if (!d || d.traitee_le || Date.parse(d.expire_le) < Date.now()) return { erreur: 'Demande expirée ou déjà traitée.' };
   if (!(await m.traiterDemande(demandeId))) return { erreur: 'Demande déjà traitée.' };
@@ -205,9 +208,10 @@ export async function decider(m: Magasin, demandeId: string, userId: string, acc
   const niveau = Math.max(0, Math.min(Math.trunc(Number(niveauChoisi) || 0), plafond));
   if (niveau < 1) return { erreur: 'Niveau 1 au moins.' };
   const code = 'scc_' + aleatoire(32);
+  const avecFinance = finance === true && aFinance(d.scope) && profil.domaines.includes('finance');
   await m.creerCode({
     empreinte: empreinte(code), client_id: d.client_id, user_id: userId, redirect_uri: d.redirect_uri,
-    code_challenge: d.code_challenge, scope: porteePourNiveau(niveau), resource: d.resource,
+    code_challenge: d.code_challenge, scope: porteePourNiveau(niveau) + (avecFinance ? ' ' + PORTEE_FINANCE : ''), resource: d.resource,
     expire_le: new Date(Date.now() + DUREES.codeSecondes * 1000).toISOString(),
   });
   return { redirect: urlRetour(d.redirect_uri, { code, state: d.state, iss: c.origine }) };
@@ -333,14 +337,15 @@ export async function verifierAcces(m: Magasin, autorisation: string | null, c: 
     empreinteJeton: h,
     acteur: {
       userId: profil.user_id, libelle: profil.libelle, emailMasque: profil.email_masque, clientId: client.client_id,
-      assistant: client.assistant, niveau, domaines: new Set(profil.domaines), outilsInterdits: new Set(profil.outils_interdits),
+      // Domaine finance : seulement si le profil l'a ET que cette connexion a reçu mcp:finance.
+      assistant: client.assistant, niveau, domaines: new Set(profil.domaines.filter(x => x !== 'finance' || aFinance(j.scope))), outilsInterdits: new Set(profil.outils_interdits),
       natureJeton: j.nature,
     },
   };
 }
 
 /** Jeton personnel (API Anthropic/OpenAI, Claude Code sans navigateur) : affiché une seule fois. */
-export async function creerJetonPersonnel(m: Magasin, p: { userId: string; nom: string; niveau: number; jours: number }, c: ConfigMcp): Promise<{ jeton: string; client_id: string; expire_le: string }> {
+export async function creerJetonPersonnel(m: Magasin, p: { userId: string; nom: string; niveau: number; jours: number; finance?: boolean }, c: ConfigMcp): Promise<{ jeton: string; client_id: string; expire_le: string }> {
   const profil = await m.profil(p.userId);
   if (!profil || !profil.actif) throw new Error('Profil MCP inactif');
   const niveau = Math.max(1, Math.min(Math.trunc(p.niveau), profil.niveau_max));
@@ -349,6 +354,6 @@ export async function creerJetonPersonnel(m: Magasin, p: { userId: string; nom: 
   await m.enregistrerClient({ client_id: clientId, type: 'jeton_personnel', nom: p.nom.slice(0, 100) || 'Jeton personnel', assistant: 'autre', redirect_uris: [], niveau_max: niveau, secret_empreinte: null });
   const jeton = 'scp_' + aleatoire(32);
   const expire = new Date(Date.now() + jours * 86_400_000).toISOString();
-  await m.creerJetons([{ empreinte: empreinte(jeton), famille: randomUUID(), nature: 'personnel', client_id: clientId, user_id: p.userId, scope: porteePourNiveau(niveau), resource: c.ressource!, expire_le: expire }]);
+  await m.creerJetons([{ empreinte: empreinte(jeton), famille: randomUUID(), nature: 'personnel', client_id: clientId, user_id: p.userId, scope: porteePourNiveau(niveau) + (p.finance === true && profil.domaines.includes('finance') ? ' ' + PORTEE_FINANCE : ''), resource: c.ressource!, expire_le: expire }]);
   return { jeton, client_id: clientId, expire_le: expire };
 }

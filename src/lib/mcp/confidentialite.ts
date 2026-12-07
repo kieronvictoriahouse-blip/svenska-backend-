@@ -86,6 +86,32 @@ const CLES_INTERDITES = /^(customer_email|customer_phone|client_email|email|phon
 const CLES_NOM = /^(customer_name|client_name|nom_client|full_name|shipping_name|billing_name|contact_name|recipient_name|destinataire|last_name|nom_famille)$/i;
 const IDENTIFIANT = /^(?:[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?)$/i;
 
+/* Champs financiers (décision du titulaire : coûts, marges, contributions,
+   dépenses, trésorerie, cotisations, résultats seulement avec la portée
+   mcp:finance). La clé est découpée en mots (snake_case et camelCase) ;
+   un mot qui commence par l'un de ces radicaux la fait retirer. */
+const RADICAUX_FINANCE = ['cout', 'coût', 'cost', 'marge', 'margin', 'contribution', 'tresor', 'trésor', 'treasur', 'benefice', 'bénéfice', 'profit', 'cotisation', 'dette', 'debt', 'budget', 'plancher', 'depense', 'dépense', 'spend', 'cash', 'rentabilit'];
+const MOTS_FINANCE = ['fee', 'fees', 'frais', 'charges', 'roi', 'roas', 'cpa'];
+const COMPOSES_FINANCE = ['prix_achat', 'purchase_price', 'unit_price_eur_achat', 'resultat_net', 'resultat_mensuel'];
+export function cleFinanciere(cle: string): boolean {
+  const mots = cle.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-zà-ÿ0-9]+/).filter(Boolean);
+  const joint = mots.join('_');
+  return COMPOSES_FINANCE.some(c => joint.indexOf(c) >= 0)
+    || mots.some(m => MOTS_FINANCE.indexOf(m) >= 0 || RADICAUX_FINANCE.some(r => m.indexOf(r) === 0));
+}
+export function retirerFinance<T>(v: T, profondeur = 0): T {
+  if (profondeur > 14 || v === null || typeof v !== 'object') return v;
+  if (Array.isArray(v)) return v.map(x => retirerFinance(x, profondeur + 1)) as unknown as T;
+  const o: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (cleFinanciere(k)) continue;
+    // Faits nommés par une clé (« tresorerie.disponible_prudent ») : la valeur de « cle »/« fait » compte aussi : la ligne entière part.
+    if ((k === 'cle' || k === 'fait') && typeof x === 'string' && x.split('.').some(cleFinanciere)) return {} as T;
+    o[k] = retirerFinance(x, profondeur + 1);
+  }
+  return o as T;
+}
+
 /* Garde de sortie, appliquée par le protocole à la réponse de CHAQUE
    outil (défense en profondeur, en plus du travail de chaque outil) :
    clés interdites retirées, noms masqués, toute chaîne caviardée (sauf

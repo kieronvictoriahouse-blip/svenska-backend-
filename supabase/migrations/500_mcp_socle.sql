@@ -40,7 +40,7 @@ CREATE TABLE mcp.profils (
   libelle          text NOT NULL CHECK (length(libelle) BETWEEN 1 AND 40),
   email_masque     text,
   niveau_max       smallint NOT NULL DEFAULT 1 CHECK (niveau_max BETWEEN 0 AND 4),
-  domaines         text[] NOT NULL DEFAULT ARRAY['direction','commandes','catalogue','stocks','achats','finance','croissance','marche','conversion','infra','actions']::text[],
+  domaines         text[] NOT NULL DEFAULT ARRAY['direction','commandes','catalogue','stocks','achats','croissance','marche','conversion','infra','actions']::text[],  -- 'finance' jamais par défaut : ajouté à la main, profil par profil
   outils_interdits text[] NOT NULL DEFAULT '{}'::text[],
   actif            boolean NOT NULL DEFAULT false,
   cree_le          timestamptz NOT NULL DEFAULT now(),

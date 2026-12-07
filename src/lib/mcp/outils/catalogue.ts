@@ -177,6 +177,7 @@ export const outilsCatalogue: Outil[] = [
   },
   {
     nom: 'produits_marges',
+    finance: true,
     titre: 'Marges catalogue insuffisantes',
     domaine: 'catalogue',
     niveau: 1,
@@ -281,7 +282,8 @@ export const outilsCatalogue: Outil[] = [
     async executer(ctx, a) {
       const p = await versionProduit(ctx, a.produit_id);
       const cout = p.cost_price === null ? null : Number(p.cost_price);
-      if (cout !== null && a.nouveau_prix_eur < cout) throw new ErreurOutil(`Prix inférieur au coût d’achat connu (${cout.toFixed(2)} €) : refusé.`);
+      // Le garde-fou s'applique toujours ; le montant du coût n'est dit qu'avec la portée finance.
+      if (cout !== null && a.nouveau_prix_eur < cout) throw new ErreurOutil(voirCouts(ctx) ? `Prix inférieur au coût d’achat connu (${cout.toFixed(2)} €) : refusé.` : 'Prix inférieur au coût d’achat connu : refusé.');
       const ancien = Number(p.price);
       const taux = (prix: number) => (cout === null ? 'coût inconnu' : `${(((prix - cout) / prix) * 100).toFixed(1)} %`);
       const r = await preparerAction(ctx, {
@@ -289,7 +291,7 @@ export const outilsCatalogue: Outil[] = [
         resume: `Prix de « ${p.name_fr} » : ${ancien.toFixed(2)} € → ${a.nouveau_prix_eur.toFixed(2)} €.`,
         consequences: [
           `Variation : ${(((a.nouveau_prix_eur - ancien) / ancien) * 100).toFixed(1)} %.`,
-          `Marge catalogue TTC : ${taux(ancien)} → ${taux(a.nouveau_prix_eur)}.`,
+          voirCouts(ctx) ? `Marge catalogue TTC : ${taux(ancien)} → ${taux(a.nouveau_prix_eur)}.` : 'Marge catalogue : visible avec les données financières (portée finance) ou dans le back-office.',
           'Le prix change sur le site, le flux Google Merchant et la caisse au prochain rafraîchissement.',
           'Les paniers déjà payés ne changent pas.',
         ],

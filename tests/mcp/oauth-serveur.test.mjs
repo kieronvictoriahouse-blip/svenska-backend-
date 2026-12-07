@@ -4,9 +4,9 @@ import { createRequire } from 'node:module';
 import { createHash, randomBytes } from 'node:crypto';
 import { magasinMemoire, profils, KIERON, VICTORIA } from './magasin-memoire.mjs';
 
-/* OAuth 2.1 (inscription, autorisation, PKCE, rotation, révocation,
-   liaison à la ressource) et transport HTTP (/api/mcp), de bout en bout
-   sur le magasin en mémoire. */
+/* OAuth 2.1 (inscription, autorisation, PKCE, rotation, rÃ©vocation,
+   liaison Ã  la ressource) et transport HTTP (/api/mcp), de bout en bout
+   sur le magasin en mÃ©moire. */
 
 const require = createRequire(import.meta.url);
 const { charger } = require('./outillage.cjs');
@@ -25,13 +25,13 @@ async function inscrire(m, corps = { redirect_uris: [RETOUR], client_name: 'Clau
   return r.json;
 }
 
-async function connecter(m, { user = KIERON, niveau = 4, scope = 'mcp:lecture mcp:preparation mcp:execution mcp:administration', client } = {}) {
+async function connecter(m, { user = KIERON, niveau = 4, scope = 'mcp:lecture mcp:preparation mcp:execution mcp:administration', client, finance = false } = {}) {
   const cl = client || await inscrire(m);
   const p = pkce();
   const q = new URLSearchParams({ response_type: 'code', client_id: cl.client_id, redirect_uri: RETOUR, code_challenge: p.c, code_challenge_method: 'S256', state: 'etat1', scope, resource: C.ressource });
-  const d = await oauth.debuterAutorisation(m, q, C, async () => { throw new Error('pas de réseau'); });
+  const d = await oauth.debuterAutorisation(m, q, C, async () => { throw new Error('pas de rÃ©seau'); });
   assert.equal(d.type, 'consentement', JSON.stringify(d));
-  const dec = await oauth.decider(m, d.demandeId, user, true, niveau, C);
+  const dec = await oauth.decider(m, d.demandeId, user, true, niveau, C, finance);
   assert.ok(dec.redirect, JSON.stringify(dec));
   const u = new URL(dec.redirect);
   assert.equal(u.searchParams.get('state'), 'etat1');
@@ -57,7 +57,7 @@ test('inscription dynamique : seulement les assistants connus et la boucle local
   assert.notEqual(m.t.clients.get(avecSecret.client_id).secret_empreinte, avecSecret.client_secret);
 });
 
-test('autorisation : PKCE S256 obligatoire, retour exact, ressource et portée contrôlées', async () => {
+test('autorisation : PKCE S256 obligatoire, retour exact, ressource et portÃ©e contrÃ´lÃ©es', async () => {
   const m = magasinMemoire(); profils(m);
   const cl = await inscrire(m);
   const p = pkce();
@@ -70,13 +70,13 @@ test('autorisation : PKCE S256 obligatoire, retour exact, ressource et portée c
   assert.equal((await debut({ client_id: 'sc_inconnu_123' })).type, 'page_erreur');
   const ok = await debut({});
   assert.equal(ok.type, 'consentement');
-  // Refus de l'utilisateur → access_denied ; la demande ne resert pas.
+  // Refus de l'utilisateur â†’ access_denied ; la demande ne resert pas.
   const refus = await oauth.decider(m, ok.demandeId, KIERON, false, 1, C);
   assert.match(refus.redirect, /error=access_denied/);
   assert.ok((await oauth.decider(m, ok.demandeId, KIERON, true, 4, C)).erreur);
 });
 
-test('jetons : niveau plafonné par le profil, PKCE vérifié, code à usage unique (rejeu = famille révoquée)', async () => {
+test('jetons : niveau plafonnÃ© par le profil, PKCE vÃ©rifiÃ©, code Ã  usage unique (rejeu = famille rÃ©voquÃ©e)', async () => {
   const m = magasinMemoire(); profils(m);
   const v = await connecter(m, { user: VICTORIA, niveau: 4 });
   assert.equal(v.j.status, 200);
@@ -84,7 +84,7 @@ test('jetons : niveau plafonné par le profil, PKCE vérifié, code à usage uni
   const acces = await oauth.verifierAcces(m, 'Bearer ' + v.j.json.access_token, C);
   assert.equal(acces.acteur.niveau, 2);
   assert.ok(!acces.acteur.domaines.has('finance'));
-  // Rejeu du code : refusé ET la famille déjà émise est révoquée.
+  // Rejeu du code : refusÃ© ET la famille dÃ©jÃ  Ã©mise est rÃ©voquÃ©e.
   const rejeu = await oauth.echangerJeton(m, v.corps, null, C);
   assert.equal(rejeu.json.error, 'invalid_grant');
   assert.equal((await oauth.verifierAcces(m, 'Bearer ' + v.j.json.access_token, C)).erreur, 'invalide');
@@ -98,7 +98,7 @@ test('jetons : niveau plafonné par le profil, PKCE vérifié, code à usage uni
   assert.equal(faux.json.error, 'invalid_grant');
 });
 
-test('rafraîchissement : rotation, réutilisation détectée, portée jamais élargie', async () => {
+test('rafraÃ®chissement : rotation, rÃ©utilisation dÃ©tectÃ©e, portÃ©e jamais Ã©largie', async () => {
   const m = magasinMemoire(); profils(m);
   const { cl, j } = await connecter(m, { niveau: 2 });
   const r1 = await oauth.echangerJeton(m, { grant_type: 'refresh_token', refresh_token: j.json.refresh_token, client_id: cl.client_id }, null, C);
@@ -106,17 +106,17 @@ test('rafraîchissement : rotation, réutilisation détectée, portée jamais é
   assert.notEqual(r1.json.refresh_token, j.json.refresh_token);
   const large = await oauth.echangerJeton(m, { grant_type: 'refresh_token', refresh_token: r1.json.refresh_token, client_id: cl.client_id, scope: 'mcp:execution' }, null, C);
   assert.equal(large.json.error, 'invalid_scope');
-  // L'ancien jeton rejoué : toute la famille tombe, y compris l'accès le plus récent.
+  // L'ancien jeton rejouÃ© : toute la famille tombe, y compris l'accÃ¨s le plus rÃ©cent.
   const vieux = await oauth.echangerJeton(m, { grant_type: 'refresh_token', refresh_token: j.json.refresh_token, client_id: cl.client_id }, null, C);
   assert.equal(vieux.json.error, 'invalid_grant');
   assert.equal((await oauth.verifierAcces(m, 'Bearer ' + r1.json.access_token, C)).erreur, 'invalide');
-  // Autre client : refusé.
+  // Autre client : refusÃ©.
   const autre = await inscrire(m);
   const vol = await oauth.echangerJeton(m, { grant_type: 'refresh_token', refresh_token: r1.json.refresh_token, client_id: autre.client_id }, null, C);
   assert.equal(vol.json.error, 'invalid_grant');
 });
 
-test('vérification : ressource liée, révocation, profil coupé, assistant révoqué', async () => {
+test('vÃ©rification : ressource liÃ©e, rÃ©vocation, profil coupÃ©, assistant rÃ©voquÃ©', async () => {
   const m = magasinMemoire(); profils(m);
   const { cl, j } = await connecter(m);
   const B = 'Bearer ' + j.json.access_token;
@@ -131,12 +131,12 @@ test('vérification : ressource liée, révocation, profil coupé, assistant ré
   m.t.clients.get(cl.client_id).revoque_le = new Date().toISOString();
   assert.equal((await oauth.verifierAcces(m, B, C)).erreur, 'refuse');
   m.t.clients.get(cl.client_id).revoque_le = null;
-  // RFC 7009 : révoquer le rafraîchissement coupe la famille.
+  // RFC 7009 : rÃ©voquer le rafraÃ®chissement coupe la famille.
   assert.equal((await oauth.revoquer(m, { token: j.json.refresh_token, client_id: cl.client_id }, null)).status, 200);
   assert.equal((await oauth.verifierAcces(m, B, C)).erreur, 'invalide');
 });
 
-test('CIMD : document lu seulement sur un hôte connu, client_id identique, retours filtrés', async () => {
+test('CIMD : document lu seulement sur un hÃ´te connu, client_id identique, retours filtrÃ©s', async () => {
   const m = magasinMemoire(); profils(m);
   const id = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
   let lu = 0;
@@ -149,7 +149,7 @@ test('CIMD : document lu seulement sur un hôte connu, client_id identique, reto
   assert.equal(lu, 1);
 });
 
-test('jeton personnel : niveau et durée plafonnés, refusé au point de jeton', async () => {
+test('jeton personnel : niveau et durÃ©e plafonnÃ©s, refusÃ© au point de jeton', async () => {
   const m = magasinMemoire(); profils(m);
   const p = await oauth.creerJetonPersonnel(m, { userId: VICTORIA, nom: 'API', niveau: 4, jours: 400 }, C);
   const a = await oauth.verifierAcces(m, 'Bearer ' + p.jeton, C);
@@ -159,7 +159,51 @@ test('jeton personnel : niveau et durée plafonnés, refusé au point de jeton',
   assert.equal(r.json.error, 'invalid_client');
 });
 
-/* ── Transport HTTP ─────────────────────────────────────────────── */
+test('portÃ©e finance : jamais par dÃ©faut, seulement demandÃ©e + cochÃ©e + profil finance ; gardÃ©e au rafraÃ®chissement', async () => {
+  const m = magasinMemoire(); profils(m);
+  const TOUT = 'mcp:lecture mcp:preparation mcp:execution mcp:administration mcp:finance';
+  const outilsFinance = OUTILS.filter(o => o.finance || o.domaine === 'finance').map(o => o.nom);
+  const domaines = async (jeton) => (await oauth.verifierAcces(m, 'Bearer ' + jeton, C)).acteur.domaines;
+  // DemandÃ©e mais case non cochÃ©e â†’ pas de finance (le profil de Kieron a pourtant le domaine).
+  const sans = await connecter(m, { scope: TOUT });
+  assert.ok(!sans.j.json.scope.split(' ').includes('mcp:finance'));
+  assert.ok(!(await domaines(sans.j.json.access_token)).has('finance'));
+  // CochÃ©e mais non demandÃ©e par l'assistant â†’ pas de finance.
+  const nonDemandee = await connecter(m, { finance: true });
+  assert.ok(!nonDemandee.j.json.scope.includes('mcp:finance'));
+  // DemandÃ©e + cochÃ©e + profil finance â†’ accordÃ©e.
+  const avec = await connecter(m, { scope: TOUT, finance: true });
+  assert.ok(avec.j.json.scope.split(' ').includes('mcp:finance'));
+  assert.ok((await domaines(avec.j.json.access_token)).has('finance'));
+  // RafraÃ®chissement : la portÃ©e finance suit, sans s'Ã©largir.
+  const r = await oauth.echangerJeton(m, { grant_type: 'refresh_token', refresh_token: avec.j.json.refresh_token, client_id: avec.cl.client_id }, null, C);
+  assert.ok(r.json.scope.split(' ').includes('mcp:finance'));
+  const r2 = await oauth.echangerJeton(m, { grant_type: 'refresh_token', refresh_token: sans.j.json.refresh_token, client_id: sans.cl.client_id, scope: 'mcp:lecture mcp:finance' }, null, C);
+  assert.equal(r2.json.error, 'invalid_scope');
+  // Victoria : profil sans finance â†’ jamais, mÃªme cochÃ©e.
+  const v = await connecter(m, { user: VICTORIA, scope: TOUT, finance: true });
+  assert.ok(!v.j.json.scope.includes('mcp:finance'));
+  // Profil qui perd le domaine finance : le jeton dÃ©jÃ  Ã©mis ne voit plus la finance.
+  m.t.profils.get(KIERON).domaines = m.t.profils.get(KIERON).domaines.filter(x => x !== 'finance');
+  assert.ok(!(await domaines(avec.j.json.access_token)).has('finance'));
+  m.t.profils.get(KIERON).domaines = [...m.t.profils.get(KIERON).domaines, 'finance'];
+  // Jeton personnel : finance seulement si demandÃ©e explicitement.
+  const p1 = await oauth.creerJetonPersonnel(m, { userId: KIERON, nom: 'API', niveau: 1, jours: 7 }, C);
+  const p2 = await oauth.creerJetonPersonnel(m, { userId: KIERON, nom: 'API finance', niveau: 1, jours: 7, finance: true }, C);
+  const p3 = await oauth.creerJetonPersonnel(m, { userId: VICTORIA, nom: 'API', niveau: 1, jours: 7, finance: true }, C);
+  assert.ok(!(await domaines(p1.jeton)).has('finance'));
+  assert.ok((await domaines(p2.jeton)).has('finance'));
+  assert.ok(!(await domaines(p3.jeton)).has('finance'));
+  // tools/list par HTTP : outils financiers absents sans la portÃ©e, prÃ©sents avec.
+  const lister = async (jeton) => {
+    const rep = await serveur.traiterPost(requete({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { authorization: 'Bearer ' + jeton, 'mcp-protocol-version': '2025-06-18' }), deps(m));
+    return (await rep.json()).result.tools.map(t => t.name);
+  };
+  const lSans = await lister(sans.j.json.access_token), lAvec = await lister(r.json.access_token);
+  for (const n of outilsFinance) { assert.ok(!lSans.includes(n), n); assert.ok(lAvec.includes(n), n); }
+});
+
+/* â”€â”€ Transport HTTP â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 function deps(m, extra = {}) {
   return { magasin: m, config: C, outils: OUTILS, db: null, pontPour: () => ({ appeler: async () => ({ statut: 500, json: null }) }), ...extra };
 }
@@ -167,7 +211,7 @@ const requete = (corps, entetes = {}) => new Request('https://admin.exemple.test
   method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...entetes }, body: typeof corps === 'string' ? corps : JSON.stringify(corps),
 });
 
-test('HTTP : 404 éteint, 401 avec métadonnées, Origin étrangère refusée, lots refusés, 202 notification', async () => {
+test('HTTP : 404 Ã©teint, 401 avec mÃ©tadonnÃ©es, Origin Ã©trangÃ¨re refusÃ©e, lots refusÃ©s, 202 notification', async () => {
   const m = magasinMemoire(); profils(m);
   const eteint = await serveur.traiterPost(requete({}), deps(m, { config: configMcp({}) }));
   assert.equal(eteint.status, 404);
@@ -190,7 +234,7 @@ test('HTTP : 404 éteint, 401 avec métadonnées, Origin étrangère refusée, l
   assert.equal(serveur.refuserMethode(C).status, 405);
 });
 
-test('HTTP : jeton invalide journalisé sans contenu, limite par minute → 429', async () => {
+test('HTTP : jeton invalide journalisÃ© sans contenu, limite par minute â†’ 429', async () => {
   const m = magasinMemoire({ reglages: { 'limite.appels_minute': 3 } }); profils(m);
   const faux = await serveur.traiterPost(requete({ jsonrpc: '2.0', id: 1, method: 'ping' }, { authorization: 'Bearer sca_' + 'a'.repeat(43) }), deps(m));
   assert.equal(faux.status, 401);
@@ -206,7 +250,7 @@ test('HTTP : jeton invalide journalisé sans contenu, limite par minute → 429'
   assert.doesNotMatch(JSON.stringify(m.t.journal), /sca_|scr_/);
 });
 
-test('HTTP : arrêt d’urgence → tools/list vide et tools/call refusé', async () => {
+test('HTTP : arrÃªt dâ€™urgence â†’ tools/list vide et tools/call refusÃ©', async () => {
   const m = magasinMemoire({ reglages: { arret_urgence: true } }); profils(m);
   const { j } = await connecter(m);
   const B = { authorization: 'Bearer ' + j.json.access_token };

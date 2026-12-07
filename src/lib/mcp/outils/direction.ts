@@ -11,6 +11,7 @@ import { lu, viaRoute } from './communs';
 export const outilsDirection: Outil[] = [
   {
     nom: 'direction_tableau_du_jour',
+    finance: true,
     titre: 'Tableau de direction du jour',
     domaine: 'direction',
     niveau: 1,
@@ -29,6 +30,7 @@ export const outilsDirection: Outil[] = [
   },
   {
     nom: 'direction_question',
+    finance: true,
     titre: 'Question au moteur de direction',
     domaine: 'direction',
     niveau: 1,
@@ -68,7 +70,7 @@ export const outilsDirection: Outil[] = [
       const poids: Record<string, number> = { critique: 0, haute: 1, attention: 2, moyenne: 2, basse: 3, info: 4 };
       const signaux: Array<{ gravite: number; type: string; libelle: string; source: string; depuis: string | null }> = [];
       for (const x of (lu(alertes, 'alertes') as any[]) || []) signaux.push({ gravite: poids[x.severity] ?? 2, type: 'alerte', libelle: `${x.source} : ${String(x.message).slice(0, 160)}`, source: 'growth.alerts', depuis: x.opened_at });
-      for (const x of (anomalies.error ? [] : anomalies.data || []) as any[]) signaux.push({ gravite: poids[x.gravite] ?? 2, type: 'anomalie', libelle: `${x.type} — ${String(x.objet).slice(0, 120)}${x.montant_minor != null ? ` (${(Number(x.montant_minor) / 100).toFixed(2)} €)` : ''}`, source: 'supply.anomalies', depuis: x.vue_derniere });
+      for (const x of (anomalies.error ? [] : anomalies.data || []) as any[]) signaux.push({ gravite: poids[x.gravite] ?? 2, type: 'anomalie', libelle: `${x.type} — ${String(x.objet).slice(0, 120)}${x.montant_minor != null && ctx.acteur.domaines.has('finance') ? ` (${(Number(x.montant_minor) / 100).toFixed(2)} €)` : ''}`, source: 'supply.anomalies', depuis: x.vue_derniere });
       for (const j of (lu(jobs, 'tâches') as any[]) || []) if (j.enabled && (j.last_status === 'erreur' || j.last_status === 'partiel')) signaux.push({ gravite: j.last_status === 'erreur' ? 1 : 2, type: 'tache_en_erreur', libelle: `${j.code} (${j.engine}) : ${j.last_status} — ${String(j.last_message || '').slice(0, 120)}`, source: 'growth.jobs', depuis: j.last_run_at });
       for (const x of (actions.error ? [] : actions.data || []) as any[]) signaux.push({ gravite: x.risk === 'R3' || x.risk === 'R2' ? 2 : 3, type: 'action_a_valider', libelle: `${x.engine} : ${String(x.title).slice(0, 140)} (${x.action_type}, risque ${x.risk})`, source: 'growth.actions', depuis: x.created_at });
       for (const o of (lu(nonExpediees, 'commandes') as any[]) || []) signaux.push({ gravite: 1, type: 'commande_non_expediee', libelle: `${o.order_number} (${o.status}) depuis le ${String(o.created_at).slice(0, 10)}`, source: 'public.orders', depuis: o.created_at });

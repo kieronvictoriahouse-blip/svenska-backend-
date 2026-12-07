@@ -23,7 +23,18 @@ export const PORTEES: Record<string, Niveau> = {
   'mcp:execution': 3,
   'mcp:administration': 4,
 };
-export const PORTEES_LISTE = Object.keys(PORTEES);
+/* Données financières (coûts d'achat, marges, contributions, trésorerie,
+   résultats) : portée À PART, jamais comprise dans un niveau. Accordée
+   seulement si l'assistant la demande, que la personne la coche à l'écran
+   de consentement (décochée par défaut) et que son profil a le domaine
+   finance. Décision du titulaire : réservé aux assistants qu'il autorise
+   nommément. */
+export const PORTEE_FINANCE = 'mcp:finance';
+export const PORTEES_LISTE = Object.keys(PORTEES).concat(PORTEE_FINANCE);
+
+export function aFinance(scope: string | null | undefined): boolean {
+  return String(scope || '').split(/\s+/).indexOf(PORTEE_FINANCE) >= 0;
+}
 
 export const LIBELLES_NIVEAU: Record<number, string> = {
   0: 'Aucun accès',
@@ -34,7 +45,7 @@ export const LIBELLES_NIVEAU: Record<number, string> = {
 };
 
 export function porteePourNiveau(n: number): string {
-  return PORTEES_LISTE.filter(p => PORTEES[p] <= n).join(' ');
+  return Object.keys(PORTEES).filter(p => PORTEES[p] <= n).join(' ');   // jamais mcp:finance
 }
 
 export function niveauDePortee(scope: string | null | undefined): Niveau {
