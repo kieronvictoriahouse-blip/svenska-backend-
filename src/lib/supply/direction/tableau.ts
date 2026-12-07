@@ -134,6 +134,9 @@ export function construireDirection(e: EntreeDirection) {
   const lancementsTous: any[] = lancementsFait && !estPerime(lancementsFait, e.maintenant) && Array.isArray(lancementsFait.detail?.produits) ? lancementsFait.detail.produits : [];
   // Un lancement dont la saison est passée (Noël en janvier) n'est plus une opportunité de réassort.
   const lancements = lancementsTous.filter(l => !l?.saison?.passee);
+  // § 10.4 : clients inscrits à « prévenez-moi » sur des produits sans stock (comptes, aucune adresse). Absent ou périmé → null.
+  const nbAttente = q('stock.demande_en_attente');
+  const attenteDetail: any = nbAttente === null ? null : f('stock.demande_en_attente')?.detail || {};
   const mie = e.opportunitesMie === null ? null : e.opportunitesMie
     .filter(o => !o.decision || o.decision === 'a_etudier')
     .sort((a, b) => (NIVEAU[b.demande_niveau || ''] || 0) - (NIVEAU[a.demande_niveau || ''] || 0) || (Number(b.confiance) || 0) - (Number(a.confiance) || 0));
@@ -187,6 +190,10 @@ export function construireDirection(e: EntreeDirection) {
     actions.push({ priorite: 'moyenne', texte: `${nbRuptures} produit(s) en rupture ou sous 7 jours : calculer une proposition d’achat`, ou: 'Supply › Achats' });
   }
   if (lancements.length) actions.push({ priorite: 'moyenne', texte: `${lancements.length} lancement(s) épuisé(s) en 14 jours ou moins : réassort à envisager`, ou: 'Supply › Achats' });
+  const attenteSansRoute = Number(attenteDetail?.sans_route?.demandes) || 0;
+  if (attenteSansRoute > 0) {
+    actions.push({ priorite: 'moyenne', texte: `${attenteSansRoute} demande(s) « prévenez-moi » en attente sur ${Number(attenteDetail.sans_route.produits) || 0} produit(s) sans stock ni réassort en route`, ou: 'Supply › Achats' });
+  }
   const aLettrer = Number(dettes?.detail?.a_lettrer) || 0;
   if (aLettrer > 0) actions.push({ priorite: 'moyenne', texte: `Lettrer ${aLettrer} pièce(s) d’achat dans Odoo (non soldées depuis plus de 30 jours)`, ou: 'Odoo › Achats' });
   if (transport?.statut === 'manquant' && transport.detail?.sans_cout > 0) actions.push({ priorite: 'info', texte: `${transport.detail.sans_cout} expédition(s) du mois sans coût réel d’étiquette`, ou: 'Commandes' });
@@ -216,6 +223,9 @@ export function construireDirection(e: EntreeDirection) {
     stock: {
       ruptures: { nombre: nbRuptures, produits: rupturesFait && !estPerime(rupturesFait, e.maintenant) ? (rupturesFait.detail?.produits || []).slice(0, 10) : [] },
       dormants: q('stock.dormants_60j'), valeurDormante: c('stock.valeur_dormante_60j'),
+      attente: { demandes: nbAttente, produits: Array.isArray(attenteDetail?.produits) ? attenteDetail.produits.slice(0, 10)
+        .map((x: any) => ({ product_id: x.product_id, nom: x.nom ?? null, demandes: Number(x.demandes) || 0, masque: !!x.masque, en_route: Number(x.en_route) || 0 })) : [],
+        horsSuivi: attenteDetail === null ? null : Number(attenteDetail.hors_suivi?.demandes) || 0 },
     },
     achats: { budget, dettes: chiffre(dettes, e.maintenant), derniere: prop ? { id: prop.id, statut: prop.statut, le: prop.calcule_le, jours: joursProp,
       depenseMinor: prop.depense_minor, budgetMinor: prop.budget_minor, lancements: Array.isArray(prop.parametres?.lancements_epuises) ? prop.parametres.lancements_epuises.length : 0 } : null },

@@ -1,3 +1,4 @@
+import { supabaseAdmin } from '@/lib/supabase';
 import { lireReglages } from '@/lib/growth/config';
 import { analyser, type DonneesPie } from '@/lib/growth/moteurs/pie/analyse';
 import { jourDe, reglagesPie, type ReglagesPie } from '@/lib/growth/moteurs/pie/commun';
@@ -7,9 +8,10 @@ import { categoriser } from '@/lib/mouvements';
 import { ajouterJours, estime, manquant, REGLE_VERSION } from '../commun';
 import { growthDb } from '@/lib/growth/db';
 import { agePlusAncien, capitalParAge, type EvenementSaison, lancementsEpuises, peremptionConnue, risquePeremption, saisonDe, stockDormant } from '../stock/valeur';
-import { ecrireFaits, mesure, remplacerDerivee, supplyDb, toutLire, verifier } from '../db';
+import { ecrireFaits, type FaitNouveau, mesure, remplacerDerivee, supplyDb, toutLire, verifier } from '../db';
 import { erreurs } from '../prevision/scenarios';
 import { calculerDisponibilite, calculerScenarios, HORIZON_ERREUR, lundi, mouvementsParProduit, ventesSemaine } from '../stock/calcul';
+import { type DemandeAttente, demandeEnAttente } from '../stock/attente';
 import type { Lot, Publication } from '../stock/disponibilite';
 
 /* ═══════════════════════════════════════════════════════════════
@@ -67,6 +69,32 @@ async function lireEvenements(boutique: string, aujourdhui: string): Promise<Eve
   } catch {
     return [];
   }
+}
+
+/**
+ * Alertes « prévenez-moi » en attente, comptées par produit : seule la
+ * colonne product_id est lue, jamais une adresse. La lecture de PIE
+ * (chargerDonneesPie) rend {} quand la table est illisible ; ce fait-ci
+ * doit distinguer « aucune demande » de « illisible » : null → manquant.
+ */
+export async function lireAlertesEnAttente(): Promise<Record<string, number> | null> {
+  try {
+    const lignes = await toutLire((de, a) => supabaseAdmin.from('stock_alerts').select('product_id')
+      .is('notified_at', null).order('product_id').order('id').range(de, a), 'alertes en attente');
+    const out: Record<string, number> = {};
+    for (const l of lignes) if (l.product_id) out[l.product_id] = (out[l.product_id] || 0) + 1;
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** Fait stock.demande_en_attente : compte des demandes, ou manquant si les alertes sont illisibles (jamais 0 par défaut). */
+export function faitDemandeEnAttente(attente: DemandeAttente | null, aujourdhui: string): FaitNouveau {
+  if (attente === null) return { domaine: 'stock', cle: 'stock.demande_en_attente', valeur: manquant('alertes « prévenez-moi » illisibles'), periodeFin: aujourdhui };
+  return mesure('stock', 'stock.demande_en_attente', attente.demandes, 'S01 × alertes « prévenez-moi »', 'B', {
+    produits_nb: attente.produits, sans_route: attente.sansRoute, hors_suivi: attente.horsSuivi, produits: attente.liste.slice(0, 20),
+  }, aujourdhui);
 }
 
 type Prepa = { d: DonneesPie; r: ReglagesPie; pubs: Record<string, Publication[]>; lots: Record<string, Lot[]> };
@@ -143,7 +171,11 @@ const scenariosDemande: Tache = async (ctx) => {
   const slugs = new Map(p.d.categories.map(c => [c.id, c.slug]));
   const clesProduit = new Map(p.d.produits.map(x => [x.id, [...x.tags, ...(x.categorie_id && slugs.get(x.categorie_id) ? [String(slugs.get(x.categorie_id))] : [])]]));
   const saisons = new Map(lancements.map(l => [l.product_id, saisonDe(clesProduit.get(l.product_id) || [], evenements, res.aujourdhui)]));
-  const compteurs = { lignes: lignes.length, produits: res.produits.length, ruptures, dormants, lancements_epuises: lancements.length };
+  // § 10.4 : demande en attente sur les produits sans stock (comptes seulement, aucune conversion supposée).
+  const alertes = await lireAlertesEnAttente();
+  const attente = alertes === null ? null : demandeEnAttente(res.produits, alertes, p.d.produits.map(x => x.id));
+  const compteurs = { lignes: lignes.length, produits: res.produits.length, ruptures, dormants, lancements_epuises: lancements.length,
+    ...(attente === null ? {} : { demandes_en_attente: attente.demandes }) };
   if (ctx.simulation) return { statut: 'ok', message: 'simulation : rien écrit', compteurs };
   const calcule = debut.toISOString();
   await remplacerDerivee('scenarios_demande', ctx.boutique, lignes.map(l => ({ boutique_id: ctx.boutique, ...l, calcule_le: calcule })),
@@ -166,6 +198,7 @@ const scenariosDemande: Tache = async (ctx) => {
     mesure('stock', 'stock.lancements_epuises', lancements.length, 'S01 écoulement des lots', 'B',
       // Liste reprise par les propositions d'achat (S03) : 60 au plus, les plus fortes demandes plancher d'abord.
       { produits: lancements.slice(0, 60).map(l => ({ ...l, nom: noms.get(l.product_id) || null, saison: saisons.get(l.product_id) ?? null })) }, res.aujourdhui),
+    faitDemandeEnAttente(attente, res.aujourdhui),
   ], ctx.maintenant);
   return { statut: 'ok', compteurs };
 };
