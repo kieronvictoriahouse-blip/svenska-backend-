@@ -25,6 +25,7 @@ export const TVEI = {
   enStock: { fr: 'en stock', en: 'in stock', sv: 'i lager' },
   reelle: { fr: 'réelle', en: 'real', sv: 'verklig' },
   estimee: { fr: 'estimée', en: 'estimated', sv: 'uppskattad' },
+  estimeeC06: { fr: 'contribution estimée', en: 'estimated contribution', sv: 'uppskattat bidrag' },
   inconnue: { fr: 'coût inconnu', en: 'unknown cost', sv: 'okänd kostnad' },
   volumePerdable: { fr: 'rentable tant que le volume baisse de moins de {x} %', en: 'profitable while volume drops less than {x} %', sv: 'lönsamt så länge volymen sjunker mindre än {x} %' },
   volumeAGagner: { fr: 'rentable si le volume augmente d’au moins {x} %', en: 'profitable if volume rises at least {x} %', sv: 'lönsamt om volymen ökar minst {x} %' },

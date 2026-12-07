@@ -92,6 +92,7 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
     moins_cher: compte('moins_cher'), dans_le_marche: compte('dans_le_marche'), plus_cher: compte('plus_cher'),
     seul_en_stock: compte('seul_en_stock'), sans_comparaison: compte('sans_comparaison'),
     marge_reelle_c06: p.filter(x => x.marge_source === 'reelle_c06').length,
+    marge_estimee_c06: p.filter(x => x.marge_source === 'estimee_c06').length,
     marge_estimee: p.filter(x => x.marge_source === 'estimee_cout_achat').length,
     marge_inconnue: p.filter(x => x.marge_source === 'inconnue').length,
     marge_mediane_pct: marges.length ? [...marges.map(x => x.marge_pct!)].sort((a, b) => a - b)[Math.floor(marges.length / 2)] : null,
@@ -113,7 +114,7 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
     'Effets calculés à volume constant (unités vendues en ligne sur 90 jours) : une hausse fait perdre des ventes, une baisse en fait gagner ; le seuil de volume indiqué est le point où la décision ne rapporte plus rien.',
     'Aucun prix n’est modifié automatiquement : chaque proposition attend la décision du titulaire.',
     'Une promotion temporaire d’un concurrent ne justifie jamais une baisse : les baisses sont calculées sur les prix habituels.',
-    'Marge « réelle » = taux de contribution C06 (Supply) des lignes vendues ; « estimée » = prix − coût d’achat de la fiche, sans port ni frais.',
+    'Marge « réelle » = taux de contribution C06 (Supply) des lignes vendues, toutes constatées ; « estimée (C06) » = même taux quand une partie des coûts est estimée (coût moyen, forfaits) ; « estimée » = prix − coût d’achat de la fiche, sans port ni frais.',
     'Publicité comparative (art. L122-1 du Code de la consommation) : vérifier les relevés et la formulation avant toute mention publique d’un prix concurrent.',
   ];
   if (e.livraisons) precautions.push('Frais de livraison : dernier tarif relevé chez chaque concurrent ; une opération ponctuelle de sa part peut l’avoir changé depuis.');
@@ -136,7 +137,7 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
   md.push(e.jourPositions ? `Positions calculées le ${jourFr(e.jourPositions)}. Rapport généré le ${e.genereLe.slice(0, 16).replace('T', ' ')} (UTC).` : 'Aucune position calculée : aucun relevé récent d’un concurrent validé.', '');
   md.push('## En bref', '');
   md.push(`- **${synthese.produits_compares}** produits comparés : ${synthese.moins_cher} moins chers que le marché, ${synthese.dans_le_marche} dans le marché, ${synthese.plus_cher} plus chers, ${synthese.seul_en_stock} seuls en stock, ${synthese.sans_comparaison} sans comparaison possible.`);
-  md.push(`- Marge : ${synthese.marge_reelle_c06} produits en marge réelle (C06), ${synthese.marge_estimee} en marge estimée, ${synthese.marge_inconnue} sans coût connu${synthese.marge_mediane_pct === null ? '' : ` ; marge médiane ${pct(synthese.marge_mediane_pct).replace('+', '')} du prix`}.`);
+  md.push(`- Marge : ${synthese.marge_reelle_c06} produits en marge réelle (C06), ${synthese.marge_estimee_c06} en marge C06 estimée, ${synthese.marge_estimee} en marge estimée sur le coût d’achat, ${synthese.marge_inconnue} sans coût connu${synthese.marge_mediane_pct === null ? '' : ` ; marge médiane ${pct(synthese.marge_mediane_pct).replace('+', '')} du prix`}.`);
   md.push(`- **${hausses.length}** hausses possibles : **${signe(potentielHausse)}** sur 90 jours à volume constant.`);
   md.push(`- **${baisses.length}** baisses défendables (au-dessus du plancher de marge) : ${signe(coutBaisses)} sur 90 jours à volume constant, à compenser par du volume.`);
   md.push(`- ${horsMarche.length} produits plus chers que le marché sans baisse possible : à justifier (origine, fraîcheur, service) plutôt qu’à aligner.`);

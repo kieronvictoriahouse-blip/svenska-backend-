@@ -256,7 +256,8 @@ export async function calculerPositions(boutique: string, maintenant: Date, goog
       .eq('boutique_id', boutique).eq('valide', true).eq('actif', true).gte('observe_le', ajouter(jour, -Math.max(rv.jours, 120)))
       .order('competitor_code').order('type').order('sujet_cle').range(de, a), 'relevés'),
     configBoutique(boutique, 'free_shipping_threshold, ship_promo_active, ship_promo_from, ship_promo_until, ship_promo_threshold'),
-    toutLire<any>((de, a) => (growthDb().rpc('mie_veille_economie_v1', { p_boutique: boutique, p_jours: 90 }) as any).range(de, a), 'économie'),
+    // v2 (121) : contribution C06 calculable, réelle ou estimée, et lignes constatées à part (marge « estimée » sinon).
+    toutLire<any>((de, a) => (growthDb().rpc('mie_veille_economie_v2', { p_boutique: boutique, p_jours: 90 }) as any).range(de, a), 'économie'),
   ]);
   const produits = new Map(lus.map(p => [p.id, produitVeille(p, jour)]));
 
@@ -281,7 +282,8 @@ export async function calculerPositions(boutique: string, maintenant: Date, goog
   })).filter(x => x.product_id);
 
   const economie = new Map<string, EconomieProduit>(eco.filter(x => x.product_id).map(x => [String(x.product_id), {
-    unites: Number(x.unites) || 0, lignes_c06: Number(x.lignes_c06) || 0, recette_minor: Number(x.recette_minor) || 0, contribution_minor: Number(x.contribution_minor) || 0,
+    unites: Number(x.unites) || 0, lignes_c06: Number(x.lignes_c06) || 0, lignes_realisees: Number(x.lignes_realisees) || 0,
+    recette_minor: Number(x.recette_minor) || 0, contribution_minor: Number(x.contribution_minor) || 0,
   }]));
   const port = resolveShipping(config || {}, { at: maintenant });
   const calcules = positionner({

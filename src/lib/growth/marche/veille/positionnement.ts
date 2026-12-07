@@ -40,7 +40,8 @@ export type ReleveVeille = {
   origine: string; url: string | null;
 };
 export type LivraisonConnue = { frais: number | null; seuil: number | null };
-export type EconomieProduit = { unites: number; lignes_c06: number; recette_minor: number; contribution_minor: number };
+/** growth.mie_veille_economie_v2 (121) : lignes C06 calculables (réelles ou estimées), dont réellement constatées. */
+export type EconomieProduit = { unites: number; lignes_c06: number; lignes_realisees: number; recette_minor: number; contribution_minor: number };
 export type ReferenceGoogle = { reference: number | null; suggere: number | null; effets: unknown };
 
 export type ReglagesVeille = {
@@ -72,7 +73,7 @@ export type Position = {
   concurrents: number; concurrents_en_stock: number; livre_min_eur: number | null; livre_median_eur: number | null; livre_max_eur: number | null;
   prix_kg_l_median: number | null; base_comparaison: 'prix_livre' | 'prix_article' | 'prix_au_kilo' | 'aucune'; rang: number | null;
   position: 'moins_cher' | 'dans_le_marche' | 'plus_cher' | 'seul_en_stock' | 'sans_comparaison'; ecart_median_pct: number | null;
-  marge_unitaire_eur: number | null; marge_pct: number | null; marge_source: 'reelle_c06' | 'estimee_cout_achat' | 'inconnue';
+  marge_unitaire_eur: number | null; marge_pct: number | null; marge_source: 'reelle_c06' | 'estimee_c06' | 'estimee_cout_achat' | 'inconnue';
   plancher_eur: number | null; prix_propose_eur: number | null;
   recommandation: 'hausse_possible' | 'baisse_possible' | 'maintenir' | 'differenciation' | 'a_documenter';
   unites_90j: number; effet_90j_eur: number | null; seuil_volume_pct: number | null; details: Record<string, unknown>;
@@ -101,11 +102,17 @@ function livre(prix: number, frais: number | null, seuil: number | null): number
 
 type Calcule = { position: Position; opportunites: NouvelleOpportunite[] };
 
-/** Marge unitaire au prix actuel : réelle (C06) si assez de lignes, sinon prix − coût d'achat. */
+/**
+ * Marge unitaire au prix actuel : contribution C06 de Supply si assez de lignes
+ * calculables (« réelle » seulement si toutes sont constatées, sinon « estimée »),
+ * sinon prix − coût d'achat. La C06 compte transport, frais de paiement,
+ * cotisations et forfaits : elle est plus basse, donc plus prudente, que prix − coût.
+ */
 export function margeProduit(p: ProduitVeille, eco: EconomieProduit | undefined, r: ReglagesVeille) {
   if (eco && eco.lignes_c06 >= r.c06LignesMin && eco.recette_minor > 0) {
     const taux = eco.contribution_minor / eco.recette_minor;
-    return { marge: arr(p.prix * taux), source: 'reelle_c06' as const, taux };
+    const source = eco.lignes_realisees >= eco.lignes_c06 ? 'reelle_c06' as const : 'estimee_c06' as const;
+    return { marge: arr(p.prix * taux), source, taux };
   }
   if (p.cout !== null && p.cout > 0) return { marge: arr(p.prix - p.cout), source: 'estimee_cout_achat' as const, taux: (p.prix - p.cout) / p.prix };
   return { marge: null, source: 'inconnue' as const, taux: null };

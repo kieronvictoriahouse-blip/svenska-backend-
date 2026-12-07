@@ -171,7 +171,7 @@ export default function VeilleConcurrentiellePage() {
                         </td>
                         <td data-label={t('marge')} className="sc-num">
                           {p.marge_unitaire_eur != null ? eur(p.marge_unitaire_eur) : '—'}
-                          <div style={{ fontSize: 11, color: T.muted }}>{p.marge_pct != null ? `${Number(p.marge_pct).toLocaleString(loc)} % · ` : ''}{p.marge_source === 'reelle_c06' ? t('reelle') : p.marge_source === 'estimee_cout_achat' ? t('estimee') : t('inconnue')}</div>
+                          <div style={{ fontSize: 11, color: T.muted }}>{p.marge_pct != null ? `${Number(p.marge_pct).toLocaleString(loc)} % · ` : ''}{p.marge_source === 'reelle_c06' ? t('reelle') : p.marge_source === 'estimee_c06' ? t('estimeeC06') : p.marge_source === 'estimee_cout_achat' ? t('estimee') : t('inconnue')}</div>
                         </td>
                         <td data-label={t('reco')} style={{ minWidth: 200 }}>
                           <span className="sc-badge" style={badge(TON_RECO[p.recommandation] || 'gray')}>{tt('reco_' + p.recommandation)}</span>

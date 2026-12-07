@@ -260,7 +260,7 @@ const un = (e) => { const r = P.positionner(e); assert.equal(r.length, 1); retur
 
 test('baisse : au-dessus du médian, x,90, au-dessus du plancher de marge, R2 jamais appliquée (ex-D8)', () => {
   const releves = [rel('a', { prix_eur: 5.2 }), rel('b', { prix_eur: 5.6 }), rel('c', { role: 'reference_prix', prix_eur: 5.4 })];
-  const r = un(entree([prod()], releves, { economie: new Map([['p1', { unites: 30, lignes_c06: 0, recette_minor: 0, contribution_minor: 0 }]]) }));
+  const r = un(entree([prod()], releves, { economie: new Map([['p1', { unites: 30, lignes_c06: 0, lignes_realisees: 0, recette_minor: 0, contribution_minor: 0 }]]) }));
   const x = r.position;
   assert.equal(x.base_comparaison, 'prix_article', 'frais de port inconnus : prix de l’article');
   assert.equal(x.details.median, 5.4);
@@ -308,7 +308,7 @@ test('promotion : prime le même jour pour la position, jamais pour une baisse',
 
 test('hausse : nettement moins cher, deux relevés au moins, un cran x,90, toujours sous le médian', () => {
   const releves = [rel('a', { prix_eur: 6 }), rel('b', { prix_eur: 6.2 }), rel('c', { prix_eur: 6.4 })];
-  const eco = new Map([['p1', { unites: 30, lignes_c06: 0, recette_minor: 0, contribution_minor: 0 }]]);
+  const eco = new Map([['p1', { unites: 30, lignes_c06: 0, lignes_realisees: 0, recette_minor: 0, contribution_minor: 0 }]]);
   const r = un(entree([prod({ prix: 4.9, prix_base: 4.9, cout: 2 })], releves, { economie: eco }));
   const x = r.position;
   assert.equal(x.position, 'moins_cher');
@@ -346,11 +346,18 @@ test('bases de comparaison : prix livré, prix au kilo ; marge réelle C06', () 
   assert.equal(kilo.prix_kg_l_median, 15.5);
   assert.equal(kilo.position, 'dans_le_marche');
   // Marge réelle : taux de contribution C06 sur au moins 5 lignes réalisées.
-  const eco = new Map([['p1', { unites: 12, lignes_c06: 6, recette_minor: 10000, contribution_minor: 3000 }]]);
+  const eco = new Map([['p1', { unites: 12, lignes_c06: 6, lignes_realisees: 6, recette_minor: 10000, contribution_minor: 3000 }]]);
   const reel = un(entree([prod()], [rel('a')], { economie: eco })).position;
   assert.equal(reel.marge_source, 'reelle_c06');
   assert.equal(reel.marge_unitaire_eur, 2.07);
-  const peu = new Map([['p1', { unites: 2, lignes_c06: 2, recette_minor: 1000, contribution_minor: 300 }]]);
+  // v2 (121) : une seule ligne à contribution estimée suffit à ne plus dire « réelle ».
+  const estime = new Map([['p1', { unites: 12, lignes_c06: 6, lignes_realisees: 5, recette_minor: 10000, contribution_minor: 3000 }]]);
+  const est = un(entree([prod()], [rel('a')], { economie: estime })).position;
+  assert.equal(est.marge_source, 'estimee_c06', 'lignes estimées : marge C06 estimée, jamais « réelle »');
+  assert.equal(est.marge_unitaire_eur, 2.07, 'même taux C06, seule l’origine change');
+  const sansReel = new Map([['p1', { unites: 12, lignes_c06: 6, lignes_realisees: 0, recette_minor: 10000, contribution_minor: 3000 }]]);
+  assert.equal(un(entree([prod()], [rel('a')], { economie: sansReel })).position.marge_source, 'estimee_c06');
+  const peu = new Map([['p1', { unites: 2, lignes_c06: 2, lignes_realisees: 2, recette_minor: 1000, contribution_minor: 300 }]]);
   assert.equal(un(entree([prod()], [rel('a')], { economie: peu })).position.marge_source, 'estimee_cout_achat', 'moins de 5 lignes : estimée');
 });
 
@@ -397,7 +404,7 @@ test('réglages de la veille : défauts et bornes', () => {
 test('rapport : synthèse chiffrée, tableaux, précautions, cellules neutralisées, taille bornée', () => {
   const pos = (x) => ({ ...un(entree([prod(x.p || {})], x.r, x.e || {})).position, nom: x.nom });
   const releves = [rel('a', { prix_eur: 6 }), rel('b', { prix_eur: 6.2 }), rel('c', { prix_eur: 6.4 })];
-  const eco = { economie: new Map([['p1', { unites: 30, lignes_c06: 0, recette_minor: 0, contribution_minor: 0 }]]) };
+  const eco = { economie: new Map([['p1', { unites: 30, lignes_c06: 0, lignes_realisees: 0, recette_minor: 0, contribution_minor: 0 }]]) };
   const positions = [
     pos({ nom: 'Daim | 460 g', p: { prix: 4.9, prix_base: 4.9, cout: 2 }, r: releves, e: eco }),
     pos({ nom: 'Kex', r: [rel('a', { prix_eur: 5.2 }), rel('b', { prix_eur: 5.6 })], e: eco }),
@@ -512,7 +519,7 @@ function scenarioTache({ concurrents = [concurrentDb('a'), concurrentDb('nordic'
       case 'public.white_label_config': return { data: { free_shipping_threshold: 29 }, error: null };
       case 'growth.competitors': return { data: concurrents, error: null };
       case 'growth.v_concurrence_derniere': return { data: RELEVES_DB, error: null };
-      case 'growth.rpc:mie_veille_economie_v1': return { data: [{ product_id: PA, unites: 30, lignes_c06: 0, recette_minor: 0, contribution_minor: 0 }, { product_id: PB, unites: 30, lignes_c06: 0, recette_minor: 0, contribution_minor: 0 }], error: null };
+      case 'growth.rpc:mie_veille_economie_v2': return { data: [{ product_id: PA, unites: 30, lignes_c06: 0, lignes_realisees: 0, recette_minor: 0, contribution_minor: 0 }, { product_id: PB, unites: 30, lignes_c06: 0, lignes_realisees: 0, recette_minor: 0, contribution_minor: 0 }], error: null };
       case 'growth.v_concurrence_evenements_v1': return { data: [{ competitor_code: 'a', competitor_nom: 'A', sujet_cle: 'daim', product_id: PA, libelle: 'Daim', observe_le: '2026-12-06', evenement: 'debut_promotion', prix_avant: 6.5, prix_apres: 5, variation_pct: -23.1, url: null }], error: null };
       case 'growth.competitor_cibles': return { data: cibles, error: null };
       default: return { data: [], error: null };
@@ -562,8 +569,8 @@ test('tâche quotidienne sans collecte autorisée : positions et propositions de
   const opps = b.requetes.filter(q => q.table === 'opportunities' && fait(q, 'insert')).map(q => arg(q, 'insert')[0]);
   assert.deepEqual(opps.map(o => o.type).sort(), ['mie.ecart_prix', 'mie.ecart_prix', 'mie.promo_concurrente']);
   assert.ok(opps.filter(o => o.type === 'mie.ecart_prix').every(o => o.risk === 'R2'));
-  const eco = b.requetes.find(q => q.table === 'rpc:mie_veille_economie_v1');
-  assert.deepEqual(eco.ops[0][1], ['mie_veille_economie_v1', { p_boutique: 'sc', p_jours: 90 }]);
+  const eco = b.requetes.find(q => q.table === 'rpc:mie_veille_economie_v2');
+  assert.deepEqual(eco.ops[0][1], ['mie_veille_economie_v2', { p_boutique: 'sc', p_jours: 90 }]);
 });
 
 test('tâche quotidienne avec collecte autorisée : Google Shopping, découverte, pages suivies, robots', async () => {
