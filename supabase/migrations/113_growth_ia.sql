@@ -19,7 +19,14 @@
 --   · une réservation abandonnée (processus interrompu) est comptée au coût
 --     maximal estimé, jamais à zéro ;
 --   · alertes à 80 % et 100 % (growth.alerts), par machine et au total ;
---   · le journal ne se réécrit pas : ligne réglée figée, aucune suppression.
+--   · le journal ne se réécrit pas : ligne réglée figée, aucune suppression ;
+--   · cadence : au plus ia.appels_max_heure appels par tâche et par heure
+--     (une boucle emballée s'arrête d'elle-même) ;
+--   · cache des sorties (growth.ia_cache) : une demande identique (même
+--     modèle, mêmes consignes, même schéma) relit la sortie validée au
+--     lieu de repayer un appel ; servi seulement passerelle active et
+--     sans arrêt. Les sorties ne contiennent aucune donnée personnelle
+--     (entrée et sortie contrôlées par la passerelle).
 --
 -- Aucune clé ici : elle vit dans la variable IA_ANTHROPIC_KEY (Vercel),
 -- absente tant que le titulaire ne l'a pas créée. Aucun texte envoyé ni
@@ -233,6 +240,12 @@ BEGIN
     v_motif := 'niveau_insuffisant';
   ELSIF coalesce(v_cap_m, 0) <= 0 OR coalesce(v_cap_t, 0) <= 0 THEN
     v_motif := 'plafond_nul';
+  -- Cadence : une tâche qui boucle s'arrête d'elle-même, bien avant l'enveloppe.
+  ELSIF (SELECT count(*) FROM growth.ai_usage u
+          WHERE u.boutique_id = p_boutique AND u.task = p_task AND u.status <> 'refusé'
+            AND u.created_at > now() - interval '1 hour')
+        >= coalesce((growth.ia_reglage(p_boutique, 'ia.appels_max_heure') #>> '{}')::integer, 30) THEN
+    v_motif := 'cadence_depassee';
   END IF;
 
   SELECT coalesce(sum(CASE WHEN status = 'en_cours' THEN estimate_usd ELSE cost_usd END)
@@ -305,21 +318,79 @@ RETURNS bigint LANGUAGE sql SET search_path = growth, pg_catalog AS $$
   RETURNING id
 $$;
 
+-- ─── Cache des sorties validées ──────────────────────────────────
+-- Clé : empreinte SHA-256 (modèle, consignes, schéma envoyé, effort),
+-- calculée par la passerelle. Ni texte envoyé ni identité : la sortie
+-- validée seulement, gardée 90 jours au plus.
+CREATE TABLE IF NOT EXISTS growth.ia_cache (
+  boutique_id      text NOT NULL DEFAULT 'sc' REFERENCES public.boutiques(code),
+  cle              text NOT NULL CHECK (cle ~ '^[0-9a-f]{64}$'),
+  engine           text NOT NULL CHECK (engine ~ '^[A-Z]{3}$'),
+  task             text NOT NULL CHECK (task ~ '^[a-z0-9_.]{1,60}$'),
+  model            text NOT NULL CHECK (model ~ '^[a-z0-9.-]{1,80}$'),
+  sortie           jsonb NOT NULL CHECK (pg_column_size(sortie) <= 200000),
+  usage_id         bigint,  -- appel d'origine dans growth.ai_usage (sans clé étrangère : le journal reste seul maître de ses lignes)
+  cree_le          timestamptz NOT NULL DEFAULT now(),
+  expire_le        timestamptz NOT NULL,
+  lectures         integer NOT NULL DEFAULT 0 CHECK (lectures >= 0),
+  derniere_lecture timestamptz,
+  PRIMARY KEY (boutique_id, cle),
+  CHECK (expire_le > cree_le AND expire_le <= cree_le + interval '90 days')
+);
+
+-- Lecture : rien si la passerelle est inactive ou arrêtée (une sortie
+-- gardée ne sert pas en douce). Chaque lecture est comptée.
+CREATE OR REPLACE FUNCTION growth.ia_cache_lire(p_boutique text, p_cle text, p_engine text, p_task text)
+RETURNS jsonb LANGUAGE plpgsql SET search_path = growth, pg_catalog AS $$
+DECLARE
+  v_sortie jsonb;
+BEGIN
+  IF coalesce(growth.ia_reglage(p_boutique, 'ia.actif'), 'false'::jsonb) <> 'true'::jsonb
+     OR EXISTS (SELECT 1 FROM growth.kill_switches k
+                 WHERE k.boutique_id = p_boutique AND k.active
+                   AND (k.scope = 'global' OR k.scope = 'engine:' || p_engine
+                        OR k.scope = 'action_type:ia' OR k.scope = 'action_type:ia.' || p_task)) THEN
+    RETURN NULL;
+  END IF;
+  UPDATE growth.ia_cache SET lectures = lectures + 1, derniere_lecture = now()
+   WHERE boutique_id = p_boutique AND cle = p_cle AND expire_le > now()
+   RETURNING sortie INTO v_sortie;
+  RETURN v_sortie;
+END $$;
+
+-- Écriture après un appel réglé « ok » ; les entrées périmées partent au passage.
+CREATE OR REPLACE FUNCTION growth.ia_cache_ecrire(
+  p_boutique text, p_cle text, p_engine text, p_task text, p_model text, p_sortie jsonb, p_usage_id bigint, p_jours integer)
+RETURNS void LANGUAGE plpgsql SET search_path = growth, pg_catalog AS $$
+BEGIN
+  DELETE FROM growth.ia_cache WHERE boutique_id = p_boutique AND expire_le <= now();
+  IF coalesce(p_jours, 0) <= 0 THEN RETURN; END IF;
+  INSERT INTO growth.ia_cache (boutique_id, cle, engine, task, model, sortie, usage_id, expire_le)
+  VALUES (p_boutique, p_cle, p_engine, p_task, p_model, p_sortie, p_usage_id, now() + make_interval(days => least(p_jours, 90)))
+  ON CONFLICT (boutique_id, cle) DO UPDATE
+    SET engine = EXCLUDED.engine, task = EXCLUDED.task, model = EXCLUDED.model, sortie = EXCLUDED.sortie,
+        usage_id = EXCLUDED.usage_id, cree_le = now(), expire_le = EXCLUDED.expire_le, lectures = 0, derniere_lecture = NULL;
+END $$;
+
 -- ─── Sécurité : même régime que 100 ──────────────────────────────
 ALTER TABLE growth.ia_enveloppes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE growth.ai_usage ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON growth.ia_enveloppes, growth.ai_usage FROM PUBLIC, anon, authenticated;
+ALTER TABLE growth.ia_cache ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON growth.ia_enveloppes, growth.ai_usage, growth.ia_cache FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE ON growth.ia_enveloppes TO service_role;
 GRANT SELECT, INSERT, UPDATE ON growth.ai_usage TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON growth.ia_cache TO service_role;
 REVOKE ALL ON FUNCTION growth.ia_mois(timestamptz), growth.ia_machine(text), growth.ia_journal_fige(),
   growth.ia_reglage(text, text), growth.ia_alerte(text, text, text, text, boolean), growth.ia_bilan(text),
   growth.ia_actualiser(text, text), growth.ia_reserver(text, text, text, text, integer, integer, numeric, jsonb),
-  growth.ia_regler(bigint, text, integer, integer, numeric, integer), growth.ia_refuser(text, text, text, text, text)
+  growth.ia_regler(bigint, text, integer, integer, numeric, integer), growth.ia_refuser(text, text, text, text, text),
+  growth.ia_cache_lire(text, text, text, text), growth.ia_cache_ecrire(text, text, text, text, text, jsonb, bigint, integer)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION growth.ia_mois(timestamptz), growth.ia_machine(text),
   growth.ia_reglage(text, text), growth.ia_bilan(text), growth.ia_actualiser(text, text),
   growth.ia_reserver(text, text, text, text, integer, integer, numeric, jsonb),
-  growth.ia_regler(bigint, text, integer, integer, numeric, integer), growth.ia_refuser(text, text, text, text, text)
+  growth.ia_regler(bigint, text, integer, integer, numeric, integer), growth.ia_refuser(text, text, text, text, text),
+  growth.ia_cache_lire(text, text, text, text), growth.ia_cache_ecrire(text, text, text, text, text, jsonb, bigint, integer)
   TO service_role;
 
 -- ─── Enveloppes décidées par le titulaire (mandat du 07/12/2026) ──
@@ -350,6 +421,11 @@ INSERT INTO growth.settings (boutique_id, key, value, comment) VALUES
   ('sc', 'ia.marge_prudence', '0.2', 'Marge ajoutée à l''estimation avant chaque appel'),
   ('sc', 'ia.seuil_alerte', '0.8', 'Part de l''enveloppe qui déclenche l''alerte (arrêt dur à 100 %)'),
   ('sc', 'ia.tarif_validite_jours', '90', 'Un tarif non revérifié depuis ce nombre de jours bloque les appels du modèle'),
-  ('sc', 'ia.delai_ms', '60000', 'Délai maximal d''un appel avant abandon (borné entre 5 s et 10 min par la passerelle)'),
-  ('sc', 'ia.effort', '"low"', 'Effort de raisonnement demandé (low, medium, high) ; null = valeur du modèle')
+  ('sc', 'ia.delai_ms', '60000', 'Délai minimal accordé à un appel ; la passerelle l''allonge selon max_tokens (ia.ms_par_jeton), borné à 10 min'),
+  ('sc', 'ia.ms_par_jeton', '30', 'Millisecondes accordées par jeton de sortie possible, en plus de 30 s'),
+  ('sc', 'ia.effort', '"low"', 'Effort de raisonnement demandé (low, medium, high) ; null = valeur du modèle'),
+  ('sc', 'ia.gamme_max', '"sonnet"', 'Gamme la plus chère qu''une tâche peut obtenir (haiku, sonnet, opus) ; au-delà, la demande descend à cette gamme'),
+  ('sc', 'ia.gammes_taches', '{}', 'Gamme imposée par tâche, seulement vers le moins cher (ex. {"blg.plan": "haiku"})'),
+  ('sc', 'ia.cache_jours', '7', 'Durée de vie d''une sortie validée en cache (0 = pas de cache, 90 au plus)'),
+  ('sc', 'ia.appels_max_heure', '30', 'Appels réels au plus par tâche et par heure (arrêt d''une boucle)')
 ON CONFLICT DO NOTHING;

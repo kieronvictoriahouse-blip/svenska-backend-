@@ -39,4 +39,15 @@ export const stockageSupabase: StockageIA = {
     const id = await rpc('ia_refuser', { p_boutique: r.boutique, p_engine: r.engine, p_task: r.tache, p_reason: r.motif, p_model: r.modele ?? null });
     return Number.isFinite(Number(id)) ? Number(id) : null;
   },
+
+  async lireCache(r) {
+    return (await rpc('ia_cache_lire', { p_boutique: r.boutique, p_cle: r.cle, p_engine: r.engine, p_task: r.tache })) ?? null;
+  },
+
+  async ecrireCache(r) {
+    await rpc('ia_cache_ecrire', {
+      p_boutique: r.boutique, p_cle: r.cle, p_engine: r.engine, p_task: r.tache, p_model: r.modele,
+      p_sortie: r.sortie, p_usage_id: r.usage_id, p_jours: r.jours,
+    });
+  },
 };

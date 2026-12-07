@@ -44,6 +44,8 @@ export type DemandeIA = {
   schema: SchemaJson;
   /** Jetons de sortie au plus ; sinon le réglage de la tâche ou le défaut. */
   max_tokens?: number;
+  /** Jours de cache de la sortie validée (0 = jamais en cache) ; sinon ia.cache_jours. */
+  cache_jours?: number;
 };
 
 /** Tarif d'un modèle, en dollars par million de jetons, relevé à une date. */
@@ -61,15 +63,21 @@ export type MotifNonGenere =
   // Refus de la réservation (en base)
   | 'max_tokens_absent' | 'estimation_absente' | 'modele_invalide' | 'passerelle_inactive' | 'opus_non_autorise'
   | 'arret' | 'moteur_inconnu' | 'moteur_inactif' | 'niveau_insuffisant' | 'plafond_nul' | 'plafond_atteint'
-  | 'budget_insuffisant'
+  | 'budget_insuffisant' | 'cadence_depassee'
   // Après appel
   | 'sortie_invalide' | 'sortie_tronquee' | 'refus_modele' | 'erreur_fournisseur'
   // Imprévu (base indisponible…)
   | 'erreur_interne';
 
 export type ResultatIA =
-  | { statut: 'genere'; sortie: unknown; modele: string; cout_usd: number; usage_id: number }
+  /** depuis_cache : sortie validée relue, sans appel ni coût (usage_id de l'appel d'origine). */
+  | { statut: 'genere'; sortie: unknown; modele: string; cout_usd: number; usage_id: number | null; depuis_cache: boolean }
   | { statut: 'non_genere'; motif: MotifNonGenere; detail: string; usage_id?: number | null };
+
+/** Résultat avec repli déterministe : la sortie vient de l'IA, du repli, ou de rien. */
+export type ResultatAvecRepli<T> =
+  | { source: 'ia'; valeur: unknown; resultat: ResultatIA }
+  | { source: 'repli'; valeur: T; resultat: ResultatIA };
 
 /* ─── Dépendances injectées (testables sans réseau ni base) ─── */
 
@@ -96,6 +104,9 @@ export interface StockageIA {
   reserver(r: Reservation): Promise<ReponseReservation>;
   regler(id: number, r: Reglement): Promise<void>;
   refuser(r: { boutique: string; engine: string; tache: string; motif: MotifNonGenere; modele?: string | null }): Promise<number | null>;
+  /** Sortie validée gardée pour cette empreinte (null : absente, périmée, passerelle inactive ou arrêtée). */
+  lireCache?(r: { boutique: string; cle: string; engine: string; tache: string }): Promise<unknown | null>;
+  ecrireCache?(r: { boutique: string; cle: string; engine: string; tache: string; modele: string; sortie: unknown; usage_id: number; jours: number }): Promise<void>;
 }
 
 /** Ce que la passerelle utilise du client officiel (@anthropic-ai/sdk) : messages.create. */

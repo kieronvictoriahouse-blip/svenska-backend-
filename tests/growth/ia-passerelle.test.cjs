@@ -82,7 +82,8 @@ test('succès : un seul appel au client officiel, bornes transmises, sortie vali
   assert.match(corps.output_config.format.schema.properties.points.description, /Au plus 10 éléments/, 'bornes redites en clair');
   assert.match(corps.output_config.format.schema.properties.points.items.description, /Entre 3 et 400 caractères/);
   assert.deepEqual(corps.messages, [{ role: 'user', content: demande().consigne }]);
-  assert.deepEqual(options, { timeout: 30000, maxRetries: 0 });
+  assert.deepEqual(options, { timeout: 30000 + corps.max_tokens * 30, maxRetries: 0 }, 'délai qui suit max_tokens');
+  assert.equal(r.depuis_cache, false);
   assert.equal(s.reservations.length, 1);
   assert.ok(s.reservations[0].estimation_usd > 0);
   // (120 × 0,10 + 80 × 0,50) / 1e6 = 0,000052 $
@@ -125,6 +126,52 @@ test('contrôle des données personnelles : linéaire sur un long texte (pas de 
   }
   assert.deepEqual(donneesPersonnelles('contact : prenom.nom+tag@exemple-boutique.fr'), ['email']);
   assert.deepEqual(donneesPersonnelles('EAN 7310350118137, 120 g, 4,90 €'), [], 'un code produit n’est pas un téléphone');
+});
+
+test('données personnelles (durcissement du 7/12) : numéros sans indicatif, IBAN en minuscules, cartes, identités ; GTIN reconnus', () => {
+  const { donneesPersonnelles: d, gtinValide } = chargerTs('src/lib/ia/confidentialite.ts');
+  const refuses = [
+    ['46701234567', 'telephone', 'international sans « + »'],
+    ['appeler 33612345678 demain', 'telephone', 'France sans « + »'],
+    ['0046701234567', 'telephone', '« 00 » collé'],
+    ['tel 081234567', 'telephone', 'fixe suédois sans séparateur'],
+    ['08123456', 'telephone', 'fixe suédois court'],
+    ['070-123 45 67', 'telephone', 'mobile suédois'],
+    ['+46 70 123 45 67 puis 12 34 56', 'telephone', 'suivi d’autres chiffres'],
+    ['06 12 34 56 78', 'telephone', 'espaces insécables'],
+    ['fr76 3000 6000 0112 3456 7890 189 merci', 'iban', 'minuscules, texte collé'],
+    ['se45 5000 0000 0583 9825 7466', 'iban', 'IBAN suédois'],
+    ['GB82 WEST 1234 5698 7654 32', 'iban', 'lettres dans le BBAN'],
+    ['FR76 3000 6000 0112 3456 7890 180', 'iban', 'faute de frappe en majuscules : refusé quand même'],
+    ['4111 1111 1111 1111', 'carte', 'carte'],
+    ['3782 822463 10005', 'carte', 'American Express'],
+    ['811218-9876', 'identifiant', 'personnummer'],
+    ['2 55 08 14 168 025 38', 'identifiant', 'NIR'],
+  ];
+  for (const [t, nature, pourquoi] of refuses) assert.ok(d(t).includes(nature), `${pourquoi} : ${JSON.stringify(d(t))}`);
+  const permis = [
+    ['EAN 7310350118137, 120 g, 4,90 €', 'EAN-13 suédois'],
+    ['Nutella 3017620422003 et Ritter 4000417025005', 'EAN-13 commençant par 3 et 4'],
+    ['UPC 0012345678905', 'UPC en EAN-13 (00 puis 1)'],
+    ['GTIN-14 17310350118134', 'GTIN-14'],
+    ['le 07.12.2026 14:30, 12 ventes', 'date puis heure'],
+    ['07122026', 'date compacte'],
+    ['2026-12-07T12:00:00Z ventes 1234 €', 'date ISO'],
+    ['id 550e8400-e29b-41d4-a716-446655440000', 'identifiant technique'],
+    ['colonne\n07\n12\n34\n56\n78', 'colonne de chiffres'],
+    ['ratio 0,4612345678', 'décimale'],
+    ['horodatage 1765000000000', 'horodatage'],
+    ['CA 3 456 € sur 12 commandes, panier moyen 28,80 €', 'agrégats'],
+    ['kexchoklad-se12-pack SD-0400', 'références'],
+  ];
+  for (const [t, pourquoi] of permis) assert.deepEqual(d(t), [], pourquoi);
+  assert.equal(gtinValide('7310350118137'), true);
+  assert.equal(gtinValide('7310350118138'), false);
+  for (const texte of ['1 '.repeat(75_000), '4111 '.repeat(30_000), 'fr76 '.repeat(30_000), '+4'.repeat(75_000), '0'.repeat(150_000)]) {
+    const t0 = Date.now();
+    d(texte);
+    assert.ok(Date.now() - t0 < 1500, `${JSON.stringify(texte.slice(0, 6))}… : ${Date.now() - t0} ms`);
+  }
 });
 
 test('réservation refusée en base : le motif remonte tel quel, aucun appel', async () => {
@@ -173,24 +220,151 @@ test('sortie longue : plancher tiré du schéma ; au-delà du plafond, refus ava
   assert.equal(m.s.reservations[0].max_tokens, m.s.appels[0].corps.max_tokens);
   assert.deepEqual(motsClesRefuses(m.s.appels[0].corps), []);
   assert.equal(r.sortie.langue, 'fr', 'casse d’une énumération ramenée à la valeur permise');
-  // Schéma sans borne : pas de plancher, le défaut s'applique.
-  m = monter({ reglages, reponse: reponseOk('{"t": "x"}') });
-  await demanderIA(demande({ schema: { type: 'object', additionalProperties: false, required: ['t'], properties: { t: { type: 'string' } } } }), m.deps);
-  assert.equal(m.s.appels[0].corps.max_tokens, 2048);
+  // Schéma sans borne (texte sans maxLength, liste sans maxItems) : refusé avant tout appel.
+  for (const schema of [
+    { type: 'object', additionalProperties: false, required: ['t'], properties: { t: { type: 'string' } } },
+    { type: 'object', additionalProperties: false, required: ['l'], properties: { l: { type: 'array', items: { type: 'string', maxLength: 10 } } } },
+  ]) {
+    m = monter({ reglages, reponse: reponseOk('{"t": "x"}') });
+    r = await demanderIA(demande({ schema }), m.deps);
+    assert.equal(r.motif, 'schema_invalide');
+    assert.equal(m.s.clients, 0);
+  }
+  // Énumération sans maxLength : bornée par ses valeurs, acceptée.
+  m = monter({ reglages, reponse: reponseOk('{"t": "oui"}') });
+  r = await demanderIA(demande({ schema: { type: 'object', additionalProperties: false, required: ['t'], properties: { t: { type: 'string', enum: ['oui', 'non'] } } } }), m.deps);
+  assert.equal(r.statut, 'genere', JSON.stringify(r));
 });
 
-test('schéma : mot-clé inconnu refusé, donnée personnelle dans le schéma refusée, délai borné à 10 minutes', async () => {
+test('schéma : mot-clé inconnu refusé, donnée personnelle dans le schéma refusée, délai qui suit max_tokens, borné à 10 minutes', async () => {
   let m = monter({ reponse: reponseOk() });
   let r = await demanderIA(demande({ schema: { type: 'object', additionalProperties: false, properties: { a: { type: 'string', pattern: '^x' } } } }), m.deps);
   assert.equal(r.motif, 'schema_invalide', 'un mot-clé ni envoyé ni vérifié serait ignoré en silence');
   r = await demanderIA(demande({ schema: { ...SCHEMA_COURT, description: 'Réponse à transmettre à jeanne.dupont@example.com' } }), m.deps);
   assert.equal(r.motif, 'donnee_personnelle', 'le schéma part aussi chez le fournisseur');
   assert.equal(m.s.clients, 0);
-  for (const [delai, attendu] of [[3_600_000, 600_000], [10, 5000], [30_000, 30_000]]) {
-    m = monter({ reglages: { ...REGLAGES, 'ia.delai_ms': delai }, reponse: reponseOk('{"ok": true}') });
+  // SCHEMA_COURT : max_tokens = plancher du schéma + 1024 (au-dessus du défaut 1000).
+  const mtCourt = sortieMaxJetons(SCHEMA_COURT) + 1024;
+  for (const [delai, parJeton, attendu] of [
+    [3_600_000, 30, 600_000], [10, 30, 30000 + mtCourt * 30], [200_000, 30, 200_000], [10, 0, 30000], [10, 1000, 600_000],
+  ]) {
+    m = monter({ reglages: { ...REGLAGES, 'ia.delai_ms': delai, 'ia.ms_par_jeton': parJeton }, reponse: reponseOk('{"ok": true}') });
     await demanderIA(demande({ schema: SCHEMA_COURT }), m.deps);
-    assert.equal(m.s.appels[0].options.timeout, attendu);
+    assert.equal(m.s.appels[0].corps.max_tokens, mtCourt);
+    assert.equal(m.s.appels[0].options.timeout, attendu, `${delai} ms, ${parJeton} ms/jeton`);
   }
+});
+
+test('gamme : la moins chère permise (plafond, imposition par tâche), jamais relevée', async () => {
+  const { gammeRetenue } = chargerTs('src/lib/ia/passerelle.ts');
+  assert.equal(gammeRetenue('opus', { 'ia.gamme_max': 'sonnet' }, 'x'), 'sonnet');
+  assert.equal(gammeRetenue('sonnet', { 'ia.gamme_max': 'sonnet', 'ia.gammes_taches': { 'blg.plan': 'haiku' } }, 'blg.plan'), 'haiku');
+  assert.equal(gammeRetenue('haiku', { 'ia.gamme_max': 'opus', 'ia.gammes_taches': { 'blg.plan': 'sonnet' } }, 'blg.plan'), 'haiku', 'une imposition ne relève jamais');
+  assert.equal(gammeRetenue('sonnet', { 'ia.gamme_max': 'n’importe quoi' }, 'x'), 'sonnet');
+  const tarifs = { ...REGLAGES['ia.tarifs'], 'claude-sonnet-5-5': { entree_usd_par_mtok: 2, sortie_usd_par_mtok: 10, verifie_le: '2026-12-07' } };
+  const m = monter({ reglages: { ...REGLAGES, 'ia.tarifs': tarifs, 'ia.gamme_max': 'haiku' }, reponse: reponseOk() });
+  const r = await demanderIA(demande({ gamme: 'sonnet' }), m.deps);
+  assert.equal(r.modele, 'claude-haiku-5-5');
+  assert.equal(m.s.reservations[0].modele, 'claude-haiku-5-5', 'réservé au tarif du modèle réellement appelé');
+});
+
+test('cache : sortie validée relue sans appel ni réservation ; écrite après un appel réussi ; jamais avec 0 jour', async () => {
+  const cache = new Map();
+  const avecCache = (opts) => {
+    const m = monter(opts);
+    m.s.lectures = 0;
+    m.deps.stockage.lireCache = async ({ cle }) => { m.s.lectures++; return cache.has(cle) ? cache.get(cle) : null; };
+    m.deps.stockage.ecrireCache = async (r) => { assert.equal(r.usage_id, 41); assert.equal(r.jours, 7); cache.set(r.cle, r.sortie); };
+    return m;
+  };
+  const reglages = { ...REGLAGES, 'ia.cache_jours': 7 };
+  let m = avecCache({ reglages, reponse: reponseOk() });
+  let r = await demanderIA(demande(), m.deps);
+  assert.equal(r.depuis_cache, false);
+  assert.equal(cache.size, 1, 'sortie gardée');
+  assert.match([...cache.keys()][0], /^[0-9a-f]{64}$/, 'empreinte SHA-256, aucun texte en clé');
+
+  m = avecCache({ reglages, reponse: reponseOk() });
+  r = await demanderIA(demande(), m.deps);
+  assert.equal(r.statut, 'genere');
+  assert.equal(r.depuis_cache, true);
+  assert.equal(r.cout_usd, 0);
+  assert.deepEqual(r.sortie, { points: ['Origine', 'Recette', 'Fika'] });
+  assert.equal(m.s.clients, 0, 'aucun appel');
+  assert.equal(m.s.reservations.length, 0, 'aucune réservation');
+
+  // Autre consigne : autre empreinte, appel réel.
+  m = avecCache({ reglages, reponse: reponseOk() });
+  r = await demanderIA(demande({ consigne: 'Plan pour un article sur le Daim, 3 points.' }), m.deps);
+  assert.equal(r.depuis_cache, false);
+  assert.equal(m.s.appels.length, 1);
+
+  // Entrée gardée devenue non conforme : ignorée, appel réel.
+  for (const k of cache.keys()) cache.set(k, { points: [] });
+  m = avecCache({ reglages, reponse: reponseOk() });
+  r = await demanderIA(demande(), m.deps);
+  assert.equal(r.depuis_cache, false);
+
+  // cache_jours = 0 : ni lecture ni écriture.
+  m = avecCache({ reglages, reponse: reponseOk() });
+  r = await demanderIA(demande({ cache_jours: 0 }), m.deps);
+  assert.equal(m.s.lectures, 0);
+  assert.equal(m.s.appels.length, 1);
+
+  // Cache illisible : on appelle, comme sans cache.
+  m = monter({ reglages, reponse: reponseOk() });
+  m.deps.stockage.lireCache = async () => { throw new Error('base indisponible'); };
+  r = await demanderIA(demande(), m.deps);
+  assert.equal(r.statut, 'genere');
+  assert.equal(m.s.appels.length, 1);
+});
+
+test('demandes identiques simultanées : un seul appel au fournisseur', async () => {
+  let liberer;
+  const attente = new Promise((ok) => { liberer = ok; });
+  const m = monter();
+  m.deps.client = () => ({ messages: { create: async (corps) => { m.s.appels.push({ corps }); await attente; return reponseOk(); } } });
+  const p1 = demanderIA(demande(), m.deps);
+  const p2 = demanderIA(demande(), m.deps);
+  await new Promise((ok) => setTimeout(ok, 20));
+  liberer();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(m.s.appels.length, 1);
+  assert.equal(m.s.reservations.length, 1);
+  assert.deepEqual(r1, r2);
+});
+
+test('sortie avec une donnée personnelle : ni rendue ni gardée, coût réglé', async () => {
+  const m = monter({ reponse: reponseOk(JSON.stringify({ points: ['Appeler le 06 12 34 56 78', 'Recette', 'Fika'] })) });
+  let ecrit = false;
+  m.deps.stockage.lireCache = async () => null;
+  m.deps.stockage.ecrireCache = async () => { ecrit = true; };
+  const r = await demanderIA(demande(), m.deps);
+  assert.equal(r.motif, 'sortie_invalide');
+  assert.match(r.detail, /telephone/);
+  assert.equal(ecrit, false);
+  assert.deepEqual(m.s.reglements.map(x => x.statut), ['invalide']);
+});
+
+test('repli déterministe : toute absence de sortie IA donne la règle fixe, avec son motif', async () => {
+  const { demanderAvecRepli } = chargerTs('src/lib/ia/passerelle.ts');
+  const repli = () => ({ points: ['Plan type 1', 'Plan type 2'] });
+  let m = monter({ env: {} });
+  let r = await demanderAvecRepli(demande(), m.deps, repli);
+  assert.equal(r.source, 'repli');
+  assert.deepEqual(r.valeur, repli());
+  assert.equal(r.resultat.motif, 'cle_absente');
+  m = monter({ reservation: { ok: false, motif: 'plafond_atteint', id: 3 } });
+  r = await demanderAvecRepli(demande(), m.deps, repli);
+  assert.equal(r.resultat.motif, 'plafond_atteint');
+  assert.equal(r.source, 'repli');
+  m = monter({ erreur: Object.assign(new Error('overloaded'), { status: 529 }) });
+  r = await demanderAvecRepli(demande(), m.deps, repli);
+  assert.equal(r.source, 'repli');
+  m = monter({ reponse: reponseOk() });
+  r = await demanderAvecRepli(demande({ consigne: 'Plan pour un article sur les Plopp, 3 points.' }), m.deps, repli);
+  assert.equal(r.source, 'ia');
+  assert.deepEqual(r.valeur, { points: ['Origine', 'Recette', 'Fika'] });
 });
 
 test('après appel : refus du modèle, sortie tronquée, sortie non conforme → non généré, coût réel quand même réglé', async () => {

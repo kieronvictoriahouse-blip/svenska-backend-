@@ -121,10 +121,51 @@ test('contraintes : plafond borné à 50 $, plafond non nul seulement approuvé,
                                  VALUES ('sc', 'growth', 'BLG', 'x', 'claude-haiku-5-5', 'en_cours', 0.1)`), /check/i);
 });
 
+test('cadence : au plus ia.appels_max_heure appels réels par tâche et par heure ; les refus ne comptent pas', async () => {
+  await reglage('ia.appels_max_heure', 2);
+  const a = await reserver('SUP', 0.001, 'claude-haiku-5-5', 'sup.cadence');
+  const b = await reserver('SUP', 0.001, 'claude-haiku-5-5', 'sup.cadence');
+  assert.equal(a.ok && b.ok, true);
+  await regler(a.id, 0.0005);
+  const c = await reserver('SUP', 0.001, 'claude-haiku-5-5', 'sup.cadence');
+  assert.equal(c.motif, 'cadence_depassee', 'réglé ou en cours : compté');
+  assert.equal((await reserver('SUP', 0.001, 'claude-haiku-5-5', 'sup.cadence')).motif, 'cadence_depassee', 'le refus précédent ne compte pas, la limite tient');
+  assert.equal((await reserver('SUP', 0.001, 'claude-haiku-5-5', 'sup.autre')).ok, true, 'par tâche');
+  await regler(b.id, 0.0005);
+  await reglage('ia.appels_max_heure', 30);
+});
+
+test('cache : lu seulement passerelle active et sans arrêt, compté, périmé ignoré puis purgé, 90 jours au plus', async () => {
+  const cle = 'a'.repeat(64);
+  const ecrire = (k, jours) => db.query(`SELECT growth.ia_cache_ecrire('sc', $1, 'BLG', 'blg.plan', 'claude-haiku-5-5', '{"points": ["x"]}'::jsonb, NULL, $2)`, [k, jours]);
+  const lire = async (k) => (await un(`SELECT growth.ia_cache_lire('sc', $1, 'BLG', 'blg.plan') AS s`, [k])).s;
+  await ecrire(cle, 7);
+  assert.deepEqual(await lire(cle), { points: ['x'] });
+  assert.equal(Number((await un(`SELECT lectures FROM growth.ia_cache WHERE cle = $1`, [cle])).lectures), 1);
+  for (const scope of ['global', 'engine:BLG', 'action_type:ia', 'action_type:ia.blg.plan']) {
+    await db.query(`INSERT INTO growth.kill_switches (boutique_id, scope, active, reason) VALUES ('sc', $1, true, 'test')
+                    ON CONFLICT (boutique_id, scope) DO UPDATE SET active = true`, [scope]);
+    assert.equal(await lire(cle), null, `arrêt ${scope} : rien n'est servi`);
+    await db.query(`UPDATE growth.kill_switches SET active = false WHERE boutique_id = 'sc' AND scope = $1`, [scope]);
+  }
+  await reglage('ia.actif', false);
+  assert.equal(await lire(cle), null, 'passerelle inactive : rien n’est servi');
+  await reglage('ia.actif', true);
+  await db.query(`UPDATE growth.ia_cache SET cree_le = now() - interval '10 days', expire_le = now() - interval '1 day' WHERE cle = $1`, [cle]);
+  assert.equal(await lire(cle), null, 'périmé');
+  await ecrire('b'.repeat(64), 0);
+  assert.equal(Number((await un(`SELECT count(*) AS n FROM growth.ia_cache`)).n), 0, 'périmé purgé ; 0 jour : rien d’écrit');
+  await ecrire(cle, 365);
+  assert.equal((await un(`SELECT expire_le <= cree_le + interval '90 days' AS ok FROM growth.ia_cache WHERE cle = $1`, [cle])).ok, true);
+  await assert.rejects(ecrire('PAS UNE EMPREINTE', 7), /check/i);
+});
+
 test('droits : anon et authenticated ne lisent ni n’appellent rien', async () => {
   for (const role of ['anon', 'authenticated']) {
     await db.exec(`SET ROLE ${role}`);
     try {
+      await assert.rejects(db.query(`SELECT * FROM growth.ia_cache`), /permission denied/);
+      await assert.rejects(db.query(`SELECT growth.ia_cache_lire('sc', 'x', 'BLG', 'x')`), /permission denied/);
       await assert.rejects(db.query(`SELECT * FROM growth.ai_usage`), /permission denied/);
       await assert.rejects(db.query(`SELECT * FROM growth.ia_enveloppes`), /permission denied/);
       await assert.rejects(db.query(`SELECT growth.ia_reserver('sc', 'BLG', 'x', 'm', 1, 1, 1)`), /permission denied/);

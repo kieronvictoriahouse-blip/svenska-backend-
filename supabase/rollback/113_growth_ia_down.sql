@@ -7,6 +7,9 @@ BEGIN
     RAISE EXCEPTION 'growth.ai_usage contient des appels réels : retour arrière refusé (exporter puis décider)';
   END IF;
 END $$;
+DROP FUNCTION IF EXISTS growth.ia_cache_ecrire(text, text, text, text, text, jsonb, bigint, integer);
+DROP FUNCTION IF EXISTS growth.ia_cache_lire(text, text, text, text);
+DROP TABLE IF EXISTS growth.ia_cache;
 DROP FUNCTION IF EXISTS growth.ia_refuser(text, text, text, text, text);
 DROP FUNCTION IF EXISTS growth.ia_regler(bigint, text, integer, integer, numeric, integer);
 DROP FUNCTION IF EXISTS growth.ia_reserver(text, text, text, text, integer, integer, numeric, jsonb);
@@ -21,5 +24,5 @@ DROP FUNCTION IF EXISTS growth.ia_machine(text);
 DROP FUNCTION IF EXISTS growth.ia_mois(timestamptz);
 DELETE FROM growth.settings WHERE key IN ('ia.actif', 'ia.opus_autorise', 'ia.modeles', 'ia.tarifs', 'ia.max_tokens',
   'ia.entree_max_jetons', 'ia.marge_prudence', 'ia.seuil_alerte', 'ia.tarif_validite_jours', 'ia.delai_ms', 'ia.effort',
-  'ia.reserve_raisonnement');
+  'ia.reserve_raisonnement', 'ia.ms_par_jeton', 'ia.gamme_max', 'ia.gammes_taches', 'ia.cache_jours', 'ia.appels_max_heure');
 UPDATE growth.alerts SET resolved_at = now() WHERE source = 'ia' AND resolved_at IS NULL;
