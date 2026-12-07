@@ -147,6 +147,25 @@ test('sauvegarde : table illisible et pagination bloquée → fichier « incompl
   assert.equal(alerte.context.echecs.length, 3);
 });
 
+test('sauvegarde : longue panne → seules les 3 incomplètes les plus récentes restent, aucune complète touchée ; tables sans clé au bilan', async () => {
+  const { s, modules } = doublure({
+    inventaire: [t('public', 'orders'), t('public', 'journal_brut', { cle: null }), t('growth', 'bloquee')],
+    tables: { 'public.orders': [{ id: 1 }], 'public.journal_brut': [] },
+    pageForcee: (args) => args.p_table === 'bloquee'
+      ? { data: null, error: { message: 'statement timeout' } }
+      : { data: { lignes: [], suivant: null, fin: true }, error: null },
+    fichiers: ['2026-11-01.json.gz', '2026-11-02.incomplete.json.gz', '2026-11-03.incomplete.json.gz',
+      '2026-11-04.incomplete.json.gz', '2026-11-05.incomplete.json.gz', 'autre.txt'],
+  });
+  const res = await appel(loadRoute({ modules }));
+  const corps = await res.json();
+  assert.equal(res.status, 207);
+  // Celle du jour + les 2 plus récentes restent ; la complète du 1er novembre, vieille de plus de 14 jours, reste aussi.
+  assert.deepEqual(s.supprimes, ['2026-11-03.incomplete.json.gz', '2026-11-02.incomplete.json.gz']);
+  assert.deepEqual(corps.sans_cle, ['journal_brut']);
+  assert.deepEqual(s.evenements.find(e => !e.direct).context.sans_cle, ['journal_brut']);
+});
+
 test('sauvegarde : fonction d’inventaire absente → repli OpenAPI, déclaré incomplet (207)', async () => {
   const { s, modules } = doublure({
     inventaire: null,

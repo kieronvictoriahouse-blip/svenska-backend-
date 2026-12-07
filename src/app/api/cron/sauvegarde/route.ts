@@ -24,11 +24,12 @@ export const maxDuration = 300;
 
    Rétention (contre-audit Conversion du 07/12/2026) : une sauvegarde
    incomplète s'écrit sous `AAAA-MM-JJ.incomplete.json.gz`, n'écrase
-   donc jamais une sauvegarde complète du même jour, et ne déclenche
-   aucune rotation. La rotation ne tourne qu'après une sauvegarde
-   complète : la dernière sauvegarde complète est toujours gardée, quel
-   que soit son âge (si les sauvegardes échouent trois semaines, celle
-   d'avant la panne reste là).
+   donc jamais une sauvegarde complète du même jour, et ne supprime
+   aucune sauvegarde complète (seulement les incomplètes au-delà des 3
+   plus récentes). La rotation à 14 jours ne tourne qu'après une
+   sauvegarde complète : la dernière sauvegarde complète est toujours
+   gardée, quel que soit son âge (si les sauvegardes échouent trois
+   semaines, celle d'avant la panne reste là).
 
    Inventaire : sauvegarde_inventaire_v1() lit le catalogue. Jusqu'au
    07/12/2026, la liste venait de l'OpenAPI de PostgREST, qui ne montre
@@ -60,6 +61,7 @@ export const maxDuration = 300;
 
 const BUCKET = 'sauvegardes';
 const GARDER_JOURS = 14;
+const GARDER_INCOMPLETES = 3;
 const PAGE_LIGNES = 1000;
 const PAGE_OCTETS = 4_000_000;
 /* Au-delà, on arrête de lire pour avoir le temps d'envoyer le fichier
@@ -230,16 +232,26 @@ export async function GET(req: NextRequest) {
       .upload(nom, gz, { contentType: 'application/gzip', upsert: true });
     if (upErr) throw new Error(`Envoi de la sauvegarde : ${upErr.message}`);
 
-    /* Rotation, SEULEMENT après une sauvegarde complète : la plus récente
-       des sauvegardes complètes (celle-ci) n'est jamais supprimée. */
-    let vieux: string[] = [];
+    /* Rotation après une sauvegarde complète : tout ce qui a plus de
+       GARDER_JOURS jours part ; la plus récente des complètes (celle-ci)
+       reste. Après une incomplète : aucune complète n'est touchée, et
+       seules les GARDER_INCOMPLETES incomplètes les plus récentes restent
+       (une longue panne ne remplit pas le stockage gratuit). */
+    const { data: fichiers } = await supabaseAdmin.storage.from(BUCKET).list('', { limit: 1000 });
+    const noms = (fichiers || []).map(f => f.name);
+    let vieux: string[];
     if (complete) {
-      const { data: fichiers } = await supabaseAdmin.storage.from(BUCKET).list('', { limit: 1000 });
       const limite = new Date(Date.now() - GARDER_JOURS * 86400_000).toISOString().slice(0, 10);
-      vieux = (fichiers || []).map(f => f.name)
-        .filter(n => /^\d{4}-\d{2}-\d{2}(\.incomplete)?\.json\.gz$/.test(n) && n.slice(0, 10) < limite);
-      if (vieux.length) await supabaseAdmin.storage.from(BUCKET).remove(vieux);
+      vieux = noms.filter(n => /^\d{4}-\d{2}-\d{2}(\.incomplete)?\.json\.gz$/.test(n) && n.slice(0, 10) < limite);
+    } else {
+      vieux = noms.filter(n => /^\d{4}-\d{2}-\d{2}\.incomplete\.json\.gz$/.test(n) && n !== nom)
+        .sort().reverse().slice(GARDER_INCOMPLETES - 1);
     }
+    if (vieux.length) await supabaseAdmin.storage.from(BUCKET).remove(vieux);
+    /* Tables sans clé primaire : lues dans l'ordre physique, une ligne
+       modifiée pendant la lecture peut y changer de place. Listées au
+       bilan pour rester visibles. */
+    const sansCle = inv.source === 'sql' ? inv.tables.filter(t => !t.cle?.length).map(cleFichier) : [];
 
     const lignes = Object.values(contenu).reduce((s, l) => s + l.length, 0);
     const bilan = {
@@ -251,16 +263,17 @@ export async function GET(req: NextRequest) {
       lignes,
       taille_ko: Math.round(gz.length / 1024),
       supprimees: vieux,
+      sans_cle: sansCle,
       duree_s: Math.round((Date.now() - debut) / 100) / 10,
       echecs,
     };
     if (echecs.length) {
       await logSystemEvent({
         level: 'error', source: 'sauvegarde', message: 'Sauvegarde incomplète',
-        context: { fichier: bilan.fichier, inventaire: inv.source, tables: bilan.tables, attendues: bilan.attendues, echecs: echecs.slice(0, 30) },
+        context: { fichier: bilan.fichier, inventaire: inv.source, tables: bilan.tables, attendues: bilan.attendues, echecs: echecs.slice(0, 30), sans_cle: sansCle },
       });
     } else {
-      await noterBilan({ fichier: bilan.fichier, tables: bilan.tables, lignes, taille_ko: bilan.taille_ko, duree_s: bilan.duree_s });
+      await noterBilan({ fichier: bilan.fichier, tables: bilan.tables, lignes, taille_ko: bilan.taille_ko, duree_s: bilan.duree_s, sans_cle: sansCle });
     }
     return NextResponse.json(bilan, { status: echecs.length ? 207 : 200 });
   } catch (e: any) {
