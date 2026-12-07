@@ -114,7 +114,8 @@ const scenariosDemande: Tache = async (ctx) => {
   const dispo = calculerDisponibilite(p.d, p.pubs, p.lots);
   const lignes = calculerScenarios(res, p.d, p.r, dispo.resumes);
   // Indicateurs du bloc du matin : couverture sous une semaine, stock dormant depuis 60 jours.
-  const ruptures = res.produits.filter(a => !a.masque && (a.rupture_en_cours || (a.couverture !== null && a.couverture < 7))).length;
+  const enRupture = res.produits.filter(a => !a.masque && (a.rupture_en_cours || (a.couverture !== null && a.couverture < 7)));
+  const ruptures = enRupture.length;
   // S01 en euros (estimations C au coût catalogue ; unités sans coût à part, jamais à 0).
   const capital = capitalParAge(res.produits, dispo.ecoulements, res.aujourdhui);
   const dormant = stockDormant(res.produits, 60, agePlusAncien(res.produits, dispo.ecoulements, res.aujourdhui));
@@ -128,7 +129,11 @@ const scenariosDemande: Tache = async (ctx) => {
   await remplacerDerivee('scenarios_demande', ctx.boutique, lignes.map(l => ({ boutique_id: ctx.boutique, ...l, calcule_le: calcule })),
     'boutique_id,product_id,horizon_j', debut);
   await ecrireFaits(ctx.boutique, [
-    mesure('stock', 'stock.ruptures_imminentes', ruptures, 'S02 × PIE', 'B', {}, res.aujourdhui),
+    // Liste pour le tableau de bord de direction (§ 9) : en rupture d'abord, puis la plus courte couverture.
+    mesure('stock', 'stock.ruptures_imminentes', ruptures, 'S02 × PIE', 'B', {
+      produits: [...enRupture].sort((a, b) => Number(b.rupture_en_cours) - Number(a.rupture_en_cours) || (a.couverture ?? 0) - (b.couverture ?? 0))
+        .slice(0, 20).map(a => ({ product_id: a.id, nom: a.nom, rupture: !!a.rupture_en_cours, couverture_j: a.couverture === null ? null : Math.round(a.couverture * 10) / 10 })),
+    }, res.aujourdhui),
     mesure('stock', 'stock.dormants_60j', dormants, 'S02 × PIE', 'B', {}, res.aujourdhui),
     { domaine: 'stock', cle: 'stock.capital_par_age', valeur: estime(capital.total.minor, 'S01 lots × coût catalogue', 'C'), quantite: capital.total.unites,
       periodeFin: res.aujourdhui, detail: { unites_sans_cout: capital.total.unitesSansCout, tranches: capital.tranches, produits: capital.parProduit.slice(0, 20) } },
