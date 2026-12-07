@@ -1,0 +1,10 @@
+{
+  "name": "Inköpslista – Swedish Cravings",
+  "short_name": "Inköp",
+  "start_url": "/inkop",
+  "scope": "/inkop",
+  "display": "standalone",
+  "background_color": "#F7F3EE",
+  "theme_color": "#1C2028",
+  "lang": "sv"
+}

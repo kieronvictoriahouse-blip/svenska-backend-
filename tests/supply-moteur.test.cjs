@@ -75,6 +75,20 @@ test('S00 : poids net lisible, produits incomplets, stock sans pièce valorisé 
   assert.equal(ano.poidsNetGrammes('1,2 kg'), 1200);
   assert.equal(ano.poidsNetGrammes('33 cl'), 330);
   assert.equal(ano.poidsNetGrammes('20 serviettes · 33 × 33 cm'), null);
+  // Lots (signalé par Conversion le 7/12) : le poids du lot entier, pas d'une unité.
+  assert.equal(ano.poidsNetGrammes('16x22g'), 352);
+  assert.equal(ano.poidsNetGrammes('6 x 40 g'), 240);
+  assert.equal(ano.poidsNetGrammes('22 g × 16'), 352);
+  assert.equal(ano.poidsNetGrammes('2 x 1,5 kg'), 3000);
+  assert.equal(ano.poidsNetGrammes('Pack 4 × 33 cl'), 1320);
+  assert.equal(ano.poidsNetGrammes('460 g'), 460);
+  assert.equal(ano.poidsNetGrammes('240 g (6 × 40 g)'), 240);
+  // Contre-audit N5 (7/12) : un mot entre le nombre de pièces et le poids.
+  assert.equal(ano.poidsNetGrammes('16 st × 22 g'), 352);
+  assert.equal(ano.poidsNetGrammes('3 × 6 × 40 g'), 720);
+  assert.equal(ano.poidsNetGrammes('16 sachets de 22 g'), null, 'à vérifier, pas le poids d’une unité');
+  assert.equal(ano.poidsNetGrammes('6-pack 40 g'), null);
+  assert.equal(ano.poidsNetGrammes('1 st 150 g'), 150, 'une seule pièce : son poids');
   const inc = ano.produitsIncomplets([
     { id: '1', sku: 'A', ean: '7300000000001', actif: true, coutEur: 1, poidsTexte: '100 g' },
     { id: '2', sku: null, ean: null, actif: true, coutEur: null, poidsTexte: 'paquet' },
@@ -393,4 +407,11 @@ test('S08 : jeton signé, portée limitée, expiration, révocation ; saisies id
   assert.equal(jet.validerSaisie({ cleClient: 'abc12345', type: 'virement', saisieLe: '2026-12-06' }).ok, false);
   const f = jet.fusionner(new Set(['abc12345']), [s1.saisie, { ...s1.saisie, cleClient: 'zzz99999' }, { ...s1.saisie, cleClient: 'zzz99999' }]);
   assert.deepEqual([f.nouvelles.length, f.doublons], [1, 2]);
+});
+
+test('S01 : sans aucune DLUO saisie, le risque de péremption est inconnu, jamais 0 €', () => {
+  const val = S('stock/valeur.ts');
+  assert.equal(val.peremptionConnue({ unitesStock: 386, unitesAvecDluo: 0 }), false, 'cas réel du 7/12 : 0 % de DLUO');
+  assert.equal(val.peremptionConnue({ unitesStock: 386, unitesAvecDluo: 40 }), true, 'couverture partielle : estimation, couverture affichée');
+  assert.equal(val.peremptionConnue({ unitesStock: 0, unitesAvecDluo: 0 }), true, 'stock vide : 0 € est exact');
 });

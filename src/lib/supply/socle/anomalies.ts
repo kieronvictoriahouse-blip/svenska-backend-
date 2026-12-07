@@ -130,15 +130,38 @@ export type ProduitControle = {
   coutEur: number | null; poidsTexte: string | null;
 };
 
-/** Poids net en grammes depuis le texte du catalogue (« 155 g », « 1,2 kg », « 33 cl »). Null si illisible. */
+const enGrammes = (n: number, unite: string) => {
+  const u = unite.toLowerCase();
+  return u === 'kg' || u === 'l' ? n * 1000 : u === 'cl' ? n * 10 : n;
+};
+
+/** Poids net en grammes depuis le texte du catalogue (« 155 g », « 1,2 kg », « 33 cl »),
+ *  lots compris (« 16x22g », « 16 st × 22 g », « 3 × 6 × 40 g », « 22 g × 16 » : poids du lot entier).
+ *  Null si illisible, ou si un nombre de pièces précède le poids sans multiplicateur lisible
+ *  (« 16 sachets de 22 g », « 6-pack 40 g ») : mieux vaut « à vérifier » que le poids d'une unité
+ *  (contre-audit N5 du 7/12). */
 export function poidsNetGrammes(texte: string | null | undefined): number | null {
   if (!texte) return null;
-  const m = String(texte).replace(',', '.').match(/(\d+(?:\.\d+)?)\s*(kg|g|ml|cl|l)\b/i);
+  const t = String(texte).replace(/(\d),(\d)/g, '$1.$2');
+  const Q = '(\\d+(?:\\.\\d+)?)\\s*(kg|g|ml|cl|l)\\b';
+  const avant = t.match(new RegExp('(?<![\\d.])((?:\\d{1,3}\\s*(?:st|stk|pcs)?\\.?\\s*[x×*]\\s*)+)' + Q, 'i'));  // 16 st × 22 g, 3 × 6 × 40 g
+  const apres = t.match(new RegExp(Q + '\\s*[x×*]\\s*(\\d{1,3})(?![\\d.])', 'i'));                             // 22 g × 16
+  if (avant) {
+    const n = (avant[1].match(/\d{1,3}/g) || []).reduce((p, x) => p * Number(x), 1);
+    const g = n * enGrammes(Number(avant[2]), avant[3]);
+    return g > 0 ? Math.round(g * 1000) / 1000 : null;
+  }
+  if (apres) {
+    const g = Number(apres[3]) * enGrammes(Number(apres[1]), apres[2]);
+    return g > 0 ? Math.round(g * 1000) / 1000 : null;
+  }
+  const m = t.match(new RegExp(Q, 'i'));
   if (!m) return null;
-  const n = Number(m[1]);
-  const unite = m[2].toLowerCase();
-  const g = unite === 'kg' || unite === 'l' ? n * 1000 : unite === 'cl' ? n * 10 : n;
-  return g > 0 ? g : null;
+  // Un nombre de pièces (≥ 2) AVANT le poids, sans multiplicateur lisible : poids d'une unité ou du lot ? Inconnu.
+  const avantPoids = t.slice(0, m.index);
+  if (/(?:^|[^\d.])(?:[2-9]|\d{2,3})\s*(?:-?\s*pack\b|st\b|stk\b|pcs\b|pièces?\b|sachets?\b|påsar\b|bitar\b|portions?\b|x\b|×)/i.test(avantPoids)) return null;
+  const g = enGrammes(Number(m[1]), m[2]);
+  return g > 0 ? Math.round(g * 1000) / 1000 : null;
 }
 
 export function produitsIncomplets(produits: ProduitControle[]): Anomalie[] {

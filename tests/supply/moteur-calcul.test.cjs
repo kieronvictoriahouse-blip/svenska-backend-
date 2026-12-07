@@ -259,7 +259,8 @@ test('assistant d’achat : file hors connexion idempotente, saisies conformes a
   assert.equal(jet.validerSaisie({ ...s1, productId: 'abc' }).ok, false, 'produit hors uuid');
   assert.equal(jet.validerSaisie({ ...s1, productId: ID(1) }).ok, true);
   for (const [type, unite] of Object.entries(fil.UNITE_PAR_TYPE)) {
-    assert.equal(jet.validerSaisie({ ...s1, type, unite }).ok, true, type);
+    // Une substitution porte le produit prévu en plus de l'EAN du remplaçant (313).
+    assert.equal(jet.validerSaisie({ ...s1, type, unite, productId: type === 'substitution' ? ID(1) : null }).ok, true, type);
   }
 });
 

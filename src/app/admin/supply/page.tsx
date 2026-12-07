@@ -1,7 +1,8 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { adminFetch } from '@/lib/auth-client';
-import { T, BADGE, type BadgeTone } from '@/lib/admin-theme';
+import { T } from '@/lib/admin-theme';
+import { Acheteur, Banque, Rentabilite, StockEuros, Transport } from './finance';
+import { appel, Badge, bouton, boutonPlein, Carte, champ, eur, eurMinor, FIAB, GRAV, jour, table, td, th } from './ui';
 
 /* ═══════════════════════════════════════════════════════════════
    SUPPLY CHAIN & FINANCE (moteur S00–S13)
@@ -13,47 +14,12 @@ import { T, BADGE, type BadgeTone } from '@/lib/admin-theme';
    Un chiffre manquant s'affiche « manquant », jamais 0.
    ═══════════════════════════════════════════════════════════════ */
 
-type Onglet = 'synthese' | 'anomalies' | 'stock' | 'achats' | 'opportunites' | 'depenses' | 'outils' | 'questions' | 'assistant' | 'taches' | 'reglages';
+type Onglet = 'synthese' | 'anomalies' | 'stock' | 'rentabilite' | 'achats' | 'transport' | 'banque' | 'opportunites' | 'depenses' | 'outils' | 'questions' | 'assistant' | 'taches' | 'reglages';
 const ONGLETS: Array<[Onglet, string]> = [
-  ['synthese', 'Synthèse'], ['anomalies', 'Anomalies'], ['stock', 'Stock & demande'], ['achats', 'Achats'],
-  ['opportunites', 'Opportunités'], ['depenses', 'Dépenses'], ['outils', 'Tournée & simulation'], ['questions', 'Questions'], ['assistant', 'Assistant d’achat'], ['taches', 'Tâches'], ['reglages', 'Saisies & réglages'],
+  ['synthese', 'Synthèse'], ['anomalies', 'Anomalies'], ['stock', 'Stock & demande'], ['rentabilite', 'Rentabilité'], ['achats', 'Achats'],
+  ['transport', 'Transport'], ['banque', 'Banque & compta'], ['opportunites', 'Opportunités'], ['depenses', 'Dépenses'],
+  ['outils', 'Simulations'], ['questions', 'Questions'], ['assistant', 'Assistant d’achat'], ['taches', 'Tâches'], ['reglages', 'Saisies & réglages'],
 ];
-
-const eurMinor = (m: number | null | undefined) => m === null || m === undefined ? 'manquant'
-  : (Number(m) / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
-const eur = (n: number | null | undefined) => n === null || n === undefined || !Number.isFinite(Number(n)) ? '—'
-  : Number(n).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
-const jour = (d?: string | null) => d ? new Date(d).toLocaleDateString('fr-FR') : '—';
-const FIAB: Record<string, BadgeTone> = { A: 'green', B: 'blue', C: 'amber', D: 'orange', M: 'red' };
-const GRAV: Record<string, BadgeTone> = { haute: 'red', moyenne: 'amber', basse: 'blue', info: 'gray' };
-
-function Badge({ tone, children }: { tone: BadgeTone; children: React.ReactNode }) {
-  const b = BADGE[tone];
-  return <span style={{ background: b.bg, color: b.fg, borderRadius: 999, padding: '2px 8px', fontSize: 11, fontWeight: 600, whiteSpace: 'nowrap' }}>{children}</span>;
-}
-function Carte({ titre, children, droite }: { titre: string; children: React.ReactNode; droite?: React.ReactNode }) {
-  return (
-    <section style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 10, padding: 14, marginBottom: 12 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
-        <h2 style={{ fontSize: 14, margin: 0, color: T.ink }}>{titre}</h2>{droite}
-      </div>
-      {children}
-    </section>
-  );
-}
-const bouton: React.CSSProperties = { border: `1px solid ${T.borderField}`, background: '#fff', borderRadius: 8, padding: '6px 12px', fontSize: 13, cursor: 'pointer', minHeight: 36 };
-const boutonPlein: React.CSSProperties = { ...bouton, background: T.ink, color: '#fff', border: 'none' };
-const champ: React.CSSProperties = { border: `1px solid ${T.borderField}`, borderRadius: 8, padding: '6px 8px', fontSize: 13, minHeight: 36 };
-const table: React.CSSProperties = { width: '100%', borderCollapse: 'collapse', fontSize: 12.5 };
-const th: React.CSSProperties = { textAlign: 'left', color: T.text3, fontWeight: 600, padding: '6px 6px', borderBottom: `1px solid ${T.border}` };
-const td: React.CSSProperties = { padding: '6px 6px', borderBottom: `1px solid ${T.borderFaint}`, verticalAlign: 'top' };
-
-async function appel(url: string, init?: RequestInit) {
-  const r = await adminFetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) } });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `Erreur ${r.status}`);
-  return j;
-}
 
 export default function SupplyPage() {
   const [onglet, setOnglet] = useState<Onglet>('synthese');
@@ -85,7 +51,10 @@ export default function SupplyPage() {
       {d && onglet === 'synthese' && <Synthese d={d} />}
       {d && onglet === 'anomalies' && <Anomalies d={d} recharger={charger} dire={dire} />}
       {d && onglet === 'stock' && <Stock d={d} />}
+      {onglet === 'rentabilite' && <Rentabilite dire={dire} />}
       {onglet === 'achats' && <Achats dire={dire} />}
+      {onglet === 'transport' && <Transport dire={dire} />}
+      {onglet === 'banque' && <Banque dire={dire} />}
       {onglet === 'opportunites' && <Opportunites dire={dire} />}
       {onglet === 'depenses' && <Depenses dire={dire} />}
       {onglet === 'outils' && <Outils />}
@@ -146,8 +115,17 @@ function Synthese({ d }: { d: any }) {
             <div>Ruptures imminentes<br /><b>{bloc.rupturesImminentes}</b></div>
             <div>Stocks dormants (60 j)<br /><b>{bloc.stocksDormants}</b></div>
             <div>Anomalies hautes / moyennes<br /><b>{bloc.anomaliesOuvertes?.haute} / {bloc.anomaliesOuvertes?.moyenne}</b></div>
+            {'capitalStockMinor' in bloc && <>
+              <div>Capital en stock<br /><b>{eurMinor(bloc.capitalStockMinor)}</b> <Badge tone="amber">estimé</Badge></div>
+              <div>Stock dormant<br /><b>{eurMinor(bloc.stockDormantMinor)}</b> <Badge tone="amber">estimé</Badge></div>
+              <div>Solde bancaire importé<br /><b>{eurMinor(bloc.soldeBanqueMinor)}</b></div>
+              <div>Résultat Odoo<br /><b>{eurMinor(bloc.resultatOdooMinor)}</b></div>
+              <div>Commandes au coût connu<br /><b>{bloc.couvertureContributionPct === null ? 'manquant' : `${Number(bloc.couvertureContributionPct).toLocaleString('fr-FR')} %`}</b></div>
+              <div>Port entrant réel<br /><b>{bloc.tauxPortEntrantPct === null ? 'manquant' : `${Number(bloc.tauxPortEntrantPct).toLocaleString('fr-FR')} %`}</b></div>
+            </>}
           </div>
           {bloc.manquants?.length > 0 && <p style={{ fontSize: 12, color: T.text3 }}>Manquants : {bloc.manquants.join(', ')}</p>}
+          {bloc.estimes?.length > 0 && <p style={{ fontSize: 12, color: T.text3, margin: 0 }}>Estimations (pas de la comptabilité) : {bloc.estimes.join(', ')}</p>}
         </Carte>
       )}
       <Carte titre={`Faits (${faits.length})`}>
@@ -205,6 +183,7 @@ function Stock({ d }: { d: any }) {
   const ds = d.disponibilite || {};
   return (
     <>
+      <StockEuros faits={d.faits || []} />
       <Carte titre="Disponibilité (journal de publication + stock rejoué)">
         <p style={{ fontSize: 13, margin: 0 }}>
           Produits suivis : {ds.produits ?? 0}. État actuel : {Object.entries(ds.etatsActuels || {}).map(([k, v]) => `${k} ${v}`).join(' · ') || '—'}.
@@ -362,7 +341,7 @@ function Depenses({ dire }: { dire: (m: string) => void }) {
 
 /* ─── Opportunités de la Market Intelligence (contrat v1) ────── */
 // Types sans historique de ventes ici : un volume à 0 veut dire « inconnu », jamais « aucune demande ».
-const SANS_VOLUME = new Set(['saison', 'ecart_concurrence', 'nouveaute_suede']);
+const SANS_VOLUME = new Set(['saison', 'ecart_concurrence', 'nouveaute_suede', 'rupture_concurrents']);
 function Opportunites({ dire }: { dire: (m: string) => void }) {
   const [d, setD] = useState<any>(null);
   async function charger() { try { setD(await appel('/api/supply/opportunites')); } catch (e: any) { dire(e.message); } }
@@ -401,13 +380,27 @@ function Opportunites({ dire }: { dire: (m: string) => void }) {
 }
 
 /* ─── Outils : tournée et simulation ─────────────────────────── */
+const LIBELLES_SIMULATION: Record<string, string> = {
+  tauxAchat: 'Coût des marchandises ÷ CA, hors port',
+  tauxFraisPaiement: 'Frais de paiement ÷ CA',
+  tauxExpedition: 'Expédition client nette ÷ CA',
+  tauxEmballage: 'Emballage ÷ CA',
+  chargesFixesMensuelles: 'Charges fixes par mois (€)',
+  panierMoyen: 'Panier moyen (€)',
+  valeurTournee: 'Marchandises par tournée (€)',
+  minutesPreparationCommande: 'Préparation par commande (min)',
+  tauxPortEntrant: 'Port Suède → France ÷ marchandises (facultatif)',
+  coutFixeTourneeEur: 'Coût fixe par tournée (€, facultatif)',
+};
+
 function Outils() {
   const [valeur, setValeur] = useState('750');
   const [kg, setKg] = useState('');
   const [tournee, setTournee] = useState<any>(null);
   const [h, setH] = useState<Record<string, string>>({
-    tauxAchat: '0.60', tauxFraisPaiement: '0.0257', tauxExpedition: '0.05', tauxEmballage: '0.02',
+    tauxAchat: '0.52', tauxFraisPaiement: '0.0257', tauxExpedition: '0.05', tauxEmballage: '0.02',
     chargesFixesMensuelles: '150', panierMoyen: '35', valeurTournee: '750', minutesPreparationCommande: '6',
+    tauxPortEntrant: '0.149', coutFixeTourneeEur: '91.67',
   });
   const [sim, setSim] = useState<any>(null);
   const [err, setErr] = useState('');
@@ -418,7 +411,7 @@ function Outils() {
   }
   async function simuler() {
     setErr('');
-    try { setSim(await appel('/api/supply/outils', { method: 'POST', body: JSON.stringify({ outil: 'simulation', hypotheses: Object.fromEntries(Object.entries(h).map(([k, v]) => [k, Number(String(v).replace(',', '.'))])) }) })); }
+    try { setSim(await appel('/api/supply/outils', { method: 'POST', body: JSON.stringify({ outil: 'simulation', hypotheses: Object.fromEntries(Object.entries(h).map(([k, v]) => [k, String(v).trim() === '' ? null : Number(String(v).replace(',', '.'))])) }) })); }
     catch (e: any) { setErr(e.message); }
   }
   return (
@@ -438,22 +431,30 @@ function Outils() {
         )}
       </Carte>
       <Carte titre="Simulation par niveau de chiffre d’affaires (S12)">
-        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Valeurs préremplies = hypothèses à remplacer par vos chiffres (seul le taux Stripe 2,57 % est mesuré).</p>
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>
+          Les valeurs préremplies sont des hypothèses, à remplacer par vos chiffres. Mesurés : frais Stripe 2,57 % ; port entrant 14,9 % (tournée du 11/11).
+          Le coût d’achat s’entend <b>hors port</b> : le port est compté à part. 0,52 correspond à 0,60 (coût du catalogue, port compris) divisé par 1,149.
+          Le coût fixe par tournée vaut 91,67 € en facture F-skatt, la formule la plus chère (85,09 € en salariée, 76,39 € avec un accord de cotisations ; voir le comparatif de l’acheteuse).
+          Un champ facultatif laissé vide devient un poste « non modélisé ».
+        </p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 6 }}>
-          {Object.keys(h).map(k => <label key={k} style={{ fontSize: 12 }}>{k}<br /><input style={{ ...champ, width: '100%' }} value={h[k]} onChange={e => setH({ ...h, [k]: e.target.value })} /></label>)}
+          {Object.keys(h).map(k => <label key={k} style={{ fontSize: 12 }}>{LIBELLES_SIMULATION[k] || k}<br /><input style={{ ...champ, width: '100%' }} value={h[k]} onChange={e => setH({ ...h, [k]: e.target.value })} /></label>)}
         </div>
         <button style={{ ...boutonPlein, marginTop: 8 }} onClick={simuler}>Simuler</button>
         {sim && (
           <div style={{ overflowX: 'auto' }}><table style={{ ...table, marginTop: 8 }}>
-            <thead><tr><th style={th}>CA / mois</th><th style={th}>Commandes</th><th style={th}>Tournées</th><th style={th}>URSSAF</th><th style={th}>Marge contributive</th><th style={th}>Résultat</th><th style={th}>Alertes</th></tr></thead>
+            <thead><tr><th style={th}>CA / mois</th><th style={th}>Commandes</th><th style={th}>Tournées</th><th style={th}>Logistique entrante</th><th style={th}>URSSAF</th><th style={th}>Marge contributive</th><th style={th}>Résultat</th><th style={th}>Alertes</th></tr></thead>
             <tbody>{sim.resultats.map((r: any) => (
-              <tr key={r.caMensuel}><td style={td}>{eur(r.caMensuel)}</td><td style={td}>{r.commandesMois}</td><td style={td}>{r.tourneesMois}</td><td style={td}>{eur(r.urssafMois)}</td>
+              <tr key={r.caMensuel}><td style={td}>{eur(r.caMensuel)}</td><td style={td}>{r.commandesMois}</td><td style={td}>{r.tourneesMois}</td>
+                <td style={td}>{r.logistiqueEntranteMois == null ? 'non modélisée' : eur(r.logistiqueEntranteMois)}</td><td style={td}>{eur(r.urssafMois)}</td>
                 <td style={td}>{eur(r.margeContributiveMois)}</td><td style={td}><b>{eur(r.resultatMois)}</b></td>
-                <td style={td}>{r.alertes.map((a: any) => <div key={a.code} style={{ fontSize: 11.5 }}>{a.message}</div>)}</td></tr>
+                <td style={td}>{r.alertes.map((a: any) => <div key={a.code + a.regle} style={{ fontSize: 11.5 }}>{a.message}</div>)}</td></tr>
             ))}</tbody>
           </table></div>
         )}
+        {sim?.resultats?.[0]?.nonModelise?.length > 0 && <p style={{ fontSize: 12, color: T.text3, margin: '6px 0 0' }}>Non compté : {sim.resultats[0].nonModelise.join(' ; ')}.</p>}
       </Carte>
+      <Acheteur />
     </>
   );
 }
@@ -548,10 +549,30 @@ function Reglages({ d, recharger, dire }: { d: any; recharger: () => void; dire:
     catch (e: any) { dire(e.message); }
   }
   const p = Object.fromEntries((d.parametres || []).map((x: any) => [x.cle, x.valeur]));
+  const forfaitsActuels = p['economie.couts_par_commande'] || {};
+  const CHAMPS_FORFAITS: Array<[string, string]> = [
+    ['preparation_eur', 'Préparation d’une commande'], ['autres_variables_eur', 'Autres coûts variables'],
+    ['emballage_web_eur', 'Emballage d’un colis web'], ['emballage_caisse_eur', 'Sac ou emballage au marché'],
+  ];
+  const [forfaits, setForfaits] = useState<Record<string, string>>(() => Object.fromEntries(CHAMPS_FORFAITS.map(([k]) => [k, forfaitsActuels[k] != null ? String(forfaitsActuels[k]) : ''])));
+  function enregistrerForfaits() {
+    const v: Record<string, number> = {};
+    for (const [k] of CHAMPS_FORFAITS) if (forfaits[k].trim() !== '') v[k] = Number(forfaits[k].replace(',', '.'));
+    enregistrer('economie.couts_par_commande', v);
+  }
   return (
     <>
+      <Carte titre="Coûts par commande (rentabilité S06)">
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>En euros, par commande. Un champ vide reste « manquant » : la commande n’a alors pas de contribution calculée (jamais 0 €). Prend effet au prochain calcul de « supply.economie_lignes ».</p>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 6 }}>
+          {CHAMPS_FORFAITS.map(([k, l]) => <label key={k} style={{ fontSize: 12 }}>{l}<br />
+            <input style={{ ...champ, width: '100%' }} inputMode="decimal" placeholder="manquant" value={forfaits[k]} onChange={e => setForfaits({ ...forfaits, [k]: e.target.value })} /></label>)}
+        </div>
+        <button style={{ ...boutonPlein, marginTop: 8 }} onClick={enregistrerForfaits}>Enregistrer</button>
+        <div style={{ fontSize: 12, marginTop: 6 }}>Actuels : {CHAMPS_FORFAITS.map(([k, l]) => `${l.toLowerCase()} ${forfaitsActuels[k] != null ? eur(forfaitsActuels[k]) : 'manquant'}`).join(' · ')}</div>
+      </Carte>
       <Carte titre="Solde bancaire (relevé)">
-        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Tant que la banque n’est pas lue automatiquement (décision D6), le solde du relevé saisi ici alimente la trésorerie. Au-delà de 7 jours, il ne compte plus comme réel.</p>
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Solde du relevé saisi à la main. Un relevé importé plus récent (onglet Banque & compta) l’emporte. Au-delà de 7 jours, le solde ne compte plus comme réel.</p>
         <input style={champ} placeholder="Solde en €" value={banque.eur} onChange={e => setBanque({ ...banque, eur: e.target.value })} />{' '}
         <input style={champ} type="date" value={banque.au} onChange={e => setBanque({ ...banque, au: e.target.value })} />{' '}
         <button style={boutonPlein} onClick={() => enregistrer('tresorerie.banque_releve', { eur: Number(banque.eur.replace(',', '.')), au: banque.au })}>Enregistrer</button>
@@ -572,10 +593,10 @@ function Reglages({ d, recharger, dire }: { d: any; recharger: () => void; dire:
         <table style={table}><tbody>{(d.sources || []).map((s: any) => (
           <tr key={s.code}><td style={td}>{s.code}</td><td style={td}>{s.systeme}</td><td style={td}><Badge tone={s.etat === 'active' ? 'green' : 'gray'}>{s.etat}</Badge></td></tr>
         ))}</tbody></table>
-        <table style={{ ...table, marginTop: 8 }}><tbody>{(d.hypotheses || []).map((h: any) => (
-          <tr key={h.cle + h.valable_du}><td style={td}>{h.cle}</td><td style={td}>{h.valeur}</td><td style={{ ...td, color: T.text3 }}>{h.source} · vérifiée le {jour(h.verifiee_le)}</td>
+        <div style={{ overflowX: 'auto' }}><table style={{ ...table, marginTop: 8 }}><tbody>{(d.hypotheses || []).map((h: any) => (
+          <tr key={h.cle + h.valable_du}><td style={{ ...td, wordBreak: 'break-word' }}>{h.cle}</td><td style={td}>{Number(h.valeur).toLocaleString('fr-FR')}</td><td style={{ ...td, color: T.text3 }}>{h.source} · vérifiée le {jour(h.verifiee_le)}</td>
             <td style={td}>{h.a_confirmer && <Badge tone="amber">à confirmer</Badge>}</td></tr>
-        ))}</tbody></table>
+        ))}</tbody></table></div>
       </Carte>
     </>
   );

@@ -125,6 +125,9 @@ export function risquePeremption(produits: Produit[]) {
   return { total, liste, couvertureDluo: stock ? couvert / stock : null, unitesStock: stock, unitesAvecDluo: couvert };
 }
 
+/** Sans aucune DLUO saisie sur un stock non vide, le risque est inconnu : jamais « 0 € ». */
+export const peremptionConnue = (r: { unitesStock: number; unitesAvecDluo: number }) => r.unitesStock === 0 || r.unitesAvecDluo > 0;
+
 /**
  * Lancement épuisé : le PREMIER lot reçu d'un produit vendu à 100 % en
  * `joursMax` jours d'exposition ou moins (cas Kalles Kaviar). La demande

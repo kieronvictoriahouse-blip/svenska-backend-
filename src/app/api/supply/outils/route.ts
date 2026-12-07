@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { corpsJson, estReponse, garde, reponse } from '@/lib/supply/api';
 import { supplyDb } from '@/lib/supply/db';
+import { comparerAcheteur, type EntreeAcheteur } from '@/lib/supply/simulation/acheteur';
 import { simuler, type Hypotheses } from '@/lib/supply/simulation/niveaux';
 import { coutTournee, grille, PARAMS_DEFAUT, type ParamsTournee } from '@/lib/supply/transport/tournee';
 
@@ -12,6 +13,7 @@ export const dynamic = 'force-dynamic';
    Chaque simulation est gardée (supply.simulations) pour être retrouvée. */
 
 const nombre = (v: unknown, min: number, max: number) => {
+  if (v === null || v === undefined || v === '') return null;   // un champ vide n'est jamais 0
   const n = Number(v);
   return Number.isFinite(n) && n >= min && n <= max ? n : null;
 };
@@ -49,6 +51,13 @@ export async function POST(req: NextRequest) {
     for (const [k, min, max] of champs) {
       const n = nombre(h[k], min, max);
       if (n === null) return reponse({ error: 'hypothèse manquante ou invalide : ' + k }, 400);
+      (hyp as any)[k] = n;
+    }
+    // Facultatives : absentes, le poste est listé « non modélisé » (jamais compté 0 en silence).
+    for (const [k, min, max] of [['tauxPortEntrant', 0, 1], ['coutFixeTourneeEur', 0, 10_000]] as const) {
+      if (h[k] === undefined || h[k] === null || h[k] === '') continue;
+      const n = nombre(h[k], min, max);
+      if (n === null) return reponse({ error: 'hypothèse invalide : ' + k }, 400);
       hyp[k] = n;
     }
     const niveaux: number[] = Array.isArray(c.niveaux) && c.niveaux.length
@@ -62,5 +71,17 @@ export async function POST(req: NextRequest) {
     return reponse({ id: data.id, hypotheses: hyp, resultats });
   }
 
-  return reponse({ error: 'outil inconnu (tournee, simulation)' }, 400);
+  if (c?.outil === 'acheteur') {
+    const e = {
+      remunerationSek: nombre(c.remuneration_sek ?? PARAMS_DEFAUT.remunerationSek, 0, 100_000),
+      kmParTournee: nombre(c.km ?? PARAMS_DEFAUT.kmAllerRetour, 0, 5_000),
+      fraisSek: nombre(c.frais_sek ?? 0, 0, 100_000),
+      tourneesParMois: nombre(c.tournees_par_mois ?? 1, 0, 60),
+      sekParEur: nombre(c.sek_par_eur ?? PARAMS_DEFAUT.sekParEur, 1, 100),
+    };
+    if (Object.values(e).some(v => v === null)) return reponse({ error: 'paramètre invalide' }, 400);
+    return reponse({ entree: e, formules: comparerAcheteur(e as EntreeAcheteur), note: 'Comparatif, pas un conseil : à valider avec un comptable ou Skatteverket avant tout contrat.' });
+  }
+
+  return reponse({ error: 'outil inconnu (tournee, simulation, acheteur)' }, 400);
 }
