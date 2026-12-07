@@ -106,8 +106,8 @@ export async function traiterPost(req: Request, d: DependancesServeur): Promise<
     d.magasin.journaliser({ user_id: acteur.userId, client_id: acteur.clientId, methode: l.methode.slice(0, 40), outil: l.outil ?? null, niveau: l.niveau ?? null, resultat: l.resultat, duree_ms: l.duree ?? Date.now() - debut, octets: l.octets ?? null, detail: l.detail ?? null });
 
   const reglages = await d.magasin.reglages();
-  const parMinute = Math.max(1, Number(reglages['limite.appels_minute']) || 30);
-  const parJour = Math.max(1, Number(reglages['limite.appels_jour']) || 150);
+  const parMinute = Math.max(1, Number(reglages['limite.appels_minute']) || 10);
+  const parJour = Math.max(1, Number(reglages['limite.appels_jour']) || 60);
   const okMinute = await d.magasin.compter(`m:${acteur.userId}:${acteur.clientId}`, 60, parMinute);
   const okJour = okMinute && await d.magasin.compter(`j:${acteur.userId}`, 86_400, parJour);
   if (!okMinute || !okJour) {
@@ -136,7 +136,7 @@ export async function traiterPost(req: Request, d: DependancesServeur): Promise<
     outils: [...d.outils],
     desactives: await d.magasin.outilsDesactives(),
     arret: reglages['arret_urgence'] === true,
-    limiteOctets: Math.min(200_000, Math.max(8_000, Number(reglages['limite.octets_reponse']) || 60_000)),
+    limiteOctets: Math.min(200_000, Math.max(8_000, Number(reglages['limite.octets_reponse']) || 40_000)),
     contexte: { magasin: d.magasin, config: c, reglages, pont: d.pontPour(acteur), maintenant, db: d.db },
     apres: async i => journal({ methode: 'tools/call', outil: i.outil, niveau: i.niveau, resultat: i.resultat, octets: i.octets, detail: i.detail, duree: i.duree }),
   };
