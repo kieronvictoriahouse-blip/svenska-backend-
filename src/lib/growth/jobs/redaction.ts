@@ -12,7 +12,7 @@ import {
 import { fichesAProposer } from '../moteurs/redaction/fiches';
 import { rediger } from '../moteurs/redaction/ia';
 import { adressesSitemap, cheminInterne, fichesPeuLiees, liensInternes, type PageLue } from '../moteurs/redaction/maillage';
-import { brouillonBlog, brouillonFiche, brouillonSocial, urlProduit } from '../moteurs/redaction/modeles';
+import { brouillonBlog, brouillonFiche, brouillonSocial, cheminFiche, urlProduit } from '../moteurs/redaction/modeles';
 import { assemblerRapport } from '../moteurs/redaction/rapport';
 import type { Canal, ProduitRed } from '../moteurs/redaction/types';
 
@@ -155,9 +155,9 @@ const fiches: Tache = async (ctx) => {
     const p = f.produit;
     await proposerOpportunite(ctx.boutique, {
       engine: 'SEO', type: 'seo.fiche_incomplete', subject_type: 'product', subject_ref: p.id, dedupe_key: `seo.fiche_incomplete:${p.id}`,
-      title: `Fiche à compléter : ${p.name_fr || p.slug || p.id} (${f.defauts.map(d => d.code.replace(/_/g, ' ')).join(', ')})`,
+      title: `Fiche à compléter : ${p.name_fr || p.id} (${f.defauts.map(d => d.code.replace(/_/g, ' ')).join(', ')})`,
       signals: {
-        defauts: f.defauts, gravite: f.gravite, page: p.slug ? urlProduit(site, p) : null, seuil_description: descMin,
+        defauts: f.defauts, gravite: f.gravite, page: urlProduit(site, p), seuil_description: descMin,
         source: 'Catalogue (fiche publique)', reference: f.defauts.some(d => d.code === 'composition_absente') ? 'Règlement (UE) 1169/2011, art. 9 et 14 (vente à distance)' : null,
         valeur: { statut: 'manquante', manque: ['effet non mesurable avant correction'] },
       },
@@ -222,7 +222,7 @@ const maillage: Tache = async (ctx): Promise<ResultatTache> => {
     return { statut: 'partiel', message: `${pages.length} page(s) lue(s) sur ${chemins.length} : trop peu pour juger`, compteurs: { lues: pages.length, sitemap: chemins.length, illisibles } };
   }
   const produits = (await chargerProduits(ctx.boutique)).filter(presentable);
-  const parChemin = new Map(produits.map(p => [`/produit/${p.slug}`, p]));
+  const parChemin = new Map(produits.map(p => [cheminFiche(p), p]));
   const faibles = fichesPeuLiees(pages, Array.from(parChemin.keys()), min).slice(0, 40);
   const expire = new Date(Date.parse(ajouterJours(jour, 10) + 'T00:00:00Z')).toISOString();
   const lus = new Map(pages.map(p => [p.chemin, new Set(p.liens)]));
@@ -230,7 +230,7 @@ const maillage: Tache = async (ctx): Promise<ResultatTache> => {
     const p = parChemin.get(f.chemin)!;
     // Où ajouter un lien : fiches du même rayon, lues, qui ne pointent pas encore vers elle.
     const voisines = produits.filter(q => q.id !== p.id && q.category_id && q.category_id === p.category_id)
-      .map(q => `/produit/${q.slug}`).filter(c => lus.has(c) && !lus.get(c)!.has(f.chemin)).slice(0, 5);
+      .map(cheminFiche).filter(c => lus.has(c) && !lus.get(c)!.has(f.chemin)).slice(0, 5);
     await proposerOpportunite(ctx.boutique, {
       engine: 'SEO', type: 'seo.maillage_faible', subject_type: 'page', subject_ref: site + f.chemin, dedupe_key: `seo.maillage_faible:${f.chemin}`,
       title: `Fiche peu liée : ${p.name_fr} (${f.sources.length} page${f.sources.length > 1 ? 's' : ''} du site pointe${f.sources.length > 1 ? 'nt' : ''} vers elle)`,

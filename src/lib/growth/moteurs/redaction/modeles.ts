@@ -1,3 +1,4 @@
+import { slugProduit } from '@/lib/url-fiche';
 import { estLot } from './calendrier';
 import type { Brouillon, Creneau, EvenementCal, ProduitRed } from './types';
 
@@ -15,7 +16,9 @@ const couper = (s: string, n: number) => (s.length <= n ? s : s.slice(0, Math.ma
 const nomCourt = (p: ProduitRed) => propre(p.name_fr).split(/\s+[–—-]\s+/)[0];
 const phrase = (s: string) => { const t = propre(s); return !t ? '' : /[.!?…]$/.test(t) ? t : t + '.'; };
 
-export const urlProduit = (site: string, p: ProduitRed) => `${site.replace(/\/$/, '')}/produit/${p.slug}`;
+/** Chemin de la fiche, même règle que le site (sdProductUrl) : slug figé en base s'il est valide, sinon calculé depuis le nom. */
+export const cheminFiche = (p: ProduitRed) => `/produit/${slugProduit(p)}`;
+export const urlProduit = (site: string, p: ProduitRed) => `${site.replace(/\/$/, '')}${cheminFiche(p)}`;
 export const avecSuivi = (url: string, source: string, campagne: string) =>
   `${url}${url.includes('?') ? '&' : '?'}utm_source=${encodeURIComponent(source)}&utm_medium=social&utm_campaign=${encodeURIComponent(campagne)}`;
 
@@ -50,7 +53,7 @@ export function hashtags(p: ProduitRed | null, ev: EvenementCal | null): string[
 /** Article de blog (créneau du calendrier) : introduction, un paragraphe par produit, liens internes. */
 export function brouillonBlog(c: Creneau, produits: ProduitRed[], ev: EvenementCal | null, site: string): Brouillon {
   const intro = c.theme === 'evenement' && ev
-    ? `${ev.name_fr} approche. ${phrase(ev.content_angles?.[0] || '')} Voici quelques idées venues de Suède, à retrouver dans la boutique.`
+    ? `${ev.name_fr} approche. ${phrase(ev.content_angles?.[0] || '')}${produits.length ? ' Voici quelques idées venues de Suède, à retrouver dans la boutique.' : ''}`
     : c.theme === 'recherche'
       ? `Vous cherchez « ${c.sujet_ref} » ? Voici ce qu’il faut savoir, et ce que vous trouverez chez Swedish Cravings.`
       : `Une sélection de la boutique, avec ce qu’il faut savoir pour bien la choisir.`;
@@ -58,6 +61,8 @@ export function brouillonBlog(c: Creneau, produits: ProduitRed[], ev: EvenementC
     `# ${c.titre}`, '', phrase(intro), '',
     ...produits.flatMap(p => [`## ${nomCourt(p)}`, '', paragrapheProduit(p, site), '']),
     c.theme === 'recherche' && !produits.length ? '_À compléter : réponse à la recherche, sources vérifiées, produits liés._\n' : '',
+    // Aucun produit du temps fort libre (repos, rupture) : l'article ne promet pas d'idées qu'il ne donne pas.
+    c.theme === 'evenement' && !produits.length ? '_À compléter : produits du temps fort et liens vers leurs fiches (aucun n’était disponible à la rédaction)._\n' : '',
     `[Voir toute la boutique](${site.replace(/\/$/, '')}/boutique)`,
   ].filter(x => x !== undefined).join('\n').trim();
   const description = couper(propre(intro), 155);
@@ -112,6 +117,6 @@ export function brouillonFiche(p: ProduitRed): Brouillon | null {
   return {
     engine: 'SEO', canal: 'fiche', type: 'description_fiche', sujet_ref: p.id, dedupe_key: `fiche:desc:${p.id}`,
     titre: couper(`Description : ${propre(p.name_fr)}`, 200), corps: couper(corps, 2000), langue: 'fr', prevu_le: null,
-    meta: { produit: p.id, slug: p.slug, actuelle: propre(p.desc_fr).slice(0, 2000), longueur_actuelle: propre(p.desc_fr).length },
+    meta: { produit: p.id, slug: slugProduit(p), actuelle: propre(p.desc_fr).slice(0, 2000), longueur_actuelle: propre(p.desc_fr).length },
   };
 }

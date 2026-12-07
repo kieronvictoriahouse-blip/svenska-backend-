@@ -48,6 +48,7 @@ test('présentable : actif, en stock (si suivi), avec page et photo ; lot détec
   assert.equal(C.presentable(P('a', { stock: 0, track_stock: false })), true);
   assert.equal(C.presentable(P('a', { image_url: null })), false);
   assert.equal(C.presentable(P('a', { is_active: false })), false);
+  assert.equal(C.presentable(P('a', { slug: null })), true, 'sans slug figé, la fiche est en ligne à son adresse calculée');
   assert.equal(C.estLot(P('a', { tags: ['Box'] })), true);
   assert.equal(C.estLot(P('a', { bundle_items: [{ product_id: 'x', qty: 1 }] })), true);
   assert.equal(C.estLot(P('a')), false);
@@ -84,6 +85,22 @@ test('planifier : événement d’abord, repos des produits, clés stables, rien
   assert.deepEqual(C.planifier({ ...entree, existants: deja }), []);
 });
 
+test('planifier : produits du temps fort sans slug figé retenus (cas réel du premier passage)', () => {
+  const produits = ['a', 'b', 'c', 'd'].map(c => P(c, { slug: null, tags: ['noel'] }));
+  const plan = C.planifier({ du: '2026-12-07', horizon: 7, rythme: C.RYTHME_DEFAUT, evenements: [EV], produits, recherches: [], existants: [], reposJours: 21 });
+  const blog = plan.find(c => c.canal === 'blog');
+  assert.equal(blog.theme, 'evenement');
+  assert.equal(blog.produit_ids.length, 2, 'les deux produits « noel » encore libres après Instagram (8) et Facebook (9)');
+});
+
+test('adresse de fiche : slug figé valide, sinon calculée comme le site', () => {
+  assert.equal(M.cheminFiche(P('a')), '/produit/produit-a-aaaaaaaa');
+  assert.equal(M.cheminFiche(P('a', { slug: null, name_fr: 'Kexchoklad – gaufrette chocolatée' })), '/produit/kexchoklad-gaufrette-chocolatee-aaaaaaaa');
+  assert.equal(M.cheminFiche(P('a', { slug: 'Pas Un Slug' })), '/produit/produit-fictif-a-aaaaaaaa');
+  assert.equal(M.urlProduit(SITE + '/', P('a', { slug: null })), `${SITE}/produit/produit-fictif-a-aaaaaaaa`);
+  assert.equal(M.brouillonFiche(P('a', { slug: null, desc_fr: 'Courte.' })).meta.slug, 'produit-fictif-a-aaaaaaaa');
+});
+
 test('planifier : sans événement, le blog prend une recherche une seule fois', () => {
   const produits = [P('a', { is_bestseller: true }), P('b', { is_bestseller: true })];
   const plan = C.planifier({ du: '2027-05-03', horizon: 14, rythme: { blog: [4] }, evenements: [], produits, recherches: [{ requete: 'biscottes suédoises', opportunite_id: 'o1', type: 't' }], existants: [], reposJours: 21 });
@@ -114,6 +131,15 @@ test('lot : ni origine ni poids affichés (poids brut, composition hétérogène
   assert.doesNotMatch(M.paragrapheProduit(lot, SITE), /Format|Origine|1,8 kg/);
   assert.equal(M.titreMerchant, undefined, 'aucun titre Shopping concurrent de titleOf');
   assert.equal(M.propositionSnippet, undefined, 'aucun titre de page concurrent de titreSeo');
+});
+
+test('article de temps fort sans produit libre : aucune idée promise, « à compléter »', () => {
+  const c = { jour: '2026-12-10', canal: 'blog', theme: 'evenement', titre: 'Sainte-Lucie : Lussekatter au safran', evenement_code: 'lucia', produit_ids: [], angle: null, sujet_ref: null, dedupe_key: 'cal:blog:2026-12-10' };
+  const b = M.brouillonBlog(c, [], EV, SITE);
+  assert.doesNotMatch(b.corps, /Voici quelques idées/);
+  assert.match(b.corps, /_À compléter : produits du temps fort/);
+  assert.doesNotMatch(b.meta.meta_description, /idées/);
+  assert.match(M.brouillonBlog(c, [P('a')], EV, SITE).corps, /Voici quelques idées/);
 });
 
 test('article sur une recherche : aucune affirmation non mesurée', () => {

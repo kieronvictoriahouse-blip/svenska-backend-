@@ -46,8 +46,9 @@ export function creneauxVides(du: string, horizon: number, rythme: Rythme): Arra
 
 export const estLot = (p: ProduitRed) => (p.tags || []).some(t => String(t).toLowerCase() === 'box')
   || (Array.isArray(p.bundle_items) && p.bundle_items.length > 0);
-/** Mis en avant possible : actif, vendable (stock suivi > 0, ou non suivi), avec nom, page et photo. */
-export const presentable = (p: ProduitRed) => p.is_active !== false && !!p.name_fr && !!p.slug && !!p.image_url
+/** Mis en avant possible : actif, vendable (stock suivi > 0, ou non suivi), avec nom et photo.
+ *  La page existe toujours : son adresse se calcule depuis le nom quand aucun slug n'est figé (url-fiche.ts, comme le site). */
+export const presentable = (p: ProduitRed) => p.is_active !== false && !!p.name_fr && !!p.image_url
   && !(p.track_stock !== false && !((p.stock ?? 0) > 0));
 const tagsDe = (p: ProduitRed) => new Set((p.tags || []).map(t => String(t).toLowerCase()));
 

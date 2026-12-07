@@ -11,7 +11,7 @@ const { chargerTs } = require('./charger-ts.cjs');
 const SITE = 'https://www.example.com';
 const id = (c) => `${c.repeat(8)}-0000-4000-8000-000000000001`;
 const P = (c, x = {}) => ({
-  id: id(c), slug: `produit-${c}`, name_fr: `Produit fictif ${c.toUpperCase()}`, subtitle_fr: `Sous-titre ${c}`,
+  id: id(c), slug: `produit-${c}-${c.repeat(8)}`, name_fr: `Produit fictif ${c.toUpperCase()}`, subtitle_fr: `Sous-titre ${c}`,
   desc_fr: 'Description fictive. '.repeat(20), desc_en: 'Fictional.', desc_sv: 'Fiktiv.', weight: '100 g', origin_fr: 'Suède',
   manufacturer: 'Fabricant fictif', image_url: `${SITE}/${c}.jpg`, extra_images: ['x.jpg'], tags: ['bonbons'], is_active: true,
   is_new: false, is_bestseller: false, stock: 5, track_stock: true, ingredients_fr: 'sucre', allergens_fr: '', ean: '7310000000001',
@@ -64,7 +64,7 @@ test('red.brouillons : créneau sans rien de présentable annulé, événement e
   assert.equal(appels.ia, 0, 'passerelle coupée : aucun appel');
   const [blog, fb] = appels.brouillons;
   assert.equal(blog.canal, 'blog'); assert.doesNotMatch(blog.corps, /Produit fictif A/);
-  assert.equal(fb.canal, 'facebook'); assert.match(fb.corps, /\/produit\/produit-c\?/); assert.doesNotMatch(fb.corps, /produit-d|Sous-titre d/);
+  assert.equal(fb.canal, 'facebook'); assert.match(fb.corps, /\/produit\/produit-c-cccccccc\?/); assert.doesNotMatch(fb.corps, /produit-d|Sous-titre d/);
   assert.deepEqual(appels.liens, [['cr3', 'b1'], ['cr4', 'b2']]);
 });
 
@@ -90,6 +90,23 @@ test('seo.fiches : plafond, plus graves d’abord, rayons « maison » sans exig
   assert.ok(!appels.propositions.some(o => o.subject_ref === id('b')));
   assert.ok(appels.propositions.every(o => o.type === 'seo.fiche_incomplete' && o.value_90d_eur === 0 && o.risk === 'R0'));
   assert.ok(!appels.propositions.some(o => /poids/.test(o.title)), 'le poids reste à Supply');
+});
+
+test('seo.fiches : une fiche sans slug figé n’est pas « incomplète » et sa page est l’adresse calculée', async () => {
+  const sansSlug = P('a', { slug: null, image_url: null });
+  const { T, appels } = charger({ produits: [sansSlug, P('b', { slug: null })] });
+  const r = await T['seo.fiches'](ctx());
+  assert.equal(r.compteurs.a_completer, 1, 'b, complète, ne remonte pas pour son seul slug');
+  assert.equal(appels.propositions[0].signals.page, `${SITE}/produit/produit-fictif-a-aaaaaaaa`);
+  assert.ok(!appels.propositions[0].signals.defauts.some(d => d.code === 'adresse_absente'));
+});
+
+test('red.brouillons : produit sans slug figé gardé, lien vers l’adresse calculée (jamais /produit/null)', async () => {
+  const { T, appels } = charger({ produits: [P('c', { slug: null })], creneaux: [CR(1, { produit_ids: [id('c')] })] });
+  await T['red.brouillons'](ctx());
+  assert.equal(appels.annules.length, 0);
+  assert.match(appels.brouillons[0].meta.lien, /\/produit\/produit-fictif-c-cccccccc\?/);
+  assert.doesNotMatch(JSON.stringify(appels.brouillons), /produit\/(null|undefined)/);
 });
 
 test('seo.fiches : temps épuisé → partiel', async () => {
