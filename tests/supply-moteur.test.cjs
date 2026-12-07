@@ -384,7 +384,7 @@ test('Interfaces : pas de seconde passerelle IA ni de second orchestrateur, cavi
   const d = ia.caviarderDonnees({ client: 'Jean', total: 12, lignes: [{ libelle_bancaire: 'X', montant: 3 }], note: 'mail a@b.fr' });
   assert.deepEqual(d, { total: 12, lignes: [{ montant: 3 }], note: 'mail [EMAIL]' });
   const r = await ia.reformuler(ia.passerelleAbsente, 'Texte calculé', {});
-  assert.deepEqual(r, { texte: 'Texte calculé', ia: false, coutUsd: 0 });
+  assert.deepEqual(r, { texte: 'Texte calculé', ia: false, coutUsd: 0, motif: 'passerelle IA commune non livrée' });
   assert.equal(ia.PLAFOND_USD_MOIS, 2);
   assert.deepEqual(orc.validerTaches(), []);
   assert.ok(orc.TACHES_SUPPLY.every(x => !x.utiliseIA), 'aucune tâche planifiée ne dépend de l’IA');

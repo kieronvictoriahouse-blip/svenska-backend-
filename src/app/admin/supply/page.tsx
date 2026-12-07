@@ -471,11 +471,18 @@ function Questions() {
   }
   return (
     <Carte titre="Poser une question">
-      <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Réponse calculée à partir des faits, sans IA. Exemples : « Combien dois-je provisionner pour l’URSSAF ? », « Combien puis-je investir cette semaine ? ».</p>
+      <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Réponse calculée à partir des faits. Si l’IA est active, elle la reformule seulement : une reformulation qui ajoute ou perd un chiffre est écartée. Exemples : « Combien dois-je provisionner pour l’URSSAF ? », « Combien puis-je investir cette semaine ? ».</p>
       <input style={{ ...champ, width: '100%' }} value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && demander()} />
       <button style={{ ...boutonPlein, marginTop: 6 }} onClick={demander}>Demander</button>
       {err && <p style={{ color: T.orange }}>{err}</p>}
       {r && <pre style={{ whiteSpace: 'pre-wrap', fontSize: 13, background: T.surfaceAlt, padding: 10, borderRadius: 8 }}>{r.texte}</pre>}
+      {r && <p style={{ fontSize: 12, color: T.text3, margin: '4px 0 0' }}>{r.ia ? 'Reformulée par l’IA à partir du texte calculé (mêmes chiffres, contrôlés).' : 'Texte calculé, sans IA.'}</p>}
+      {r?.ia && r.texte_calcule && (
+        <details style={{ fontSize: 12, marginTop: 4 }}>
+          <summary style={{ cursor: 'pointer', color: T.text3 }}>Voir le texte calculé</summary>
+          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, background: T.surfaceAlt, padding: 10, borderRadius: 8 }}>{r.texte_calcule}</pre>
+        </details>
+      )}
     </Carte>
   );
 }
