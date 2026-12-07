@@ -2,12 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { toutLire } from '@/lib/finance/tout-lire';
+import { seuilsComptables } from '@/lib/finance/seuils';
 
 export const dynamic = 'force-dynamic';
 
-// Seuils micro-entreprise BIC marchandises 2025 (Art. 50-0 CGI + Art. 293 B CGI)
-const SEUIL_MICRO = 188700;   // seuil CA micro-BIC marchandises
-const SEUIL_TVA   = 91900;    // seuil franchise TVA livraisons de biens (Art. 293 B CGI)
+// Plafond micro (Art. 50-0 CGI) et franchise de TVA (Art. 293 B CGI) : seuils de l'année demandée (lib/finance/seuils.ts).
 const ABATTEMENT = 0.71;      // abattement forfaitaire BIC marchandises
 const TAUX_COTISATIONS = 0.123; // cotisations sociales BIC achat-revente 2025
 
@@ -61,6 +60,7 @@ export async function GET(req: NextRequest) {
   const resultatBrut = totalIncome - totalExpense;
   const resultatImposable = Math.max(0, totalIncome * (1 - ABATTEMENT));
   const cotisationsEstimees = totalIncome * TAUX_COTISATIONS;
+  const { plafondMicro: SEUIL_MICRO, franchiseTva: SEUIL_TVA } = seuilsComptables(Number(year));
   const percentSeuil = Math.min(100, (totalIncome / SEUIL_MICRO) * 100);
   const percentTVA = Math.min(100, (totalIncome / SEUIL_TVA) * 100);
 

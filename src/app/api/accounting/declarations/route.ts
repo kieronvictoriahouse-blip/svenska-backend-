@@ -3,12 +3,12 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { categoryDef } from '@/lib/finance/pcg';
 import { toutLire } from '@/lib/finance/tout-lire';
+import { seuilsComptables } from '@/lib/finance/seuils';
 
 export const dynamic = 'force-dynamic';
 
 const TAUX_COTIS = 0.123;      // BIC vente de marchandises
-const SEUIL_MICRO = 188700;
-const SEUIL_TVA = 91900;
+// Plafond micro et franchise de TVA : seuils de l'année demandée (lib/finance/seuils.ts).
 const OBJECTIF = 30000;
 const round = (n: number) => Math.round(n * 100) / 100;
 
@@ -73,6 +73,7 @@ export async function GET(req: NextRequest) {
   const amount = round(qEntries.filter(estRecette).reduce((s, e) => s + Number(e.amount), 0));
   const cotis = round(amount * TAUX_COTIS);
   const yearIncome = round(yEntries.filter(estRecette).reduce((s, e) => s + Number(e.amount), 0));
+  const { plafondMicro: SEUIL_MICRO, franchiseTva: SEUIL_TVA } = seuilsComptables(year);
 
   // Projection fin d'année (extrapolation linéaire sur le temps écoulé).
   const dayOfYear = Math.floor((now.getTime() - new Date(year, 0, 0).getTime()) / 86400000);
