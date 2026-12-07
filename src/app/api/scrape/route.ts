@@ -1,18 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
-import Anthropic from '@anthropic-ai/sdk';
+import { boutiqueDeRequete } from '@/lib/boutique';
+import { demander } from '@/lib/ia';
+import {
+  blocsJsonLd, demandeImport, ficheDepuisSortie, lignesJsonLd, messageRefus, prixJsonLd, produitsJsonLd, texteDePage,
+} from '@/lib/import/fiche';
 import { supabaseAdmin } from '@/lib/supabase';
 
-const client = new Anthropic();
+export const dynamic = 'force-dynamic';
+/* Page (12 s) + appel Sonnet : la passerelle accorde plus d'une minute à une
+   longue fiche ; couper la fonction avant laisserait la réservation sans règlement. */
+export const maxDuration = 300;
+
+/* Page Import : analyse d'une page produit par la passerelle IA commune
+   (lib/import/fiche.ts), dans l'enveloppe Growth et le plafond de 10 $.
+   Plus aucun appel direct à l'API Anthropic. */
 
 export async function POST(req: NextRequest) {
   if (!await requireAuth(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
-  const { url } = await req.json();
-  if (!url) return NextResponse.json({ error: 'URL manquante' }, { status: 400 });
+  const { url } = await req.json().catch(() => ({}));
+  if (!url || typeof url !== 'string') return NextResponse.json({ error: 'URL manquante' }, { status: 400 });
+  let adresse: URL;
+  try { adresse = new URL(url.trim()); } catch { return NextResponse.json({ error: 'URL invalide' }, { status: 400 }); }
+  if (!/^https?:$/.test(adresse.protocol) || adresse.username || adresse.password) {
+    return NextResponse.json({ error: 'URL invalide : http ou https, sans identifiant' }, { status: 400 });
+  }
 
   let html: string;
   try {
-    const res = await fetch(url, {
+    const res = await fetch(adresse.toString(), {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
@@ -26,13 +42,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Page inaccessible : ${err.message}` }, { status: 400 });
   }
 
-  // ── Extract structured data before cleaning ──────────────────────
-  // JSON-LD (most reliable source for product data)
-  const jsonLdRaw = html.match(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi) || [];
-  const jsonLdParsed: any[] = jsonLdRaw.map(m => {
-    try { return JSON.parse(m.replace(/<[^>]+>/g, '')); } catch { return null; }
-  }).filter(Boolean);
-  const jsonLdBlocks = jsonLdParsed.map(o => JSON.stringify(o)).join('\n');
+  // ── Données structurées (JSON-LD) : images, champs produit, prix affiché ──
+  const jsonLdParsed = blocsJsonLd(html);
 
   // Extract image URLs from JSON-LD schema (most reliable for product images)
   const jsonLdImages: string[] = [];
@@ -50,7 +61,7 @@ export async function POST(req: NextRequest) {
       if (v && typeof v === 'object') extractLdImages(v);
     }
   };
-  for (const block of jsonLdParsed) {
+  for (const block of jsonLdParsed as any[]) {
     if (Array.isArray(block)) block.forEach(extractLdImages);
     else extractLdImages(block);
   }
@@ -60,7 +71,7 @@ export async function POST(req: NextRequest) {
   const twitterImage = html.match(/<meta[^>]*name="twitter:image"[^>]*content="([^"]+)"/i)?.[1] || '';
 
   // Extract image URLs — absolute AND relative (Santa Maria and many sites use relative paths)
-  const baseOrigin = new URL(url).origin;
+  const baseOrigin = adresse.origin;
   const toAbsolute = (u: string) => {
     if (u.startsWith('http')) return u;
     if (u.startsWith('//')) return 'https:' + u;
@@ -116,102 +127,28 @@ export async function POST(req: NextRequest) {
   }
   const imageUrls = Array.from(new Set(expanded)).slice(0, 12);
 
-  // Clean HTML — remove noise but keep text content
-  const cleaned = html
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<svg[^>]*>[\s\S]*?<\/svg>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s{3,}/g, '\n')
-    .trim()
-    .slice(0, 24000);
-
-  // ── Call Claude ──────────────────────────────────────────────────
-  let product: any;
-  try {
-    const message = await client.messages.create({
-      model: 'claude-opus-4-5',
-      max_tokens: 2000,
-      messages: [{
-        role: 'user',
-        content: `Tu es un expert en import de produits pour une épicerie premium nordique & britannique.
-
-Analyse ces données d'une page produit et extrais TOUT ce que tu trouves, en JSON strict (sans markdown).
-
-DONNÉES STRUCTURÉES (JSON-LD, très fiables) :
-${jsonLdBlocks || '(aucune)'}
-
-TEXTE DE LA PAGE :
-${cleaned}
-
-Retourne ce JSON exact (remplis chaque champ au maximum, laisse chaîne vide si vraiment introuvable) :
-{
-  "name_sv": "nom original en suédois (ou anglais si site anglais)",
-  "name_fr": "nom traduit naturellement en français, appétissant",
-  "name_en": "name in English",
-  "subtitle_sv": "accroche courte en suédois, 8 mots max",
-  "subtitle_fr": "accroche courte en français, 8 mots max, style épicerie fine",
-  "subtitle_en": "short tagline in English, 8 words max",
-  "desc_sv": "description 3-4 phrases en suédois (langue originale si page suédoise)",
-  "desc_fr": "description 3-4 phrases en français, ton éditorial premium, parle du goût/usage/origine",
-  "desc_en": "3-4 sentence description in English, premium editorial tone",
-  "ingredients_sv": "liste complète des ingrédients en suédois (texte original si disponible)",
-  "ingredients_fr": "liste complète des ingrédients traduite en français",
-  "ingredients_en": "complete ingredients list in English",
-  "allergens_sv": "allergènes en suédois ex: Innehåller: gluten, mjölk",
-  "allergens_fr": "allergènes en français ex: Contient : gluten, lait",
-  "allergens_en": "allergens in English ex: Contains: gluten, milk",
-  "storage_sv": "conseils de conservation en suédois",
-  "storage_fr": "conseils de conservation en français",
-  "storage_en": "storage instructions in English",
-  "usage_sv": "suggestions d'utilisation en suédois",
-  "usage_fr": "suggestions d'utilisation en français (recette, occasion, accord)",
-  "usage_en": "usage suggestions in English",
-  "nutrition": {
-    "energie": "valeur en kcal/kJ",
-    "graisses": "g",
-    "dont_satures": "g",
-    "glucides": "g",
-    "dont_sucres": "g",
-    "fibres": "g",
-    "proteines": "g",
-    "sel": "g",
-    "portion": "taille de la portion"
-  },
-  "weight": "poids/volume ex: 24g, 250ml, 12x30g (texte tel que sur l'emballage)",
-  "price": 0.0,
-  "brand": "marque du produit",
-  "category": "une seule valeur parmi: Épices, Biscuits, Confitures, Boissons, Céréales, Snacks, Condiments, Autre",
-  "labels": [],
-  "origin_sv": "ursprungsland på svenska",
-  "origin_fr": "pays d'origine en français",
-  "origin_en": "country of origin in English",
-  "emoji": "un seul emoji représentant ce produit",
-  "is_new": true,
-  "is_bestseller": false
-}
-
-Règles :
-- price = prix de vente suggéré EUR pour épicerie premium (marge x2.5 sur prix import estimé). Si prix visible sur page, utilise-le comme base.
-- labels = parmi ["Vegan", "Bio", "Sans gluten", "Sans lactose", "Halal", "Kosher"] uniquement si certifié explicitement
-- Pour desc_fr : ne jamais commencer par "Ce produit", parle du goût, de l'expérience, de l'usage
-- nutrition : mets chaîne vide "" si valeur non trouvée, ne pas inventer`,
-      }],
-    });
-
-    const text = message.content[0].type === 'text' ? message.content[0].text : '';
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) throw new Error('JSON non trouvé dans la réponse Claude');
-    product = JSON.parse(jsonMatch[0]);
-  } catch (err: any) {
-    return NextResponse.json({ error: `Extraction échouée : ${err.message}` }, { status: 500 });
+  // ── Analyse par la passerelle IA commune ─────────────────────────
+  const produitsLd = produitsJsonLd(jsonLdParsed);
+  const donnees = lignesJsonLd(produitsLd);
+  const page = texteDePage(html);
+  const r = await demander(demandeImport({ boutique: boutiqueDeRequete(req), hote: adresse.hostname, donnees: donnees.texte, texte: page.texte }));
+  if (r.statut !== 'genere') {
+    const { message, statut } = messageRefus(r.motif);
+    return NextResponse.json({ error: message, motif: r.motif }, { status: statut });
   }
 
+  const product: any = ficheDepuisSortie(r.sortie as Record<string, unknown>, prixJsonLd(produitsLd));
   product.image_urls = imageUrls;
-  product.source_url = url;
+  product.source_url = adresse.toString();
 
   const { data: cats } = await supabaseAdmin.from('categories').select('id, name_fr, slug');
 
-  return NextResponse.json({ product, categories: cats || [] });
+  return NextResponse.json({
+    product,
+    categories: cats || [],
+    ia: {
+      modele: r.modele, cout_usd: r.cout_usd, depuis_cache: r.depuis_cache, usage_id: r.usage_id,
+      lignes_retirees: donnees.retirees + page.retirees,
+    },
+  });
 }

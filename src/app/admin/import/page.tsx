@@ -28,6 +28,8 @@ export default function ImportPage() {
   const [lang, setLang] = useState<'fr' | 'sv' | 'en'>('fr');
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
+  // Coût et modèle de l'analyse (passerelle IA commune, plafond mensuel).
+  const [ia, setIa] = useState<{ modele: string; cout_usd: number; depuis_cache: boolean } | null>(null);
   const mobile = useIsMobile();
 
   function showToast(msg: string) { setToast(msg); setTimeout(() => setToast(''), 3500); }
@@ -45,7 +47,7 @@ export default function ImportPage() {
 
   async function analyse() {
     if (!url.trim()) return;
-    setLoading(true); setError(''); setProduct(null);
+    setLoading(true); setError(''); setProduct(null); setIa(null);
     try {
       const res = await adminFetch('/api/scrape', {
         method: 'POST',
@@ -55,6 +57,7 @@ export default function ImportPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erreur serveur');
       setProduct(data.product);
+      setIa(data.ia || null);
       setCategories(data.categories || []);
       setSelectedImg(data.product.image_urls?.[0] || '');
       setExtraImgs(new Set());
@@ -265,6 +268,11 @@ export default function ImportPage() {
                       <label className="im-label">{t('prixVente')}</label>
                       <input className="sc-input sc-num" type="number" inputMode="decimal" step="0.01" style={{ width: '100%' }}
                              value={p.price || 0} onChange={e => setProduct({ ...p, price: parseFloat(e.target.value) })} />
+                      <div className="im-hint">
+                        {p.prix_source
+                          ? `Prix sur la page source : ${Number(p.prix_source.montant).toLocaleString('fr-FR')} ${p.prix_source.devise}. Prix de vente à saisir.`
+                          : 'Prix de vente à saisir : aucun prix n’est calculé.'}
+                      </div>
                     </div>
                     <div>
                       <label className="im-label">{t('poidsFormat')}</label>
@@ -444,6 +452,13 @@ export default function ImportPage() {
                      style={{ fontSize: 11, color: 'var(--accent)', wordBreak: 'break-all', textDecoration: 'none' }}>
                     {p.source_url}
                   </a>
+                  {ia && (
+                    <div className="im-hint">
+                      {ia.depuis_cache
+                        ? 'Analyse relue du cache : sans coût.'
+                        : `Analyse IA : ${Number(ia.cout_usd).toLocaleString('fr-FR', { maximumFractionDigits: 4 })} $ (${ia.modele}), comptée dans le plafond IA du mois.`}
+                    </div>
+                  )}
                 </div>
               </div>
 
