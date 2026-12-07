@@ -18,6 +18,9 @@ test('MIE M2 : calendrier, profils, contrat M7 saison, retour arrière', async t
   const db = await base();
   t.after(() => db.close());
   await revenirA(db, 116);
+  // revenirA ne rejoue que les retours arrière numérotés : la migration datée
+  // de la synthèse MIE (tâche mie.synthese, postérieure à 116) se retire ici.
+  await fichier(db, resolve(racine, 'supabase/rollback/20261207220000_conversion_mie_synthese_down.sql'));
 
   await t.test('aucun droit pour anon ni authenticated, RLS, contrat M7 protégé', async () => {
     for (const objet of [...TABLES, 'v_opportunites_appro_v1']) {
