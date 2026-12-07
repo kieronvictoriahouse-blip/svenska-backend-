@@ -46,6 +46,7 @@ function controlerReglage(cle: string, valeur: unknown): string | null {
   // Plafonds globaux sur 24 h (MCP-01) : e-mails opérationnels préparés, et exécutions sous autorisation permanente par type.
   if (cle === 'service_client.max_jour') return entier(1, 200) ? null : 'entier 1–200';
   if (cle === 'politiques.plafond_jour_global') return entier(1, 500) ? null : 'entier 1–500';
+  if (cle === 'memoire.max_jour') return entier(1, 100) ? null : 'entier 1–100';
   const m = /^actions\.([a-z_.]+)\.(conversation|active)$/.exec(cle);
   if (m) {
     const t = typeAction(m[1]);

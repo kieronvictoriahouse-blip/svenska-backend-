@@ -13,8 +13,10 @@ import { outilsFinance } from './finance';
 import { outilsInfra } from './infra';
 import { outilsMarche } from './marche';
 import { outilsMarketing } from './marketing';
+import { outilsMemoire } from './memoire';
 import { outilsOffresContenu } from './offres-contenu';
 import { outilsServiceClient } from './service-client';
+import { outilsSocial } from './social';
 import { outilsStocks } from './stocks';
 
 /* Registre des outils (contrat mcp-sc/1). Ajouter un outil = l'ajouter à
@@ -24,7 +26,7 @@ import { outilsStocks } from './stocks';
 
 export const OUTILS: readonly Outil[] = [
   ...outilsDirection, ...outilsCommandes, ...outilsServiceClient, ...outilsCatalogue, ...outilsOffresContenu, ...outilsStocks, ...outilsAchats, ...outilsApprovisionnement,
-  ...outilsFinance, ...outilsCroissance, ...outilsMarketing, ...outilsMarche, ...outilsConversion, ...outilsInfra, ...outilsActions, ...outilsAgent,
+  ...outilsFinance, ...outilsCroissance, ...outilsMarketing, ...outilsMarche, ...outilsConversion, ...outilsInfra, ...outilsActions, ...outilsAgent, ...outilsMemoire, ...outilsSocial,
 ];
 
 export function verifierRegistre(outils: readonly Outil[] = OUTILS): string[] {

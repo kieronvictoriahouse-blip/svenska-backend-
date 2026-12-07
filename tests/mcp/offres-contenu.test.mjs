@@ -96,7 +96,7 @@ async function appel(w, a, name, args) {
 async function confirmer(w, d, canal = 'back_office') {
   return actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: acteur(w.m, 3), canal, pontPour: () => w.pont, db: w.db });
 }
-const jour = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+const jour = (n) => new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() + n * 86_400_000));  // date de Paris, comme les outils
 
 test('prix groupés : une action, back-office seulement, tous les prix appliqués', async () => {
   const w = monde({ 'execution.active': true, 'actions.produit.prix_groupe.conversation': true });

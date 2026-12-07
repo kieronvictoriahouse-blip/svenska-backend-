@@ -219,8 +219,8 @@ test('programmation : la campagne modifiée entre préparation et confirmation n
 
 test('code promo : garde-fou rejoué sur les commandes récentes, confirmation back-office seulement', async () => {
   const w = monde({ 'execution.active': true, 'actions.marketing.code_promo.conversation': true });
-  const auj = new Date().toISOString().slice(0, 10);
-  const fin = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+  const auj = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date());
+  const fin = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() + 20 * 86_400_000));
   const r = await appel(w, acteur(w.m, KIERON, 3), 'marketing_preparer_code', { code: 'fika10', type: 'percent', valeur: 10, minimum_eur: 20, du: auj, au: fin });
   assert.equal(r.isError, false, r.content[0].text);
   const d = r.structuredContent.donnees;
@@ -234,8 +234,8 @@ test('code promo : garde-fou rejoué sur les commandes récentes, confirmation b
 });
 
 test('code promo : refus si plancher non fixé, remise trop forte, échantillon trop petit ou code existant', async () => {
-  const auj = new Date().toISOString().slice(0, 10);
-  const fin = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+  const auj = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date());
+  const fin = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() + 20 * 86_400_000));
   const base = { code: 'FIKA', type: 'percent', valeur: 10, minimum_eur: 0, du: auj, au: fin };
   // Chaque monde remplace les dépendances partagées : le créer juste avant son cas.
   const cas = [
@@ -258,8 +258,8 @@ test('code promo : refus si plancher non fixé, remise trop forte, échantillon 
 });
 
 test('garde-fou (lot 4, Supply) : prix d’aujourd’hui, produit retiré, retrait sans port, mode inconnu au q90, seuils 30 / 80 % / 0', async () => {
-  const auj = new Date().toISOString().slice(0, 10);
-  const fin = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+  const auj = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date());
+  const fin = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() + 20 * 86_400_000));
   const base = { code: 'FIKA', type: 'percent', valeur: 10, minimum_eur: 0, du: auj, au: fin };
   const P2 = 'f2200000-0000-4000-8000-000000000002';
   const prod = (sur = {}) => ({ id: P1, price: 12, is_active: true, category_id: null, discount_type: null, discount_value: null, discount_start: null, discount_end: null, ...sur });
@@ -299,8 +299,8 @@ test('garde-fou (lot 4, Supply) : prix d’aujourd’hui, produit retiré, retra
 });
 
 test('garde-fou sans la portée finance (L4-B) : accepté ou refusé, motif générique, aucun nombre', async () => {
-  const auj = new Date().toISOString().slice(0, 10);
-  const fin = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+  const auj = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date());
+  const fin = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() + 20 * 86_400_000));
   const base = { code: 'FIKA', type: 'percent', valeur: 10, minimum_eur: 0, du: auj, au: fin };
   const sansFinance = (m) => { const a = acteur(m, KIERON, 3); a.domaines = new Set([...a.domaines].filter(d => d !== 'finance')); return a; };
   let w = monde();

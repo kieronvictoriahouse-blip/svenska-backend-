@@ -233,3 +233,16 @@ test('retard : une commande déjà prévenue ne prend pas de place, la suivante 
   assert.equal(w.envoisClients.length, 1);
   assert.equal(w.envoisClients[0].to, 'o22@exemple.test');
 });
+
+test('mémoire : un dossier ouvert à l’échéance passée devient un signal du rapport ; les autres non', () => {
+  const ag = charger('src/lib/mcp/agent/orchestrateur.ts');
+  const s = ag.signauxDeMemoire([
+    { id: 7, sujet: { texte_externe: 'Devis Kube' }, echeance: '2026-12-04', echeance_passee: true },
+    { id: 8, sujet: { texte_externe: 'Plus tard' }, echeance: '2026-12-20', echeance_passee: false },
+  ]);
+  assert.equal(s.length, 1);
+  assert.equal(s[0].cle, 'dossier_echu:7');
+  assert.equal(s[0].source, 'mcp.memoire');
+  assert.match(s[0].libelle, /Devis Kube.*2026-12-04/);
+  assert.deepEqual(ag.signauxDeMemoire(undefined), []);
+});

@@ -123,6 +123,14 @@ export function signauxDeMessages(liste: any[], maintenant: Date): Signal[] {
   }));
 }
 
+/** Dossiers de la mémoire opérationnelle dont l'échéance est passée (note ouverte). */
+export function signauxDeMemoire(liste: any[]): Signal[] {
+  return (liste || []).filter(n => n.echeance_passee).map(n => ({
+    cle: `dossier_echu:${n.id}`, type: 'dossier_echu', gravite: 2,
+    libelle: `Dossier « ${String(n.sujet?.texte_externe ?? '').slice(0, 120)} » : échéance du ${n.echeance} passée (mémoire n° ${n.id})`,
+    source: 'mcp.memoire', depuis: n.echeance,
+  }));
+}
 /** Campagnes programmées dans les 48 h (lecture marketing_campagnes ; sans le domaine croissance, rien). */
 async function campagnesAVenir(d: DepsAgent, obs: Acteur, reglages: Record<string, unknown>): Promise<string[]> {
   if (!obs.domaines.has('croissance')) return [];
@@ -286,9 +294,12 @@ export async function cycleAgent(d: DepsAgent): Promise<BilanAgent> {
   if (!prio.ok) echecs.push('direction_priorites : ' + prio.erreur);
   const msgs = await outil(d, obs, reglages, 'service_client_messages', { jours: 7, sans_reponse: true, limite: 25 });
   if (!msgs.ok) echecs.push('service_client_messages : ' + msgs.erreur);
+  const dossiers = await outil(d, obs, reglages, 'memoire_lire', { nature: 'dossier', limite: 50 });
+  if (!dossiers.ok) echecs.push('memoire_lire : ' + dossiers.erreur);
   const signaux = [
     ...signauxDePriorites(prio.ok ? (prio.donnees as any)?.signaux : []),
     ...signauxDeMessages(msgs.ok ? (msgs.donnees as any[]) : [], d.maintenant),
+    ...signauxDeMemoire(dossiers.ok ? (dossiers.donnees as any[]) : []),
   ];
   // Clés uniques (deux alertes au même libellé = un signal).
   const uniques = Array.from(new Map(signaux.map(s => [s.cle, s])).values());
