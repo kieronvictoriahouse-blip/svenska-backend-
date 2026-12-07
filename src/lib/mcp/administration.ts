@@ -41,6 +41,8 @@ function controlerReglage(cle: string, valeur: unknown): string | null {
   if (cle === 'limite.octets_reponse') return entier(8000, 200000) ? null : 'entier 8000–200000';
   if (cle === 'actions.validite_minutes') return entier(2, 60) ? null : 'entier 2–60';
   if (cle === 'journal.conservation_jours') return entier(90, 3650) ? null : 'entier 90–3650';
+  // Lot 4 : écart minimal entre deux campagnes e-mail (plafond de sollicitation au niveau campagne).
+  if (cle === 'marketing.ecart_heures') return entier(24, 336) ? null : 'entier 24–336';
   const m = /^actions\.([a-z_.]+)\.(conversation|active)$/.exec(cle);
   if (m) {
     const t = typeAction(m[1]);

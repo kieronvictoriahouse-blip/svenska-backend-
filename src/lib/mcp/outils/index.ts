@@ -11,6 +11,7 @@ import { outilsDirection } from './direction';
 import { outilsFinance } from './finance';
 import { outilsInfra } from './infra';
 import { outilsMarche } from './marche';
+import { outilsMarketing } from './marketing';
 import { outilsServiceClient } from './service-client';
 import { outilsStocks } from './stocks';
 
@@ -21,7 +22,7 @@ import { outilsStocks } from './stocks';
 
 export const OUTILS: readonly Outil[] = [
   ...outilsDirection, ...outilsCommandes, ...outilsServiceClient, ...outilsCatalogue, ...outilsStocks, ...outilsAchats,
-  ...outilsFinance, ...outilsCroissance, ...outilsMarche, ...outilsConversion, ...outilsInfra, ...outilsActions, ...outilsAgent,
+  ...outilsFinance, ...outilsCroissance, ...outilsMarketing, ...outilsMarche, ...outilsConversion, ...outilsInfra, ...outilsActions, ...outilsAgent,
 ];
 
 export function verifierRegistre(outils: readonly Outil[] = OUTILS): string[] {

@@ -280,6 +280,7 @@ function RapportAgent({ r, carte, h2, petit }: any) {
       <div style={petit}>{r.envoye_le ? `Envoyé par e-mail le ${date(r.envoye_le)}` : 'Non envoyé (simulation ou envoi coupé)'}</div>
       {bloc('Décisions qui vous attendent', (c.decisions || []).map((x: any) => `${x.quoi} — ${x.ou}`))}
       {bloc('Prochaines priorités', (c.priorites || []).map((p: any) => `[${GRAVITES[p.gravite] ?? p.gravite}] ${p.libelle}`))}
+      {(c.a_venir || []).length > 0 && bloc('À venir (48 h)', c.a_venir)}
       <details style={{ marginTop: 8 }}>
         <summary style={{ cursor: 'pointer', fontSize: 13 }}>Actions, résultats et anomalies</summary>
         {bloc('Actions exécutées (24 h)', (c.actions_executees || []).map((a: any) => `${a.quoi} (${a.par}, ${a.statut})`))}

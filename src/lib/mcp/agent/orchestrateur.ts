@@ -52,6 +52,8 @@ export type Rapport = {
   decisions: Array<{ quoi: string; ou: string }>;
   priorites: Array<{ gravite: number; libelle: string; depuis: string | null }>;
   initiatives: { autorisees: boolean; prevues: string[]; executees: string[]; en_attente: string[]; echecs: string[]; raison?: string };
+  /** Campagnes e-mail programmées dans les 48 h (lot 4) : rappel, pas une anomalie. */
+  a_venir: string[];
   sources_en_echec: string[];
 };
 
@@ -119,6 +121,16 @@ export function signauxDeMessages(liste: any[], maintenant: Date): Signal[] {
   }));
 }
 
+/** Campagnes programmées dans les 48 h (lecture marketing_campagnes ; sans le domaine croissance, rien). */
+async function campagnesAVenir(d: DepsAgent, obs: Acteur, reglages: Record<string, unknown>): Promise<string[]> {
+  if (!obs.domaines.has('croissance')) return [];
+  const r = await outil(d, obs, reglages, 'marketing_campagnes', { limite: 15 });
+  if (!r.ok) return [];
+  const fin = d.maintenant.getTime() + 2 * JOUR;
+  return ((r.donnees as any[]) || []).filter(c => c.statut === 'scheduled' && c.programmee_le && Date.parse(c.programmee_le) <= fin)
+    .map(c => `Campagne « ${String(c.nom).slice(0, 80)} » programmée le ${String(c.programmee_le).slice(0, 16).replace('T', ' ')} UTC (${c.segment}) — déprogrammable dans Marketing`);
+}
+
 /* ── 2. Mémoriser ────────────────────────────────────────────────── */
 
 async function memoriser(d: DepsAgent, signaux: Signal[]) {
@@ -181,7 +193,7 @@ async function initiativesRetard(d: DepsAgent, reglages: Record<string, unknown>
 
 const ou = (source: string) => source.startsWith('growth') ? 'Back-office → Croissance' : source.startsWith('supply') ? 'Back-office → Supply' : source.includes('inbox') ? 'Back-office → Boîte mail' : source.includes('order') ? 'Back-office → Commandes' : 'Back-office';
 
-async function construireRapport(d: DepsAgent, signaux: Signal[], memo: Awaited<ReturnType<typeof memoriser>>, initiatives: Rapport['initiatives'], echecs: string[]): Promise<Rapport> {
+async function construireRapport(d: DepsAgent, signaux: Signal[], memo: Awaited<ReturnType<typeof memoriser>>, initiatives: Rapport['initiatives'], echecs: string[], a_venir: string[] = []): Promise<Rapport> {
   const depuis = new Date(d.maintenant.getTime() - JOUR).toISOString();
   const growth = d.db.schema('growth');
   const [mcpExec, mcpAttente, gExec, gResultats] = await Promise.all([
@@ -216,7 +228,7 @@ async function construireRapport(d: DepsAgent, signaux: Signal[], memo: Awaited<
     .slice(0, 5).map(s => ({ gravite: s.gravite, libelle: s.libelle, depuis: memo.depuis.get(s.cle) ?? s.depuis ?? null }));
   return {
     jour: jourParis(d.maintenant), mode: d.simulation ? 'simulation' : 'reel', genere_le: d.maintenant.toISOString(),
-    actions_executees, resultats, anomalies, decisions, priorites, initiatives, sources_en_echec: sourcesKo,
+    actions_executees, resultats, anomalies, decisions, priorites, initiatives, a_venir, sources_en_echec: sourcesKo,
   };
 }
 
@@ -235,6 +247,7 @@ export function rapportHtml(r: Rapport): string {
     section('Anomalies', r.anomalies.map(a => `[${GRAVITE[a.gravite] || a.gravite}] ${esc(a.libelle)}${a.nouveau ? ' <b>(nouveau)</b>' : a.depuis ? ` — depuis ${date(a.depuis)}` : ''}`), 'Aucune anomalie.'),
     section('Décisions qui vous attendent', r.decisions.map(x => `${esc(x.quoi)} — <i>${esc(x.ou)}</i>`), 'Aucune.'),
     section('Prochaines priorités', r.priorites.map(p => `[${GRAVITE[p.gravite] || p.gravite}] ${esc(p.libelle)}`), 'Rien d’urgent.'),
+    (r.a_venir || []).length ? section('À venir (48 h)', r.a_venir.map(esc), '') : '',
     r.initiatives.prevues.length ? section('L’agent aurait prévenu de leur retard', [esc(r.initiatives.prevues.join(', '))], '') : '',
     r.initiatives.raison ? `<p style="font:13px Arial,sans-serif;color:#6B7280">${esc(r.initiatives.raison)}</p>` : '',
     r.sources_en_echec.length ? `<p style="font:13px Arial,sans-serif;color:#A32D2D">Sources illisibles ce matin : ${esc(r.sources_en_echec.join(', '))} — le rapport peut être incomplet.</p>` : '',
@@ -264,7 +277,7 @@ export async function cycleAgent(d: DepsAgent): Promise<BilanAgent> {
 
   const memo = await memoriser(d, uniques);
   const initiatives = await initiativesRetard(d, reglages, politiques);
-  const rapport = await construireRapport(d, uniques, memo, initiatives, echecs);
+  const rapport = await construireRapport(d, uniques, memo, initiatives, echecs, await campagnesAVenir(d, obs, reglages));
 
   // Un rapport par jour ; une fois envoyé, il n'est plus réécrit (les passages de 6 h 30 et 7 h 30 ne le renvoient pas).
   const existant = await d.mcp.from('agent_rapports').select('jour, envoye_le').eq('jour', rapport.jour).maybeSingle();
