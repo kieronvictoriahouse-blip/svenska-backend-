@@ -76,7 +76,7 @@ INSERT INTO growth.jobs (boutique_id, code, engine, cadence, priority, enabled) 
 ON CONFLICT DO NOTHING;
 
 INSERT INTO growth.settings (boutique_id, key, value, comment) VALUES
-  ('sc', 'mie.wikipedia_articles', '{"kanelbulle": "Kanelbulle", "semla": "Semla", "lussekatt": "Lussekatt", "sainte lucie": "Sainte-Lucie", "fika": "Fika", "midsommar": "Midsommar", "kladdkaka": "Kladdkaka", "surstromming": "Surströmming", "knackebrod": "Knäckebröd", "julmust": "Julmust", "kraftskiva": "Kräftskiva", "smorgasbord": "Smörgåsbord", "pepparkakor": "Pain d''épices"}', 'Wikipedia : articles de fr.wikipedia suivis (clé MIE → titre exact), 40 au plus'),
+  ('sc', 'mie.wikipedia_articles', '{"kanelbulle": "Kanelbulle", "semla": "Semla (brioche)", "lussekatt": "Lussekatt", "sainte lucie": "Sainte-Lucie (fête)", "fika": "Fika (pause café)", "midsommar": "Midsummer", "kladdkaka": "Kladdkaka", "surstromming": "Surströmming", "knackebrod": "Pain croquant suédois", "julmust": "Julmust", "kraftskiva": "Festin d''écrevisses", "smorgasbord": "Smörgåsbord", "pepparkakor": "Pain d''épices"}', 'Wikipedia : articles de fr.wikipedia suivis (clé MIE → titre exact de l''article, ni redirection ni page d''homonymie : les vues d''une redirection ne comptent pas l''article), 40 au plus'),
   ('sc', 'mie.delai_tournee_jours', '21', 'D3 : jours entre la tournée d''achat en Suède et la mise en vente'),
   ('sc', 'mie.saison_coefficient_pic', '1.5', 'D3 : coefficient saisonnier (1 = semaine moyenne) à partir duquel une semaine est un pic'),
   ('sc', 'mie.max_saisons', '10', 'D3 : nombre maximal d''opportunités saisonnières par détection')

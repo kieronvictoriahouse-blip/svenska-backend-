@@ -89,6 +89,7 @@ export type ProduitCatalogue = {
   price?: number | string | null;
   cost_price?: number | string | null;
   slug?: string | null;
+  ean?: string | null;
 };
 
 export type CorrespondanceCatalogue = 'oui' | 'partiel' | 'non' | 'masque' | 'epuise' | 'exclu' | 'inconnu';

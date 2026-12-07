@@ -19,7 +19,7 @@ import type { Fenetre, PointSignal, ProduitCatalogue, Resolution } from './types
 import { evenementsAVenir, type EvenementCalendrier } from './calendrier';
 import { ORDRE_SOURCES_SAISON, detecterSaisons, lundiDe, profilSujet, reglagesSaison, type ProfilSaisonnier, type SerieSource } from './saisons';
 import { articlesSuivis, lireArticle, type FetchWiki } from './sources/wikipedia';
-import { detecterConcurrence, reglagesConcurrence, type ObservationConnue } from './concurrence';
+import { detecterConcurrence, eansDuCatalogue, reglagesConcurrence, type ObservationConnue } from './concurrence';
 // Veille concurrentielle (mie.veille, mie.veille_rapport). Import circulaire voulu et sans risque :
 // veille/taches n'utilise resoudreSujets et CHAMPS_PRODUITS qu'à l'exécution, jamais au chargement.
 import { TACHES_VEILLE } from './veille/taches';
@@ -43,7 +43,7 @@ const LOT = 500;
 const SEMAINES_HISTORIQUE = 70;
 const SEMAINES_REPRISE = 16;
 
-export const CHAMPS_PRODUITS = 'id, name_fr, name_sv, name_en, manufacturer, tags, is_active, stock, track_stock, price, cost_price, slug';
+export const CHAMPS_PRODUITS = 'id, name_fr, name_sv, name_en, manufacturer, tags, is_active, stock, track_stock, price, cost_price, slug, ean';
 
 export async function chargerProduits(boutique: string): Promise<ProduitCatalogue[]> {
   return toutLire<ProduitCatalogue>((de, a) => supabaseAdmin.from('products').select(CHAMPS_PRODUITS)
@@ -219,7 +219,7 @@ export async function lancerDetection(boutique: string, maintenant: Date) {
   const sujetsObs = Array.from(new Set(observations.map(o => o.sujet_cle).filter((s): s is string => !!s)));
   const aResoudre = sujetsObs.filter(c => !resolutions.has(c));
   if (aResoudre.length) (await resoudreSujets(boutique, aResoudre, produits, marque)).forEach((v, k) => resolutions.set(k, v));
-  const concurrence = detecterConcurrence({ jour, observations, resolutions, reglages: rc, verifieLe: maintenant.toISOString() });
+  const concurrence = detecterConcurrence({ jour, observations, resolutions, reglages: rc, verifieLe: maintenant.toISOString(), eansCatalogue: eansDuCatalogue(produits) });
   for (const o of concurrence) await proposerOpportunite(boutique, o, reglages);
 
   return {

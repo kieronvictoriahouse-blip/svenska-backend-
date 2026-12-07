@@ -186,7 +186,22 @@ export type EntreeConcurrence = {
   resolutions: Map<string, Resolution>;
   reglages: ReglagesConcurrence;
   verifieLe: string;
+  /** Codes EAN du catalogue (tous produits, même masqués ou épuisés), normalisés par normaliserGtin. */
+  eansCatalogue?: Set<string>;
 };
+
+/** GTIN comparable : chiffres seuls, zéros de tête retirés (EAN-13, GTIN-14 et UPC-12 d'un même article). */
+export function normaliserGtin(v: unknown): string | null {
+  const s = String(v ?? '').replace(/\s/g, '');
+  if (!/^[0-9]{8,14}$/.test(s)) return null;
+  return s.replace(/^0+/, '') || null;
+}
+
+export function eansDuCatalogue(produits: { ean?: string | null }[]): Set<string> {
+  const out = new Set<string>();
+  for (const p of produits) { const g = normaliserGtin(p.ean); if (g) out.add(g); }
+  return out;
+}
 
 type OppConcurrence = NouvelleOpportunite & { type: 'mie.ecart_concurrence' | 'mie.nouveaute_suede' };
 
@@ -258,6 +273,9 @@ export function detecterConcurrence(e: EntreeConcurrence): OppConcurrence[] {
     const res = e.resolutions.get(sujet);
     const match = res?.catalog_match ?? 'inconnu';
     if (match === 'exclu') continue;
+    // Même code-barres qu'un produit du catalogue : déjà référencé, sous un autre nom.
+    // Sans cette garde, D4 et D7 le signalaient « absent ici » (contre-revue Growth du 7/12).
+    if (e.eansCatalogue?.size && obs.some(o => { const g = normaliserGtin(o.gtin); return g !== null && e.eansCatalogue!.has(g); })) continue;
     // Dernière observation par concurrent (produit ou promotion du même jour : la promotion prime).
     const parConcurrent = new Map<string, ObservationConnue>();
     const rangType = (o: ObservationConnue) => (o.type === 'promotion' ? 1 : 0);

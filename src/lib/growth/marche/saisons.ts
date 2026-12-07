@@ -67,11 +67,22 @@ export const lundiDe = (jour: string) => {
   return ajouterJoursIso(jour, 1 - js);
 };
 
-/** Profil d'une série ; null s'il n'y a pas 52 semaines complètes. */
+/**
+ * Semaine ISO (son lundi) d'un point hebdomadaire : celle qui contient le
+ * milieu de la période. Google Trends date ses semaines du dimanche ; sans
+ * ce recalage, aucun point Trends ne tombait sur un lundi et la source ne
+ * donnait jamais de profil (contre-revue Growth du 7/12).
+ */
+export const lundiDuPoint = (periodeDebut: string) => lundiDe(ajouterJoursIso(periodeDebut, 3));
+
+/** Profil d'une série ; null si elle ne couvre pas 52 semaines. */
 export function profilSerie(serie: SerieSource, lundiRef: string): Omit<ProfilSaisonnier, 'sujet_cle' | 'sources_examinees'> | null {
   if (!serie.points.length) return null;
   const valeurs = new Map<string, number>();
-  for (const p of serie.points) valeurs.set(p.periode_debut, (valeurs.get(p.periode_debut) || 0) + Math.max(0, Number(p.valeur) || 0));
+  for (const p of serie.points) {
+    const lundi = lundiDuPoint(p.periode_debut);
+    valeurs.set(lundi, (valeurs.get(lundi) || 0) + Math.max(0, Number(p.valeur) || 0));
+  }
   const premiere = Array.from(valeurs.keys()).sort()[0];
   const sommes = new Array(52).fill(0);
   const comptes = new Array(52).fill(0);
@@ -95,8 +106,13 @@ export function profilSerie(serie: SerieSource, lundiRef: string): Omit<ProfilSa
   const coefficients = lisse.map(x => arr(x / moy));
   let pic = 0;
   coefficients.forEach((c, w) => { if (c > coefficients[pic]) pic = w; });
+  // Semaines couvertes, de la première semaine connue à la semaine de référence.
+  // Une semaine absente vaut 0 (Search Console n'écrit pas les semaines sans
+  // impression) : compter les seuls points donnait moins de 52 pour une série
+  // clairsemée, et la contrainte de 116 faisait échouer toute la détection.
+  const semainesCouvertes = Math.floor((t(lundiRef) - t(premiere)) / (7 * JOUR)) + 1;
   return {
-    source: serie.source, mesure: serie.mesure, coefficients, annees_observees: blocs, semaines_observees: valeurs.size,
+    source: serie.source, mesure: serie.mesure, coefficients, annees_observees: blocs, semaines_observees: semainesCouvertes,
     semaine_pic: pic + 1, coefficient_pic: coefficients[pic],
     confiance: blocs >= 3 ? 'forte' : blocs === 2 ? 'moyenne' : 'faible',
   };
@@ -255,14 +271,20 @@ export function detecterSaisons(e: EntreeSaisons): (NouvelleOpportunite & { type
   }
 
   // Pics annoncés par un profil, hors des sujets déjà portés par un événement.
-  const debutFenetre = ajouterJoursIso(e.jour, r.delaiTourneeJours);
+  // Plancher : date de début de vente la plus proche si l'on achète à une
+  // tournée lancée aujourd'hui (stock en boutique 3 jours avant). La fenêtre
+  // part du premier lundi qui suit, et la montée ne remonte jamais avant :
+  // sinon la dernière tournée tombait dans le passé et l'action disait
+  // « vendre le stock en place » pour un pic encore atteignable.
+  const plancher = ajouterJoursIso(e.jour, r.delaiTourneeJours + 3);
+  const premierLundi = lundiDe(ajouterJoursIso(plancher, 6));
   for (const p of Array.from(e.profils.values())) {
     if (couverts.has(p.sujet_cle)) continue;
     const res = e.resolutions.get(p.sujet_cle);
     if (!res || res.catalog_match === 'exclu' || res.catalog_match === 'inconnu') continue;
     let meilleur: { lundi: string; c: number } | null = null;
     for (let k = 0; k < 6; k++) {
-      const lundi = lundiDe(ajouterJoursIso(debutFenetre, 7 * k));
+      const lundi = ajouterJoursIso(premierLundi, 7 * k);
       const c = coefficientLe(p, lundi);
       if (c >= r.coefficientPic && (!meilleur || c > meilleur.c)) meilleur = { lundi, c };
     }
@@ -271,7 +293,7 @@ export function detecterSaisons(e: EntreeSaisons): (NouvelleOpportunite & { type
     let debut = meilleur.lundi;
     for (let k = 1; k <= 4; k++) {
       const l = ajouterJoursIso(meilleur.lundi, -7 * k);
-      if (l < e.jour || coefficientLe(p, l) < 1) break;
+      if (l < plancher || coefficientLe(p, l) < 1) break;
       debut = l;
     }
     sorties.push({

@@ -183,7 +183,71 @@ test('profils saisonniers : pic, années observées, confiance, choix de la sour
   assert.equal(sai.profilSujet('x', [serie('paniers_agregats', 'ajouts_panier', lundiRef, 156, 41, 500)], lundiRef), null, 'source non retenue pour la saison');
 });
 
+test('profils : semaines Google Trends datées du dimanche, rangées dans leur semaine ISO', () => {
+  // Contre-revue Growth du 7/12 : aucun point Trends ne tombait sur un lundi, la source ne donnait jamais de profil.
+  const lundiRef = '2026-11-23';
+  const s = serie('trends', 'interet', lundiRef, 156, 41, 500);
+  const dimanches = { ...s, points: s.points.map(p => ({ ...p, periode_debut: cal.ajouterJoursIso(p.periode_debut, -1) })) };
+  assert.equal(sai.lundiDuPoint('2026-11-22'), '2026-11-23', 'dimanche → lundi qui suit');
+  assert.equal(sai.lundiDuPoint('2026-11-23'), '2026-11-23', 'lundi inchangé');
+  const p = sai.profilSerie(dimanches, lundiRef);
+  assert.ok(p, 'profil calculé');
+  assert.equal(p.semaine_pic, 41);
+  assert.equal(p.annees_observees, 3);
+});
+
+test('profils : série clairsemée (Search Console sans semaine vide) → 52 semaines couvertes au moins', () => {
+  // Compter les seuls points donnait 40 pour 60 semaines, et la contrainte de 116 faisait échouer toute la détection.
+  const lundiRef = '2026-11-23';
+  const s = serie('gsc', 'impressions', lundiRef, 60, 41, 500);
+  const trous = { ...s, points: s.points.filter((_, i) => i % 3 !== 1) };
+  const p = sai.profilSerie(trous, lundiRef);
+  assert.ok(p);
+  assert.equal(p.semaines_observees, 60, 'de la première semaine connue à la référence');
+  assert.ok(p.semaines_observees >= 52, 'contrainte semaines_observees >= 52 de 116');
+});
+
+test('réglage Wikipedia : titres exacts des articles, aucune redirection connue', () => {
+  const sql = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'migrations', '116_growth_saisons.sql'), 'utf8');
+  const brut = sql.match(/'mie\.wikipedia_articles', '(\{[^']*(?:''[^']*)*\})'/)[1].replace(/''/g, "'");
+  const articles = JSON.parse(brut);
+  assert.equal(articles.semla, 'Semla (brioche)');
+  assert.equal(articles['sainte lucie'], 'Sainte-Lucie (fête)');
+  assert.equal(articles.fika, 'Fika (pause café)');
+  assert.equal(articles.midsommar, 'Midsummer');
+  assert.equal(articles.knackebrod, 'Pain croquant suédois');
+  assert.equal(articles.kraftskiva, 'Festin d\'écrevisses');
+  // Redirections ou homonymies relevées le 7/12 : leurs vues ne comptent pas l'article visé.
+  for (const t of ['Semla', 'Sainte-Lucie', 'Fika', 'Midsommar', 'Knäckebröd', 'Kräftskiva']) assert.ok(!Object.values(articles).includes(t), t);
+  assert.ok(Object.keys(articles).length <= 40);
+});
+
 const res = (cle, catalog_match, produit_nom = null, product_id = null) => [cle, { cle, type: 'produit', catalog_match, product_id, produit_nom, score: 1, resolu_par: 'regle' }];
+
+test('D3 : pic de profil proche, la montée ne remonte jamais avant la première tournée possible', () => {
+  // Contre-revue Growth du 7/12 : la montée remontait jusqu'à aujourd'hui, la dernière tournée tombait
+  // dans le passé et l'action disait « vendre le stock en place » pour un pic encore atteignable.
+  const jour = '2026-12-07';
+  const lundiRef = '2026-11-23';
+  const points = [];
+  for (let k = 155; k >= 0; k--) {
+    const d = cal.ajouterJoursIso(lundiRef, -7 * k);
+    const w = sai.semaineIso(d);
+    points.push({ periode_debut: d, valeur: w === 1 ? 700 : w === 52 || w === 51 || w === 50 ? 300 : 100 });
+  }
+  const profil = sai.profilSujet('pepparkakor', [{ source: 'wikipedia_vues', mesure: 'pages_vues', points }], lundiRef);
+  const out = sai.detecterSaisons({
+    jour, evenements: [], profils: new Map([['pepparkakor', profil]]),
+    resolutions: new Map([res('pepparkakor', 'oui', 'Pepparkakor', 'p-pk')]), reglages: sai.REGLAGES_SAISON_DEFAUT, verifieLe: 'x',
+  });
+  assert.equal(out.length, 1);
+  const s = out[0].signals.saison;
+  const plancher = cal.ajouterJoursIso(jour, sai.REGLAGES_SAISON_DEFAUT.delaiTourneeJours + 3);
+  assert.ok(s.date_debut >= plancher, `début ${s.date_debut} ≥ ${plancher}`);
+  assert.ok(s.derniere_tournee >= jour, `dernière tournée ${s.derniere_tournee} pas dans le passé`);
+  assert.doesNotMatch(out[0].signals.action_recommandee, /est passée/);
+  assert.equal(new Date(s.date_pic + 'T00:00:00Z').getUTCDay(), 1, 'pic un lundi');
+});
 
 test('D3 : fêtes dont la préparation a commencé, dates de stock et de tournée', () => {
   const jour = '2026-12-07';

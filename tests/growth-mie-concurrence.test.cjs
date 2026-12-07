@@ -107,6 +107,23 @@ test('D7 : nouveauté suédoise, absente ici et chez les concurrents, conservati
   assert.match(inconnue[0].signals.action_recommandee, /Durée de conservation à vérifier/);
 });
 
+test('D4 et D7 : un code-barres du catalogue vaut « déjà référencé », même sous un autre nom', () => {
+  // Contre-revue Growth du 7/12 : « Kalles Kaviar original » n'était pas reconnu comme « Kalles Kaviar 300 g ».
+  const obs = [O('a', 'concurrent', 'kalle kaviar original', { gtin: '7310130001234' }), O('b', 'concurrent', 'kalle kaviar original')];
+  const res = [R('kalle kaviar original', 'partiel')];
+  assert.equal(C.detecterConcurrence(entree(obs, res)).length, 1, 'sans EAN du catalogue : écart signalé');
+  const avecEan = e => ({ ...entree(obs, res), eansCatalogue: C.eansDuCatalogue([{ ean: e }, { ean: null }, { ean: 'abc' }]) });
+  assert.equal(C.detecterConcurrence(avecEan('7310130001234')).length, 0, 'même EAN-13');
+  assert.equal(C.detecterConcurrence(avecEan('07310130001234')).length, 0, 'GTIN-14 du même article (zéro de tête)');
+  assert.equal(C.detecterConcurrence(avecEan('7310130009999')).length, 1, 'autre article : écart maintenu');
+  const nouv = O('willys', 'enseigne_suedoise', 'daim hiver', { nouveaute: true, conservation_mois: 12, produit_sec: true, gtin: '7622300000017' });
+  const d7 = { ...entree([nouv], [R('daim hiver', 'non')]), eansCatalogue: C.eansDuCatalogue([{ ean: ' 7622300000017 ' }]) };
+  assert.equal(C.detecterConcurrence(d7).length, 0, 'nouveauté déjà au catalogue');
+  assert.equal(C.normaliserGtin('00000000'), null, 'que des zéros');
+  assert.equal(C.normaliserGtin('1234'), null, 'trop court');
+  assert.equal(C.normaliserGtin('00012345678905'), '12345678905');
+});
+
 test('D8 retiré : les écarts de prix relèvent de la veille (positionnement), jamais en double', () => {
   // Les cas de l'ancien D8 (médian, x,90, plancher de marge, seuil, coût inconnu,
   // promotion du jour) sont repris dans tests/growth-mie-veille.test.cjs.
