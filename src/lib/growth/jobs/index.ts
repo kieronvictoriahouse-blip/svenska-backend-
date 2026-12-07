@@ -6,6 +6,7 @@ import { TACHES_PIE } from './pie';
 import { TACHES_RET } from './ret';
 import { TACHES_PANIERS } from './paniers';
 import { TACHES_SEO } from './seo';
+import { TACHES_REDACTION } from './redaction';
 import { TACHES_MIE } from '../marche/taches';
 import { TACHES_VEILLE } from '../marche/veille/taches';
 import { TACHES_SUPPLY_EXEC } from '@/lib/supply/taches';
@@ -24,6 +25,7 @@ export const TACHES: Record<string, Tache> = {
   ...TACHES_RET,
   ...TACHES_PANIERS,
   ...TACHES_SEO,
+  ...TACHES_REDACTION,
   ...TACHES_MIE,
   ...TACHES_VEILLE,
   ...TACHES_SUPPLY_EXEC,
