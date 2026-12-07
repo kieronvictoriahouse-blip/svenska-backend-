@@ -112,6 +112,19 @@ test('N7 : un remboursement tardif réduit les recettes de SON mois, pas celles 
   assert.equal(provision, 868, 'le total ne change pas, seul le mois change');
 });
 
+test('N8 : un remboursement le 1/12 à 0 h 30 (heure de Paris) compte en décembre', async () => {
+  const { urssaf } = await executer({
+    maintenant: '2026-12-06T06:00:00Z',
+    payees: [
+      { id: 5, order_number: 'SD-0005', jour: '2026-11-20', total: 50, canal: 'web' },
+      { id: 6, order_number: 'SD-0006', jour: '2026-12-02', total: 30, canal: 'web' },
+    ],
+    remboursees: [{ id: 5, order_number: 'SD-0005', total: 50, refunded_amount: 10,
+      refunds: [{ date: '2026-11-30T23:30:00.000Z', amount: 10 }], status: 'paid', currency: 'EUR' }],
+  });
+  assert.deepEqual(urssaf, { '2026-11': -620, '2026-12': -248 });
+});
+
 test('N1 : remboursement total, au même mois : assiette nulle', async () => {
   const { provision } = await executer({
     maintenant: '2026-12-06T06:00:00Z',

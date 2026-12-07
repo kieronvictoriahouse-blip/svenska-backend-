@@ -261,7 +261,8 @@ const tresorerie: Tache = async (ctx) => {
       continue;
     }
     ajouter(mois(o.jour), (Number(r.total) || 0) + deja);
-    for (const x of hist) ajouter(mois(String(x.date).slice(0, 10)), -(Number(x.amount) || 0));
+    // Historique daté en UTC : le mois se lit à l'heure de Paris, comme le jour des commandes (contre-audit N8).
+    for (const x of hist) ajouter(mois(jourDe(String(x.date))), -(Number(x.amount) || 0));
   }
   const caMois = (m: string) => Math.max(0, versMinor(assiette.get(m) || 0));
   const precedent = mois(moisPrecedent(auj));
