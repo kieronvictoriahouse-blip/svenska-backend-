@@ -25,7 +25,7 @@ Module._load = function (name, parent, isMain) {
   return originalLoad.call(this, name, parent, isMain);
 };
 
-const { SyntheseConversionVue, urlSyntheseConversion } = require('../src/app/admin/paniers/SyntheseConversion.tsx');
+const { default: SyntheseConversion, SyntheseConversionVue, urlSyntheseConversion } = require('../src/app/admin/paniers/SyntheseConversion.tsx');
 const { default: PaniersEnCours } = require('../src/app/admin/paniers/page.tsx');
 const { lirePeriodeSynthese, synthetiserCommandes } = require('../src/lib/conversion/synthese-commandes.ts');
 const { synthetiserCohortePaniers } = require('../src/lib/conversion/cohorte-paniers.ts');
@@ -119,4 +119,12 @@ test('la page de paniers conserve le direct et ajoute un panneau indépendant', 
   assert.match(html, /aria-label="Période de la synthèse"/);
   assert.match(html, /aria-pressed="true">30 jours/);
   assert.match(html, /role="status">Chargement de la synthèse/);
+});
+
+test('le style du panneau sort tel quel au rendu serveur (pas d’écart à l’hydratation)', () => {
+  const html = renderToStaticMarkup(createElement(SyntheseConversion));
+  const style = html.match(/<style>([\s\S]*?)<\/style>/);
+  assert.ok(style, 'style du panneau présent');
+  assert.match(style[1], /\.pc-synthese dl > div/);
+  assert.doesNotMatch(style[1], /&gt;|&amp;|&lt;/);
 });
