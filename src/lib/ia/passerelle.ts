@@ -1,17 +1,18 @@
 import { donneesPersonnelles } from './confidentialite';
 import { coutReel, estimer, etatTarif, jetonsEntree, jetonsFactures } from './estimation';
-import { schemaAccepte, sortieConforme } from './schemas';
+import { schemaAccepte, schemaPourApi, sortieConforme, sortieMaxJetons } from './schemas';
 import type { DemandeIA, DependancesIA, MotifNonGenere, ResultatIA, Tarif } from './types';
 
 /* ═══════════════════════════════════════════════════════════════
    PASSERELLE IA COMMUNE — demanderIA()
 
    Ordre des contrôles, du moins cher au plus cher :
-     1. demande bien formée, schéma de sortie accepté ;
-     2. aucune donnée personnelle dans le texte envoyé ;
+     1. demande bien formée, schéma de sortie accepté (mots-clés connus) ;
+     2. aucune donnée personnelle dans le texte ni dans le schéma envoyés ;
      3. clé IA_ANTHROPIC_KEY présente ;
      4. modèle de la gamme, tarif présent et revérifié depuis 90 jours ;
-     5. taille de la demande, max_tokens borné ;
+     5. taille de la demande ; max_tokens borné, jamais sous la plus
+        longue réponse permise par le schéma (plus le raisonnement) ;
      6. réservation en base (passerelle active, Opus autorisé, arrêts,
         niveau du moteur, enveloppe de la machine et du total) ;
      7. appel unique, sans nouvelle tentative cachée ;
@@ -49,11 +50,16 @@ export async function demanderIA(d: DemandeIA, deps: DependancesIA): Promise<Res
     return refuser('demande_invalide', 'Gamme inconnue ou consigne vide');
   }
   if (!schemaAccepte(d.schema)) return refuser('schema_invalide', 'Schéma de sortie hors du sous-ensemble accepté');
+  /* Copie envoyée à l'API : sans les mots-clés qu'elle refuse (400).
+     Le schéma complet reste celui de la validation locale. */
+  const schemaApi = schemaPourApi(d.schema);
+  const schemaTexte = JSON.stringify(schemaApi);
   // Borne dure avant tout balayage du texte (≈ 200 000 jetons au plus, quel que soit le réglage).
-  if (d.systeme.length + d.consigne.length > 600_000) return refuser('demande_trop_longue', 'Demande de plus de 600 000 caractères');
+  if (d.systeme.length + d.consigne.length + schemaTexte.length > 600_000) return refuser('demande_trop_longue', 'Demande de plus de 600 000 caractères');
 
-  // 2. Données personnelles : seule la nature est journalisée.
-  const personnelles = donneesPersonnelles(`${d.systeme}\n${d.consigne}`);
+  // 2. Données personnelles : seule la nature est journalisée. Le schéma
+  //    part aussi chez le fournisseur (et y reste 24 h en cache) : il est lu aussi.
+  const personnelles = donneesPersonnelles(`${d.systeme}\n${d.consigne}\n${schemaTexte}`);
   if (personnelles.length) return refuser('donnee_personnelle', `Donnée personnelle détectée : ${personnelles.join(', ')}`);
 
   // 3. Clé.
@@ -76,8 +82,18 @@ export async function demanderIA(d: DemandeIA, deps: DependancesIA): Promise<Res
   const mt = (reglages['ia.max_tokens'] || {}) as { defaut?: number; plafond?: number; taches?: Record<string, number> };
   const plafond = nombre(mt.plafond, 16000);
   const voulu = d.max_tokens ?? mt.taches?.[d.tache] ?? nombre(mt.defaut, 2048);
-  const maxTokens = Math.floor(Math.min(Math.max(nombre(voulu, 2048), 1), plafond));
-  const entree = jetonsEntree(d);
+  /* Plancher tiré du schéma : la plus longue réponse conforme, plus une
+     réserve pour le raisonnement (compté dans max_tokens). Sans lui, un
+     article de 20 000 caractères sous 2 048 jetons finissait tronqué, et
+     facturé. Une sortie qui ne tient pas sous le plafond est refusée
+     avant tout appel. */
+  const besoin = sortieMaxJetons(d.schema);
+  const plancher = besoin === null ? 1 : besoin + nombre(reglages['ia.reserve_raisonnement'], 1024);
+  if (plancher > plafond) {
+    return refuser('sortie_trop_longue', `Sortie possible de ${plancher} jetons, plafond ${plafond}`, modele);
+  }
+  const maxTokens = Math.floor(Math.min(Math.max(nombre(voulu, 2048), plancher, 1), plafond));
+  const entree = jetonsEntree({ systeme: d.systeme, consigne: d.consigne, schema: schemaApi });
   if (entree > nombre(reglages['ia.entree_max_jetons'], 50000)) {
     return refuser('demande_trop_longue', `Demande estimée à ${entree} jetons`, modele);
   }
@@ -101,8 +117,11 @@ export async function demanderIA(d: DemandeIA, deps: DependancesIA): Promise<Res
   // 7. Appel unique.
   const debut = Date.now();
   const effort = reglages['ia.effort'];
-  const output_config: Record<string, unknown> = { format: { type: 'json_schema', schema: d.schema } };
+  const output_config: Record<string, unknown> = { format: { type: 'json_schema', schema: schemaApi } };
   if (effort === 'low' || effort === 'medium' || effort === 'high') output_config.effort = effort;
+  /* Délai borné à 10 minutes : en base, une réservation sans règlement
+     est soldée au maximum estimé après 15 minutes. */
+  const delai = Math.min(Math.max(nombre(reglages['ia.delai_ms'], 60000), 5000), 600_000);
   let reponse: any;
   try {
     reponse = await deps.client(cle).messages.create({
@@ -111,7 +130,7 @@ export async function demanderIA(d: DemandeIA, deps: DependancesIA): Promise<Res
       system: d.systeme,
       messages: [{ role: 'user', content: d.consigne }],
       output_config,
-    }, { timeout: nombre(reglages['ia.delai_ms'], 60000), maxRetries: 0 });
+    }, { timeout: delai, maxRetries: 0 });
   } catch (e: any) {
     /* Une erreur de l'API (statut HTTP) n'est pas facturée. Sans statut
        (délai, coupure réseau), la requête a pu être traitée : on compte

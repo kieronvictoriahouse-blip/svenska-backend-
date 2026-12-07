@@ -57,7 +57,7 @@ export type Tarif = {
 export type MotifNonGenere =
   // Refus avant toute réservation (aucun appel)
   | 'demande_invalide' | 'schema_invalide' | 'donnee_personnelle' | 'cle_absente' | 'modele_inconnu'
-  | 'tarif_absent' | 'tarif_invalide' | 'tarif_perime' | 'demande_trop_longue'
+  | 'tarif_absent' | 'tarif_invalide' | 'tarif_perime' | 'demande_trop_longue' | 'sortie_trop_longue'
   // Refus de la réservation (en base)
   | 'max_tokens_absent' | 'estimation_absente' | 'modele_invalide' | 'passerelle_inactive' | 'opus_non_autorise'
   | 'arret' | 'moteur_inconnu' | 'moteur_inactif' | 'niveau_insuffisant' | 'plafond_nul' | 'plafond_atteint'

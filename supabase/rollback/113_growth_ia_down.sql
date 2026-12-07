@@ -20,5 +20,6 @@ DROP TABLE IF EXISTS growth.ia_enveloppes;
 DROP FUNCTION IF EXISTS growth.ia_machine(text);
 DROP FUNCTION IF EXISTS growth.ia_mois(timestamptz);
 DELETE FROM growth.settings WHERE key IN ('ia.actif', 'ia.opus_autorise', 'ia.modeles', 'ia.tarifs', 'ia.max_tokens',
-  'ia.entree_max_jetons', 'ia.marge_prudence', 'ia.seuil_alerte', 'ia.tarif_validite_jours', 'ia.delai_ms', 'ia.effort');
+  'ia.entree_max_jetons', 'ia.marge_prudence', 'ia.seuil_alerte', 'ia.tarif_validite_jours', 'ia.delai_ms', 'ia.effort',
+  'ia.reserve_raisonnement');
 UPDATE growth.alerts SET resolved_at = now() WHERE source = 'ia' AND resolved_at IS NULL;

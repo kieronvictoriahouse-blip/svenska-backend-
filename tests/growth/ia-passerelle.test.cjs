@@ -7,7 +7,23 @@ const { chargerTs } = require('./charger-ts.cjs');
    règlement du coût réel. Aucun réseau, aucune base, aucune clé réelle. */
 
 const { demanderIA } = chargerTs('src/lib/ia/passerelle.ts');
-const { SCHEMA_SYNTHESE } = chargerTs('src/lib/ia/schemas.ts');
+const { SCHEMA_SYNTHESE, SCHEMA_BROUILLON, schemaPourApi, sortieMaxJetons } = chargerTs('src/lib/ia/schemas.ts');
+
+/* Mots-clés que la sortie structurée refuse (400 « Not supported ») :
+   aucun ne doit figurer dans le corps envoyé. */
+function motsClesRefuses(x, chemin = '$', out = []) {
+  if (Array.isArray(x)) x.forEach((v, i) => motsClesRefuses(v, `${chemin}[${i}]`, out));
+  else if (x && typeof x === 'object') {
+    for (const [k, v] of Object.entries(x)) {
+      if (['minLength', 'maxLength', 'minimum', 'maximum', 'multipleOf', 'maxItems', 'exclusiveMinimum', 'exclusiveMaximum', 'pattern', 'uniqueItems'].includes(k)) out.push(`${chemin}.${k}`);
+      if (k === 'minItems' && v > 1) out.push(`${chemin}.minItems=${v}`);
+      if (k === 'additionalProperties' && v !== false) out.push(`${chemin}.additionalProperties`);
+      motsClesRefuses(v, `${chemin}.${k}`, out);
+    }
+  }
+  return out;
+}
+const SCHEMA_COURT = { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } };
 
 const MAINTENANT = new Date('2026-12-07T03:00:00Z');
 const REGLAGES = {
@@ -60,8 +76,11 @@ test('succès : un seul appel au client officiel, bornes transmises, sortie vali
   assert.equal(s.appels.length, 1);
   const { corps, options } = s.appels[0];
   assert.equal(corps.model, 'claude-haiku-5-5');
-  assert.equal(corps.max_tokens, 1000);
-  assert.deepEqual(corps.output_config, { format: { type: 'json_schema', schema: SCHEMA_SYNTHESE }, effort: 'low' });
+  assert.equal(corps.max_tokens, sortieMaxJetons(SCHEMA_SYNTHESE) + 1024, 'plancher du schéma (10 points de 400 caractères) + raisonnement, au-dessus du défaut 1000');
+  assert.deepEqual(corps.output_config, { format: { type: 'json_schema', schema: schemaPourApi(SCHEMA_SYNTHESE) }, effort: 'low' });
+  assert.deepEqual(motsClesRefuses(corps), [], 'aucun mot-clé refusé par l’API dans le corps envoyé');
+  assert.match(corps.output_config.format.schema.properties.points.description, /Au plus 10 éléments/, 'bornes redites en clair');
+  assert.match(corps.output_config.format.schema.properties.points.items.description, /Entre 3 et 400 caractères/);
   assert.deepEqual(corps.messages, [{ role: 'user', content: demande().consigne }]);
   assert.deepEqual(options, { timeout: 30000, maxRetries: 0 });
   assert.equal(s.reservations.length, 1);
@@ -123,13 +142,55 @@ test('réservation refusée en base : le motif remonte tel quel, aucun appel', a
 });
 
 test('max_tokens : surcharge de la tâche, demande explicite, plafond absolu', async () => {
-  let m = monter({ reponse: reponseOk() });
-  await demanderIA(demande({ tache: 'blg.article' }), m.deps);
+  const court = reponseOk('{"ok": true}');
+  let m = monter({ reponse: court });
+  await demanderIA(demande({ tache: 'blg.article', schema: SCHEMA_COURT }), m.deps);
   assert.equal(m.s.appels[0].corps.max_tokens, 3000);
-  m = monter({ reponse: reponseOk() });
-  await demanderIA(demande({ max_tokens: 50_000 }), m.deps);
+  m = monter({ reponse: court });
+  await demanderIA(demande({ max_tokens: 50_000, schema: SCHEMA_COURT }), m.deps);
   assert.equal(m.s.appels[0].corps.max_tokens, 4000, 'jamais au-dessus du plafond');
   assert.equal(m.s.reservations[0].max_tokens, 4000);
+  m = monter({ reponse: court });
+  await demanderIA(demande({ max_tokens: 10, schema: SCHEMA_COURT }), m.deps);
+  assert.equal(m.s.appels[0].corps.max_tokens, sortieMaxJetons(SCHEMA_COURT) + 1024, 'jamais sous le plancher du schéma');
+});
+
+test('sortie longue : plancher tiré du schéma ; au-delà du plafond, refus avant tout appel', async () => {
+  // Un article de 20 000 caractères ne tient pas sous un plafond de 4 000 jetons : refusé, rien de facturé.
+  let m = monter({ reponse: reponseOk() });
+  let r = await demanderIA(demande({ schema: SCHEMA_BROUILLON, tache: 'blg.article' }), m.deps);
+  assert.equal(r.motif, 'sortie_trop_longue');
+  assert.equal(m.s.clients, 0);
+  assert.equal(m.s.reservations.length, 0);
+  // Sous le plafond de production (16 000) : max_tokens relevé au plancher, la réservation en tient compte.
+  const reglages = { ...REGLAGES, 'ia.max_tokens': { defaut: 2048, plafond: 16000 } };
+  const texte = JSON.stringify({ titre: 'Kanelbullar', corps: 'Un texte assez long pour passer.', langue: 'FR' });
+  m = monter({ reglages, reponse: reponseOk(texte) });
+  r = await demanderIA(demande({ schema: SCHEMA_BROUILLON }), m.deps);
+  assert.equal(r.statut, 'genere', JSON.stringify(r));
+  assert.equal(m.s.appels[0].corps.max_tokens, sortieMaxJetons(SCHEMA_BROUILLON) + 1024);
+  assert.ok(m.s.appels[0].corps.max_tokens > 10_000);
+  assert.equal(m.s.reservations[0].max_tokens, m.s.appels[0].corps.max_tokens);
+  assert.deepEqual(motsClesRefuses(m.s.appels[0].corps), []);
+  assert.equal(r.sortie.langue, 'fr', 'casse d’une énumération ramenée à la valeur permise');
+  // Schéma sans borne : pas de plancher, le défaut s'applique.
+  m = monter({ reglages, reponse: reponseOk('{"t": "x"}') });
+  await demanderIA(demande({ schema: { type: 'object', additionalProperties: false, required: ['t'], properties: { t: { type: 'string' } } } }), m.deps);
+  assert.equal(m.s.appels[0].corps.max_tokens, 2048);
+});
+
+test('schéma : mot-clé inconnu refusé, donnée personnelle dans le schéma refusée, délai borné à 10 minutes', async () => {
+  let m = monter({ reponse: reponseOk() });
+  let r = await demanderIA(demande({ schema: { type: 'object', additionalProperties: false, properties: { a: { type: 'string', pattern: '^x' } } } }), m.deps);
+  assert.equal(r.motif, 'schema_invalide', 'un mot-clé ni envoyé ni vérifié serait ignoré en silence');
+  r = await demanderIA(demande({ schema: { ...SCHEMA_COURT, description: 'Réponse à transmettre à jeanne.dupont@example.com' } }), m.deps);
+  assert.equal(r.motif, 'donnee_personnelle', 'le schéma part aussi chez le fournisseur');
+  assert.equal(m.s.clients, 0);
+  for (const [delai, attendu] of [[3_600_000, 600_000], [10, 5000], [30_000, 30_000]]) {
+    m = monter({ reglages: { ...REGLAGES, 'ia.delai_ms': delai }, reponse: reponseOk('{"ok": true}') });
+    await demanderIA(demande({ schema: SCHEMA_COURT }), m.deps);
+    assert.equal(m.s.appels[0].options.timeout, attendu);
+  }
 });
 
 test('après appel : refus du modèle, sortie tronquée, sortie non conforme → non généré, coût réel quand même réglé', async () => {

@@ -344,11 +344,12 @@ INSERT INTO growth.settings (boutique_id, key, value, comment) VALUES
      "claude-opus-5-5": {"entree_usd_par_mtok": 4, "sortie_usd_par_mtok": 20, "verifie_le": "2026-12-07", "source": "référence Claude API (Opus 5.5)"}
    }', 'Prix en dollars par million de jetons ; à revérifier sur la page des tarifs Anthropic à l''activation'),
   ('sc', 'ia.max_tokens', '{"defaut": 2048, "plafond": 16000, "taches": {}}',
-   'Jetons de sortie au plus par tâche (défaut, plafond absolu, surcharges par tâche)'),
+   'Jetons de sortie au plus par tâche (défaut, plafond absolu, surcharges par tâche) ; jamais sous la plus longue réponse permise par le schéma'),
+  ('sc', 'ia.reserve_raisonnement', '1024', 'Jetons ajoutés au plancher tiré du schéma : le raisonnement compte dans max_tokens'),
   ('sc', 'ia.entree_max_jetons', '50000', 'Taille maximale d''une demande (au-delà, le tarif Haiku change de palier)'),
   ('sc', 'ia.marge_prudence', '0.2', 'Marge ajoutée à l''estimation avant chaque appel'),
   ('sc', 'ia.seuil_alerte', '0.8', 'Part de l''enveloppe qui déclenche l''alerte (arrêt dur à 100 %)'),
   ('sc', 'ia.tarif_validite_jours', '90', 'Un tarif non revérifié depuis ce nombre de jours bloque les appels du modèle'),
-  ('sc', 'ia.delai_ms', '60000', 'Délai maximal d''un appel avant abandon'),
+  ('sc', 'ia.delai_ms', '60000', 'Délai maximal d''un appel avant abandon (borné entre 5 s et 10 min par la passerelle)'),
   ('sc', 'ia.effort', '"low"', 'Effort de raisonnement demandé (low, medium, high) ; null = valeur du modèle')
 ON CONFLICT DO NOTHING;
