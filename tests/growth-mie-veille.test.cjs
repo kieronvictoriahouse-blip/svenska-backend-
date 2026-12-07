@@ -424,7 +424,17 @@ test('rapport : synthèse chiffrée, tableaux, précautions, cellules neutralis�
   assert.match(texte, /exemple-bonbons\.fr/);
   assert.match(texte, /Aucun prix n’est modifié automatiquement/);
   assert.match(texte, /L122-1/);
-  const enorme = RA.construireRapport({ semaine: '2026-11-30', au: '2026-12-06', jourPositions: JOUR, positions: Array(4000).fill(positions[1]),
+  // Origine de la marge dans les tableaux : coût d'achat ici, distincte de la C06 estimée.
+  assert.match(texte, /\| Daim \/ 460 g \|.*\(estimée coût d’achat\)/);
+  assert.match(texte, /\| Kex \|.*\(estimée coût d’achat\)/, 'baisses : marge après, avec son origine');
+  assert.match(texte, /temps du titulaire non compté/);
+  const c06 = { economie: new Map([['p1', { unites: 30, lignes_c06: 6, lignes_realisees: 2, recette_minor: 10000, contribution_minor: 3000 }]]) };
+  const estC06 = RA.construireRapport({ semaine: '2026-11-30', au: '2026-12-06', jourPositions: JOUR, evenements: [], candidats: [], sources: [], cibles: [],
+    transmis: { supply: 0, marketing: 0 }, genereLe: '2026-12-07T06:00:00.000Z',
+    positions: [pos({ nom: 'Daim', p: { prix: 4.9, prix_base: 4.9, cout: 2 }, r: releves, e: c06 })] });
+  assert.equal(estC06.contenu.synthese.marge_estimee_c06, 1);
+  assert.match(estC06.texte, /1 en marge C06 estimée/);
+  const enorme =RA.construireRapport({ semaine: '2026-11-30', au: '2026-12-06', jourPositions: JOUR, positions: Array(4000).fill(positions[1]),
     evenements: [], candidats: [], sources: [], cibles: Array(4000).fill({ competitor_code: 'x', url: 'https://x.example/' + 'a'.repeat(100), dernier_statut: 'erreur', dernier_message: 'b'.repeat(200) }),
     transmis: { supply: 0, marketing: 0 }, genereLe: '2026-12-07T06:00:00.000Z' });
   assert.ok(enorme.texte.length <= 60_000, 'contrainte de la table : 60 000 caractères');

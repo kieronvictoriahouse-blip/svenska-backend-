@@ -54,6 +54,9 @@ const pct = (x: number | null | undefined) => (x === null || x === undefined ? '
 const cellule = (s: unknown) => String(s ?? '—').replace(/\|/g, '/').replace(/[\r\n]+/g, ' ').slice(0, 120);
 const jourFr = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
 const BASES: Record<string, string> = { prix_livre: 'prix livré', prix_article: 'prix article', prix_au_kilo: 'prix au kilo', aucune: '—' };
+const ORIGINES_MARGE: Record<Position['marge_source'], string> = {
+  reelle_c06: 'réelle', estimee_c06: 'estimée C06', estimee_cout_achat: 'estimée coût d’achat', inconnue: 'coût inconnu',
+};
 const EVENEMENTS: Record<string, string> = {
   debut_promotion: 'Promotions lancées', fin_promotion: 'Promotions terminées', changement_prix: 'Changements de prix',
   rupture: 'Ruptures', retour_stock: 'Retours en stock', nouvelle_reference: 'Nouvelles références',
@@ -114,7 +117,7 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
     'Effets calculés à volume constant (unités vendues en ligne sur 90 jours) : une hausse fait perdre des ventes, une baisse en fait gagner ; le seuil de volume indiqué est le point où la décision ne rapporte plus rien.',
     'Aucun prix n’est modifié automatiquement : chaque proposition attend la décision du titulaire.',
     'Une promotion temporaire d’un concurrent ne justifie jamais une baisse : les baisses sont calculées sur les prix habituels.',
-    'Marge « réelle » = taux de contribution C06 (Supply) des lignes vendues, toutes constatées ; « estimée (C06) » = même taux quand une partie des coûts est estimée (coût moyen, forfaits) ; « estimée » = prix − coût d’achat de la fiche, sans port ni frais.',
+    'Marge « réelle » = taux de contribution C06 (Supply) des lignes vendues, toutes constatées ; « estimée C06 » = même taux quand une partie des coûts est estimée (coût moyen, forfaits, répartition comptable, hypothèses provisoires à confirmer : temps du titulaire non compté, aucun autre coût variable), ce qui peut la rendre optimiste ; « estimée coût d’achat » = prix − coût d’achat de la fiche, sans port ni frais.',
     'Publicité comparative (art. L122-1 du Code de la consommation) : vérifier les relevés et la formulation avant toute mention publique d’un prix concurrent.',
   ];
   if (e.livraisons) precautions.push('Frais de livraison : dernier tarif relevé chez chaque concurrent ; une opération ponctuelle de sa part peut l’avoir changé depuis.');
@@ -148,14 +151,14 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
   md.push('### Hausses possibles', '');
   md.push(tableau(['Produit', 'Prix', 'Proposé', 'Base', 'Écart au médian', 'Marge', 'Ventes 90 j', 'Effet 90 j', 'Volume perdable'],
     hausses.slice(0, LIGNES_MAX).map(x => [x.nom, eur(x.notre_prix_eur), eur(x.prix_propose_eur), BASES[x.base_comparaison], pct(x.ecart_median_pct),
-      x.marge_unitaire_eur === null ? '—' : `${eur(x.marge_unitaire_eur)} (${x.marge_source === 'reelle_c06' ? 'réelle' : 'estimée'})`,
+      x.marge_unitaire_eur === null ? '—' : `${eur(x.marge_unitaire_eur)} (${ORIGINES_MARGE[x.marge_source]})`,
       x.unites_90j, signe(x.effet_90j_eur), x.seuil_volume_pct === null ? '—' : `${x.seuil_volume_pct.toLocaleString('fr-FR')} %`])));
   if (hausses.length > LIGNES_MAX) md.push(`_… et ${hausses.length - LIGNES_MAX} autres dans l’écran Veille._`, '');
   md.push('### Baisses défendables', '');
   md.push(tableau(['Produit', 'Prix', 'Proposé', 'Base', 'Écart au médian habituel', 'Marge après', 'Ventes 90 j', 'Effet 90 j', 'Volume à gagner'],
     baisses.slice(0, LIGNES_MAX).map(x => [x.nom, eur(x.notre_prix_eur), eur(x.prix_propose_eur), BASES[x.base_comparaison],
       (x.details as any)?.median_habituel ? pct(Math.round((x.notre_prix_eur / (x.details as any).median_habituel - 1) * 1000) / 10) : pct(x.ecart_median_pct),
-      eur((x.details as any)?.marge_apres_eur ?? null), x.unites_90j, signe(x.effet_90j_eur),
+      (x.details as any)?.marge_apres_eur == null ? '—' : `${eur((x.details as any).marge_apres_eur)} (${ORIGINES_MARGE[x.marge_source]})`, x.unites_90j, signe(x.effet_90j_eur),
       x.seuil_volume_pct === null ? '—' : `+${x.seuil_volume_pct.toLocaleString('fr-FR')} %`])));
   md.push('### Plus chers que le marché, sans baisse possible', '');
   md.push(tableau(['Produit', 'Prix', 'Base', 'Écart au médian', 'Motif'],

@@ -105,8 +105,9 @@ type Calcule = { position: Position; opportunites: NouvelleOpportunite[] };
 /**
  * Marge unitaire au prix actuel : contribution C06 de Supply si assez de lignes
  * calculables (« réelle » seulement si toutes sont constatées, sinon « estimée »),
- * sinon prix − coût d'achat. La C06 compte transport, frais de paiement,
- * cotisations et forfaits : elle est plus basse, donc plus prudente, que prix − coût.
+ * sinon prix − coût d'achat. Comparée à prix − coût, la C06 compte en plus transport,
+ * frais de paiement, cotisations et forfaits ; mais ses hypothèses provisoires (temps
+ * du titulaire non compté, aucun autre coût variable) peuvent la rendre optimiste.
  */
 export function margeProduit(p: ProduitVeille, eco: EconomieProduit | undefined, r: ReglagesVeille) {
   if (eco && eco.lignes_c06 >= r.c06LignesMin && eco.recette_minor > 0) {
