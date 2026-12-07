@@ -193,6 +193,7 @@ DECLARE
   brut_somme numeric := 0;
   brut_ok boolean := true;
   cycle boolean := false;
+  absent boolean := false;
   seul_prix numeric;
   seul_motif text;
 BEGIN
@@ -221,6 +222,7 @@ BEGIN
     IF NOT FOUND THEN
       net_ok := false;
       brut_ok := false;
+      absent := true;
       motif_net := coalesce(motif_net, 'composant_absent');
       seul_prix := NULL;
       seul_motif := 'composant_absent';
@@ -280,7 +282,10 @@ BEGIN
     poids_brut_g := round(brut_somme, 1);
     poids_brut_origine := 'composition';
   END IF;
-  IF nb >= 2 THEN
+  -- Un composant supprimé passe avant « lot hétérogène » : c'est la composition à corriger.
+  IF absent THEN
+    prix_unitaire_motif := 'composant_absent';
+  ELSIF nb >= 2 THEN
     prix_unitaire_motif := 'lot_heterogene';
   ELSIF quantite_nette IS NOT NULL AND seul_prix IS NOT NULL THEN
     quantite_prix_unitaire := round(seul_prix, 1);

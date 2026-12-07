@@ -169,6 +169,12 @@ test('lot : composant approximatif, absent, unités mêlées, tag box sans compo
   assert.equal((await etat(absent)).net, 100);
   await db.query('DELETE FROM public.products WHERE id = $1', [E]);
   assert.deepEqual(await etat(absent), { net: null, unite: null, origine: null, pu: null, motif: 'composant_absent', brut: null, brutOrigine: null, weight: null });
+  const F = await produit('Éphémère 2', '30 g');
+  const mixteAbsent = await produit('Box éphémère', null, { lot: [[A, 1], [F, 1]] });
+  assert.equal((await etat(mixteAbsent)).motif, 'lot_heterogene');
+  await db.query('DELETE FROM public.products WHERE id = $1', [F]);
+  assert.deepEqual(await etat(mixteAbsent), { net: null, unite: null, origine: null, pu: null, motif: 'composant_absent', brut: null, brutOrigine: null, weight: null },
+    'lot de produits différents : un composant supprimé passe avant « lot hétérogène »');
   const melange = await produit('Fika', null, { lot: [[A, 1], [J, 1]] });
   assert.deepEqual(await etat(melange), { net: null, unite: null, origine: null, pu: null, motif: 'lot_heterogene', brut: 440, brutOrigine: 'composition', weight: null },
     'grammes et millilitres : pas de total net ; le brut les additionne');
