@@ -29,6 +29,15 @@
    Faux positifs connus, acceptés (refus, donc sans fuite) : un nombre nu
    de 10 chiffres commençant par 3 ou 4 (référence d'article, montant en
    centimes), un code en majuscules de forme IBAN (PO20261207123456).
+
+   Contre-audit Conversion du 8/12 (N1) : adresses e-mail détournées.
+   Refusées aussi : espaces autour de « @ » et d'un point précédé d'un
+   espace (info @ firma . se), « @ », « at », « snabel-a », « arobase »
+   entre crochets, parenthèses ou accolades, « dot », « punkt », « point »
+   ou « . » entre crochets (info [at] firma (dot) se). Le mot « at » seul,
+   sans crochets, n'est pas lu (trop courant en anglais), ni un point
+   suivi d'un espace sans espace avant (fin de phrase : « 25 kr @ butik. Se mer »).
+   Jamais de retour à la ligne dans une adresse.
    ═══════════════════════════════════════════════════════════════ */
 
 export type DonneePersonnelle = 'email' | 'telephone' | 'iban' | 'carte' | 'identifiant';
@@ -36,6 +45,29 @@ export type DonneePersonnelle = 'email' | 'telephone' | 'iban' | 'carte' | 'iden
 /* Quantificateurs bornés : sans borne, une longue suite de lettres sans « @ »
    faisait un balayage quadratique (98 s pour 160 000 caractères en test). */
 const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/;
+// Adresses détournées (N1) : espaces bornés, sans retour à la ligne ; mots entre crochets seulement.
+const ESP = '[^\\S\\r\\n]{0,3}';
+const OUVRE = '[\\[({]';
+const FERME = '[\\])}]';
+const AROBASE_DETOURNEE = `(?:${ESP}@${ESP}|${ESP}${OUVRE}${ESP}(?:at|@|snabel-?a|arobase)${ESP}${FERME}${ESP})`;
+const POINT_DETOURNE = `(?:\\.|[^\\S\\r\\n]{1,3}\\.${ESP}|${ESP}${OUVRE}${ESP}(?:dot|punkt|point|\\.)${ESP}${FERME}${ESP})`;
+/* Recherche ancrée sur l'arobase (ou son mot entre crochets) : le texte sans
+   arobase ne coûte rien de plus, et chaque arobase n'est suivie que d'un
+   domaine borné (lecture collante, jamais un balayage de tout le texte). */
+const AROBASES = new RegExp(AROBASE_DETOURNEE, 'gi');
+const CAR_LOCAL = /[A-Za-z0-9._%+-]/;
+const DOMAINE = new RegExp(`[A-Za-z0-9-]{1,63}(?:${POINT_DETOURNE}[A-Za-z0-9-]{1,63}){0,8}${POINT_DETOURNE}[A-Za-z]{2,24}`, 'iy');
+
+function emailDetourne(t: string): boolean {
+  AROBASES.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = AROBASES.exec(t)) !== null) {
+    if (m.index === 0 || !CAR_LOCAL.test(t[m.index - 1])) continue;
+    DOMAINE.lastIndex = m.index + m[0].length;
+    if (DOMAINE.test(t)) return true;
+  }
+  return false;
+}
 
 // Espaces permis dans un numéro : espace, espace insécable, espace fine. Jamais un retour à la ligne.
 const SEP = '[ \\u00A0\\u202F]';
@@ -166,7 +198,7 @@ function telephone(brut: string): boolean {
 export function donneesPersonnelles(texte: string): DonneePersonnelle[] {
   const t = String(texte || '');
   const out: DonneePersonnelle[] = [];
-  if (EMAIL.test(t)) out.push('email');
+  if (EMAIL.test(t) || emailDetourne(t)) out.push('email');
   if (telephone(t)) out.push('telephone');
   if ((t.match(IBAN) || []).some(estIban)) out.push('iban');
   if ((t.match(CARTE) || []).some(m => { const n = chiffres(m); return /^[2-6]/.test(n) && luhn(n); })) out.push('carte');
