@@ -157,16 +157,13 @@ function choisirSource(sources: SourcePie[], filtre: string | null): SourcePie |
     || a.fournisseur_id.localeCompare(b.fournisseur_id))[0];
 }
 
-export function analyser(d: DonneesPie, r: ReglagesPie, opts: { budget?: number | null; fournisseur?: string | null } = {}): ResultatPie {
-  const auj = d.aujourdhui;
-  const budget = opts.budget !== undefined ? opts.budget : r.budgetTournee;
-  const filtreFournisseur = opts.fournisseur || null;
-  const categories: Record<string, CategoriePie> = {};
-  for (const c of d.categories) categories[c.id] = c;
-  const fournisseurs: Record<string, FournisseurPie> = {};
-  for (const f of d.fournisseurs) fournisseurs[f.id] = f;
-
-  // ── Mouvements par produit ───────────────────────────────────
+/**
+ * Entrées (réceptions, ajustements d'inventaire positifs), sorties
+ * (ajustements négatifs) et ventes (box développées) par produit et par
+ * jour. Base unique du rejeu de stock : PIE et Supply (S01/S02) lisent
+ * la même construction.
+ */
+export function mouvementsParProduit(d: Pick<DonneesPie, 'receptions' | 'ajustements' | 'commandes' | 'compositions'>): Record<string, Mouvements> {
   const mvt: Record<string, Mouvements> = {};
   const m = (id: string) => mvt[id] || (mvt[id] = { entrees: {}, sorties: {}, ventes: {} });
   const ajoute = (bac: Record<string, number>, j: string, q: number) => { bac[j] = (bac[j] || 0) + q; };
@@ -181,11 +178,29 @@ export function analyser(d: DonneesPie, r: ReglagesPie, opts: { budget?: number 
     if (a.delta > 0) ajoute(m(a.product_id).entrees, a.jour, a.delta);
     else ajoute(m(a.product_id).sorties, a.jour, -a.delta);
   }
+  for (const o of d.commandes) {
+    for (const l of developper(o.lignes || [], d.compositions)) {
+      if (l.qty > 0) ajoute(m(l.product_id).ventes, o.jour, l.qty);
+    }
+  }
+  return mvt;
+}
+
+export function analyser(d: DonneesPie, r: ReglagesPie, opts: { budget?: number | null; fournisseur?: string | null } = {}): ResultatPie {
+  const auj = d.aujourdhui;
+  const budget = opts.budget !== undefined ? opts.budget : r.budgetTournee;
+  const filtreFournisseur = opts.fournisseur || null;
+  const categories: Record<string, CategoriePie> = {};
+  for (const c of d.categories) categories[c.id] = c;
+  const fournisseurs: Record<string, FournisseurPie> = {};
+  for (const f of d.fournisseurs) fournisseurs[f.id] = f;
+
+  // ── Mouvements par produit ───────────────────────────────────
+  const mvt = mouvementsParProduit(d);
   // Acheteurs par produit (réachat), sur les produits développés.
   const achatsParClient: Record<string, Record<string, number>> = {};
   for (const o of d.commandes) {
     for (const l of developper(o.lignes || [], d.compositions)) {
-      if (l.qty > 0) ajoute(m(l.product_id).ventes, o.jour, l.qty);
       if (o.client && l.qty > 0) {
         const c = achatsParClient[l.product_id] || (achatsParClient[l.product_id] = {});
         c[o.client] = (c[o.client] || 0) + 1;

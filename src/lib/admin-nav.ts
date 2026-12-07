@@ -170,6 +170,9 @@ export const NAV: NavGroup[] = [
       { href: '/admin/croissance/reglages', icon: 'admin_panel_settings',
         label: { fr: 'Réglages', en: 'Settings', sv: 'Inställningar' },
         desc: { fr: 'Politiques, budgets, arrêts', en: 'Policies, budgets, stops', sv: 'Policyer, budgetar, stopp' } },
+      { href: '/admin/supply', icon: 'account_balance',
+        label: { fr: 'Supply & Finance', en: 'Supply & Finance', sv: 'Inköp & ekonomi' },
+        desc: { fr: 'Trésorerie, anomalies, achats, tournée', en: 'Cash, anomalies, purchasing, trips', sv: 'Likviditet, avvikelser, inköp, resor' } },
     ],
   },
   {

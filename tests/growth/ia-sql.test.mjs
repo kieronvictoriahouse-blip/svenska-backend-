@@ -8,6 +8,9 @@ import { base, racine } from './base-pglite.mjs';
    d'autonomie tenue en SQL, journal figé, droits, retour arrière. */
 
 let db = await base();
+// 106 (Supply) enregistre le moteur SUP désactivé au niveau 1 : la passerelle refuse alors ses appels
+// (moteur_inactif, puis niveau_insuffisant). Les tests d'enveloppes le supposent en service au niveau 2.
+await db.query(`UPDATE growth.engines SET enabled = true, level = 2, max_level = greatest(max_level, 2) WHERE boutique_id = 'sc' AND code = 'SUP'`);
 const q = async (sql, params) => (await db.query(sql, params)).rows;
 const un = async (sql, params) => (await q(sql, params))[0];
 const reglage = (key, value) => db.query(

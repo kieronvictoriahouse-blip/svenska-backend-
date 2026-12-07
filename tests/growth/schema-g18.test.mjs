@@ -187,6 +187,9 @@ test('MIE veille concurrentielle : schéma, garde-fous, événements, contrats, 
                                                FROM growth.mie_veille_economie_v1('sc', 90) ORDER BY product_id`)).rows;
     assert.deepEqual(await lire(), [{ product_id: PA, u: '3', l: 0, r: '0', c: '0' }], 'web, payées, 90 jours ; caisse, annulée, ancienne et hors catalogue exclues');
     // Vue Supply simulée avec les colonnes du contrat v1 (supply.economie_lignes).
+    // Si les migrations Supply (300+) sont chargées par la base, le vrai schéma est mis de côté le temps du test.
+    const supplyReel = (await valeur(db, `SELECT to_regnamespace('supply') IS NOT NULL AS ok`)).ok;
+    if (supplyReel) await db.exec(`ALTER SCHEMA supply RENAME TO supply_reel_test`);
     await db.exec(`CREATE SCHEMA supply;
       CREATE VIEW supply.v_product_economics_v1 AS
       SELECT * FROM (VALUES
@@ -201,6 +204,7 @@ test('MIE veille concurrentielle : schéma, garde-fous, événements, contrats, 
     assert.deepEqual(await lire(), attendu, 'lignes réalisées web seulement ; produit vendu sans commande web gardé');
     await db.exec(`DROP SCHEMA supply CASCADE`);
     assert.equal((await lire()).length, 1, 'retour au calcul sans Supply');
+    if (supplyReel) await db.exec(`ALTER SCHEMA supply_reel_test RENAME TO supply`);
   });
 
   await t.test('contrats : rupture → M7 (Supply), arguments → marketing (Growth), prix nulle part', async () => {
