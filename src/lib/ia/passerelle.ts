@@ -11,7 +11,7 @@ import type { DemandeIA, DependancesIA, GammeModele, MotifNonGenere, ResultatAve
      1. demande bien formée, schéma de sortie accepté (mots-clés connus,
         chaque texte borné par maxLength ou enum, chaque liste par maxItems) ;
      2. aucune donnée personnelle dans le texte ni dans le schéma envoyés ;
-     3. clé IA_ANTHROPIC_KEY présente ;
+     3. clé présente (IA_ANTHROPIC_KEY, sinon ANTHROPIC_API_KEY) ;
      4. gamme ramenée au moins cher permis (ia.gamme_max, ia.gammes_taches),
         modèle de la gamme, tarif présent et revérifié depuis 90 jours ;
      5. cache : une demande identique déjà servie relit sa sortie validée,
@@ -41,6 +41,23 @@ const RANG: Record<GammeModele, number> = { haiku: 0, sonnet: 1, opus: 2 };
 const estGamme = (g: unknown): g is GammeModele => typeof g === 'string' && g in RANG;
 
 const nombre = (v: unknown, repli: number) => (typeof v === 'number' && Number.isFinite(v) ? v : repli);
+
+/* Variables lues, dans l'ordre : la clé dédiée si le titulaire la pose un
+   jour, sinon la clé Anthropic déjà présente dans Vercel (posée le 19/04
+   pour l'import de produits). Le plafond reste celui de la base
+   (ia_reserver), quelle que soit la clé. Seul le NOM sort d'ici vers un
+   écran ou un journal, jamais la valeur. */
+export const VARIABLES_CLE = ['IA_ANTHROPIC_KEY', 'ANTHROPIC_API_KEY'] as const;
+export type VariableCle = typeof VARIABLES_CLE[number];
+
+/** Première variable non vide (espaces retirés), ou null. */
+export function cleIA(env: Record<string, string | undefined>): { nom: VariableCle; valeur: string } | null {
+  for (const nom of VARIABLES_CLE) {
+    const valeur = String(env[nom] ?? '').trim();
+    if (valeur) return { nom, valeur };
+  }
+  return null;
+}
 
 /** Demandes identiques en cours dans cette instance : une seule part chez le fournisseur. */
 const EN_COURS = new Map<string, Promise<ResultatIA>>();
@@ -98,8 +115,8 @@ export async function demanderIA(d: DemandeIA, deps: DependancesIA): Promise<Res
   if (personnelles.length) return refuser('donnee_personnelle', `Donnée personnelle détectée : ${personnelles.join(', ')}`);
 
   // 3. Clé.
-  const cle = String(env.IA_ANTHROPIC_KEY || '').trim();
-  if (!cle) return refuser('cle_absente', 'IA_ANTHROPIC_KEY absente : passerelle non configurée');
+  const cle = cleIA(env)?.valeur ?? '';
+  if (!cle) return refuser('cle_absente', 'Aucune clé Anthropic (IA_ANTHROPIC_KEY ni ANTHROPIC_API_KEY) : passerelle non configurée');
 
   // 4. Réglages, gamme, modèle et tarif.
   let reglages: Record<string, unknown>;
