@@ -49,15 +49,17 @@ export async function chargerProduitsSeo(boutique: string): Promise<ProduitBouti
     .eq('boutique_id', boutique).order('id').range(de, a), 'produits');
 }
 
-/** Contribution réelle des ventes web réalisées sur 90 jours, tenue par Supply (C06) :
-    la même lecture que la veille MIE (growth.mie_veille_economie_v1), sommée sur les produits. */
+/** Contribution des ventes web à marge calculable (réelle ou estimée) sur 90 jours, tenue par
+    Supply (C06) : growth.mie_veille_economie_v2 (121), sommée sur les produits, avec le nombre
+    de lignes réellement constatées pour afficher « estimée » tant qu'elles ne le sont pas toutes. */
 export async function chargerContribution(boutique: string): Promise<ContributionSupply> {
-  const lignes = await toutLire<any>((de, a) => (growthDb().rpc('mie_veille_economie_v1', { p_boutique: boutique, p_jours: 90 }) as any).range(de, a), 'économie supply');
+  const lignes = await toutLire<any>((de, a) => (growthDb().rpc('mie_veille_economie_v2', { p_boutique: boutique, p_jours: 90 }) as any).range(de, a), 'économie supply');
   return lignes.reduce((s: ContributionSupply, l: any) => ({
     lignes: s.lignes + (Number(l.lignes_c06) || 0),
+    lignes_realisees: (s.lignes_realisees || 0) + (Number(l.lignes_realisees) || 0),
     recette_minor: s.recette_minor + (Number(l.recette_minor) || 0),
     contribution_minor: s.contribution_minor + (Number(l.contribution_minor) || 0),
-  }), { lignes: 0, recette_minor: 0, contribution_minor: 0 });
+  }), { lignes: 0, lignes_realisees: 0, recette_minor: 0, contribution_minor: 0 });
 }
 
 /** Propositions MIE « page à améliorer » ouvertes, par produit (contrat SEO v1 de la MIE). */

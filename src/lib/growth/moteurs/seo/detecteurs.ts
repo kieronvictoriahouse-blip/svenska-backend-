@@ -22,9 +22,13 @@ import type { NouvelleOpportunite } from '../../types';
         shp.masques      produits masqués en boutique encore chez Google
 
    Valeur à 90 jours = clics gagnés × 90/28 × chiffre d'affaires par
-   session du canal (GA4) × taux de contribution RÉEL tenu par Supply
-   (Σ contribution / Σ recette des ventes web réalisées sur 90 jours,
-   growth.mie_veille_economie_v1, comme la veille MIE). Même base des
+   session du canal (GA4) × taux de contribution tenu par Supply
+   (Σ contribution / Σ recette des ventes web à marge calculable sur
+   90 jours, growth.mie_veille_economie_v2, migration 121). « realized »
+   exige une pièce pour chaque poste et n'est presque jamais atteint
+   (constat Supply du 7/12) : le taux est dit « réel » seulement si
+   toutes les lignes lues sont constatées, sinon « estimé »
+   (signals.valeur.contribution). Même base des
    deux côtés : montant payé hors port (GA4 : value = total − port ;
    Supply : total − remboursements − port). C'est toujours une
    ESTIMATION ; sans GA4 ou sous le seuil de lignes Supply, la valeur
@@ -77,7 +81,7 @@ export type ReglagesSeo = {
   joursValidite: number;
   /** Plafond de propositions par moteur et par passage. */
   maxOpportunites: number;
-  /** Lignes de vente web réalisées (90 jours) au-dessous desquelles le taux de contribution est inconnu. */
+  /** Lignes de vente web à marge calculable (90 jours) au-dessous desquelles le taux de contribution est inconnu. */
   contributionLignesMin: number;
 };
 
@@ -132,17 +136,23 @@ export function ctrAttendu(position: number | null, courbe: number[]): number {
 
 /* ─── Économie : valeur d'un clic ─────────────────────────────── */
 
-/** Somme, sur 90 jours, des lignes de vente web réalisées de Supply (C06). */
-export type ContributionSupply = { lignes: number; recette_minor: number; contribution_minor: number };
+/**
+ * Somme, sur 90 jours, des lignes de vente web de Supply (C06) dont la contribution
+ * est calculable (réelle ou estimée), et combien sont réellement constatées
+ * (growth.mie_veille_economie_v2, migration 121). « realized » exige une pièce pour
+ * chaque poste : la plupart des lignes sont estimées (PMP, forfaits, répartition).
+ */
+export type ContributionSupply = { lignes: number; recette_minor: number; contribution_minor: number; lignes_realisees?: number };
 
 export type Economie = {
   /** CA par session GA4 (montant payé hors port), par canal retenu ; null = inconnu. */
   caParSession: Record<'Organic Search' | 'Organic Shopping', number | null>;
   sessions: Record<string, number>;
-  /** Taux de contribution réel de Supply (avant acquisition) ; null = inconnu. */
+  /** Taux de contribution de Supply (avant acquisition), réel ou estimé ; null = inconnu. */
   tauxContribution: number | null;
-  /** Lignes Supply lues, et seuil exigé. */
+  /** Lignes Supply calculables, dont réellement constatées, et seuil exigé. */
   lignesContribution: number;
+  lignesRealisees: number;
   lignesContributionMin: number;
 };
 
@@ -168,9 +178,14 @@ export function economie(ga4: LigneGa4[], contribution: ContributionSupply | nul
     tauxContribution: lignes >= r.contributionLignesMin && recette > 0
       ? arrondi((Number(contribution?.contribution_minor) || 0) / recette, 4) : null,
     lignesContribution: lignes,
+    lignesRealisees: Math.min(lignes, Math.max(0, Number(contribution?.lignes_realisees) || 0)),
     lignesContributionMin: r.contributionLignesMin,
   };
 }
+
+/** « réelle » seulement si chaque ligne lue est constatée ; sinon « estimée ». */
+export const natureContribution = (e: Economie): 'réelle' | 'estimée' =>
+  e.lignesContribution > 0 && e.lignesRealisees >= e.lignesContribution ? 'réelle' : 'estimée';
 
 /** Valeur à 90 jours de clics gagnés sur 28 jours, et sa justification. */
 export function valeurClics(clics28: number, canal: 'Organic Search' | 'Organic Shopping', e: Economie) {
@@ -183,7 +198,7 @@ export function valeurClics(clics28: number, canal: 'Organic Search' | 'Organic 
         manque: [
           ca === null ? `CA par session GA4 (${canal})` : null,
           e.tauxContribution === null
-            ? `contribution réelle Supply : ${e.lignesContribution} ligne${e.lignesContribution > 1 ? 's' : ''} de vente web réalisée${e.lignesContribution > 1 ? 's' : ''} sur 90 jours, ${e.lignesContributionMin} exigées`
+            ? `contribution Supply : ${e.lignesContribution} ligne${e.lignesContribution > 1 ? 's' : ''} de vente web à marge calculable sur 90 jours, ${e.lignesContributionMin} exigées`
             : null,
         ].filter(Boolean),
       },
@@ -195,9 +210,10 @@ export function valeurClics(clics28: number, canal: 'Organic Search' | 'Organic 
     eur,
     signal: {
       statut: 'estimée' as const,
-      methode: 'clics gagnés × 90/28 × CA par session GA4 du canal × taux de contribution réel Supply (C06, ventes web réalisées, 90 jours)',
+      methode: 'clics gagnés × 90/28 × CA par session GA4 du canal × taux de contribution Supply (C06, ventes web à marge calculable, 90 jours)',
       clics_gagnes_28j: arrondi(clics28, 1), ca_par_session_eur: ca, canal_ga4: canal,
-      taux_contribution: e.tauxContribution, lignes_supply: e.lignesContribution,
+      taux_contribution: e.tauxContribution, contribution: natureContribution(e),
+      lignes_supply: e.lignesContribution, lignes_supply_realisees: e.lignesRealisees,
       base: 'montant payé hors port des deux côtés (GA4 : value = total − port ; Supply : total − remboursements − port)',
       limite: 'GA4 ne compte que les visites consenties : le rapport CA / session est supposé identique pour les autres.',
     },

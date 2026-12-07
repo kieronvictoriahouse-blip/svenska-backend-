@@ -65,13 +65,33 @@ test('économie : sous le seuil de lignes Supply, valeur manquante, jamais de re
     const v = valeurClics(10, 'Organic Search', e);
     assert.equal(v.eur, 0);
     assert.equal(v.signal.statut, 'manquante');
-    assert.match(v.signal.manque[0], /contribution réelle Supply : \d+ lignes? de vente web réalisées? sur 90 jours, 30 exigées/);
+    assert.match(v.signal.manque[0], /contribution Supply : \d+ lignes? de vente web à marge calculable sur 90 jours, 30 exigées/);
   }
   // Contribution négative : aucune valeur négative proposée.
   const perte = valeurClics(10, 'Organic Search', economie(GA4, { lignes: 40, recette_minor: 10000, contribution_minor: -500 }, R));
   assert.equal(perte.eur, 0);
   assert.equal(perte.signal.taux_contribution, -0.05);
   assert.equal(reglagesSeo({ 'seo.contribution_lignes_min': 5 }).contributionLignesMin, 5);
+});
+
+test('économie : contribution « estimée » tant que toutes les lignes ne sont pas constatées (121)', () => {
+  const D2 = chargerTs('src/lib/growth/moteurs/seo/detecteurs.ts');
+  // Lignes estimées seulement (cas réel du 7/12 : « realized » inatteignable).
+  const est = economie(GA4, { ...SUPPLY, lignes_realisees: 0 }, R);
+  assert.equal(est.tauxContribution, 0.4, 'les lignes estimées comptent pour le seuil et le taux');
+  assert.equal(D2.natureContribution(est), 'estimée');
+  const v = valeurClics(10, 'Organic Search', est);
+  assert.equal(v.signal.contribution, 'estimée');
+  assert.equal(v.signal.lignes_supply, 40);
+  assert.equal(v.signal.lignes_supply_realisees, 0);
+  assert.match(v.signal.methode, /marge calculable/);
+  // Toutes constatées : « réelle » ; un compte incohérent ne dépasse jamais le total.
+  assert.equal(D2.natureContribution(economie(GA4, { ...SUPPLY, lignes_realisees: 40 }, R)), 'réelle');
+  assert.equal(economie(GA4, { ...SUPPLY, lignes_realisees: 99 }, R).lignesRealisees, 40);
+  assert.equal(D2.natureContribution(economie(GA4, { ...SUPPLY, lignes_realisees: 39 }, R)), 'estimée');
+  // Sans le champ (lecture v1) : estimée, jamais réelle par défaut.
+  assert.equal(D2.natureContribution(ECO), 'estimée');
+  assert.equal(D2.natureContribution(economie(GA4, null, R)), 'estimée');
 });
 
 test('pages : requêtes de marque écartées, fragments regroupés, position pondérée', () => {
