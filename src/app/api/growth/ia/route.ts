@@ -4,6 +4,7 @@ import { boutiqueDeRequete } from '@/lib/boutique';
 import { lireReglages } from '@/lib/growth/config';
 import { demander, variableCleIA } from '@/lib/ia';
 import { demandeEssai } from '@/lib/ia/essai';
+import { masquerSecrets } from '@/lib/ia/passerelle';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -21,7 +22,7 @@ export async function GET(req: NextRequest) {
     const reglages = await lireReglages(boutiqueDeRequete(req));
     return NextResponse.json({ variable_cle: variableCleIA(), actif: reglages['ia.actif'] === true });
   } catch (e: any) {
-    return NextResponse.json({ error: e?.message || 'Lecture impossible' }, { status: 500 });
+    return NextResponse.json({ error: masquerSecrets(e?.message || 'Lecture impossible', process.env) }, { status: 500 });
   }
 }
 
@@ -34,6 +35,6 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json({ statut: r.statut, motif: r.motif, detail: r.detail, usage_id: r.usage_id ?? null });
   } catch (e: any) {
-    return NextResponse.json({ error: e?.message || 'Essai impossible' }, { status: 500 });
+    return NextResponse.json({ error: masquerSecrets(e?.message || 'Essai impossible', process.env) }, { status: 500 });
   }
 }

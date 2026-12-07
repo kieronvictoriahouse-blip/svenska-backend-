@@ -59,6 +59,22 @@ export function cleIA(env: Record<string, string | undefined>): { nom: VariableC
   return null;
 }
 
+/* Masque, dans un message d'erreur venu d'ailleurs (SDK, base), la valeur
+   de chaque clé posée et toute forme « sk-ant-… », avant qu'il ne sorte
+   dans `detail` (écrans, journaux des tâches, réponses d'API). Masquer
+   AVANT de couper : une clé coupée en deux ne serait plus reconnue. */
+const FORME_CLE = /sk-ant-[A-Za-z0-9_-]*/g;
+export function masquerSecrets(texte: string, env: Record<string, string | undefined>): string {
+  let t = String(texte);
+  for (const nom of VARIABLES_CLE) {
+    const valeur = String(env[nom] ?? '').trim();
+    if (valeur.length >= 8) t = t.split(valeur).join('[clé masquée]');
+  }
+  return t.replace(FORME_CLE, 'sk-ant-***');
+}
+const messageErreur = (e: any, env: Record<string, string | undefined>, max: number) =>
+  masquerSecrets(String(e?.message || e || ''), env).slice(0, max);
+
 /** Demandes identiques en cours dans cette instance : une seule part chez le fournisseur. */
 const EN_COURS = new Map<string, Promise<ResultatIA>>();
 
@@ -121,7 +137,7 @@ export async function demanderIA(d: DemandeIA, deps: DependancesIA): Promise<Res
   // 4. Réglages, gamme, modèle et tarif.
   let reglages: Record<string, unknown>;
   try { reglages = await stockage.lireReglages(d.boutique); }
-  catch (e: any) { return { statut: 'non_genere', motif: 'erreur_interne', detail: `Réglages illisibles : ${String(e?.message || e).slice(0, 200)}` }; }
+  catch (e: any) { return { statut: 'non_genere', motif: 'erreur_interne', detail: `Réglages illisibles : ${messageErreur(e, env, 200)}` }; }
   const gamme = gammeRetenue(d.gamme, reglages, d.tache);
   const modeles = (reglages['ia.modeles'] || {}) as Record<string, unknown>;
   const modele = typeof modeles[gamme] === 'string' ? String(modeles[gamme]) : '';
@@ -168,6 +184,7 @@ type Prepare = {
 
 async function appeler(d: DemandeIA, deps: DependancesIA, p: Prepare): Promise<ResultatIA> {
   const { stockage } = deps;
+  const env = deps.env ?? process.env;
   const { reglages, modele, t, refuser } = p;
 
   // 6. Taille et max_tokens.
@@ -198,7 +215,7 @@ async function appeler(d: DemandeIA, deps: DependancesIA, p: Prepare): Promise<R
       jetons_entree_est: entree, max_tokens: maxTokens, estimation_usd: estimation, tarif: t,
     });
   } catch (e: any) {
-    return { statut: 'non_genere', motif: 'erreur_interne', detail: `Réservation impossible : ${String(e?.message || e).slice(0, 200)}` };
+    return { statut: 'non_genere', motif: 'erreur_interne', detail: `Réservation impossible : ${messageErreur(e, env, 200)}` };
   }
   if (!reservation.ok) {
     return { statut: 'non_genere', motif: reservation.motif, detail: `Réservation refusée : ${reservation.motif}`, usage_id: reservation.id ?? null };
@@ -228,7 +245,7 @@ async function appeler(d: DemandeIA, deps: DependancesIA, p: Prepare): Promise<R
       statut: 'erreur', jetons_entree: 0, jetons_sortie: 0,
       cout_usd: statut ? 0 : estimation, duree_ms: Date.now() - debut,
     }).catch(() => {});
-    return { statut: 'non_genere', motif: 'erreur_fournisseur', detail: `Anthropic : ${statut ?? 'sans réponse'} ${String(e?.message || '').slice(0, 160)}`, usage_id: id };
+    return { statut: 'non_genere', motif: 'erreur_fournisseur', detail: `Anthropic : ${statut ?? 'sans réponse'} ${e?.message ? messageErreur(e, env, 160) : ''}`, usage_id: id };
   }
 
   // 9. Lecture, contrôle, validation, règlement, cache.
@@ -279,7 +296,7 @@ export async function demanderAvecRepli<T>(
 ): Promise<ResultatAvecRepli<T>> {
   let resultat: ResultatIA;
   try { resultat = await demanderIA(d, deps); }
-  catch (e: any) { resultat = { statut: 'non_genere', motif: 'erreur_interne', detail: String(e?.message || e).slice(0, 200) }; }
+  catch (e: any) { resultat = { statut: 'non_genere', motif: 'erreur_interne', detail: messageErreur(e, deps.env ?? process.env, 200) }; }
   if (resultat.statut === 'genere') return { source: 'ia', valeur: resultat.sortie, resultat };
   return { source: 'repli', valeur: await repli(), resultat };
 }

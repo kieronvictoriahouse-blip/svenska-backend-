@@ -6,7 +6,7 @@ const { chargerTs } = require('./charger-ts.cjs');
    (déjà posée dans Vercel). Essai de connexion : un appel minimal, sans
    cache. Aucun réseau, aucune base, aucune clé réelle. */
 
-const { demanderIA, cleIA, VARIABLES_CLE } = chargerTs('src/lib/ia/passerelle.ts');
+const { demanderIA, demanderAvecRepli, cleIA, VARIABLES_CLE, masquerSecrets } = chargerTs('src/lib/ia/passerelle.ts');
 const { sortieMaxJetons, schemaAccepte } = chargerTs('src/lib/ia/schemas.ts');
 const { demandeEssai, SCHEMA_ESSAI } = chargerTs('src/lib/ia/essai.ts');
 
@@ -95,6 +95,59 @@ test('essai : schéma accepté, un seul appel Haiku au plancher du schéma, sans
   assert.ok(m.s.reservations[0].estimation_usd < 0.001, `estimation ${m.s.reservations[0].estimation_usd} $`);
   // (60 × 0,10 + 20 × 0,50) / 1e6 = 0,000016 $
   assert.deepEqual(m.s.reglements.map(x => [x.id, x.statut, x.cout_usd]), [[7, 'ok', 0.000016]]);
+});
+
+/* Masquage (remarque N1/N2 du contre-audit Conversion) : une erreur venue
+   du SDK ou de la base ne fait jamais sortir une valeur de clé dans
+   `detail`. Valeurs de test sans rapport avec une vraie clé. */
+const CLE_DEDIEE = 'cle-dediee-de-test-0123456789';
+const CLE_ANCIENNE = 'cle-ancienne-de-test-9876543210';
+const ENV_DEUX = { IA_ANTHROPIC_KEY: CLE_DEDIEE, ANTHROPIC_API_KEY: CLE_ANCIENNE };
+const sansCle = (x) => {
+  const t = JSON.stringify(x);
+  return !t.includes(CLE_DEDIEE.slice(0, 12)) && !t.includes(CLE_ANCIENNE.slice(0, 12)) && !/sk-ant-(?!\*\*\*)/.test(t);
+};
+
+test('masquerSecrets : les deux clés posées et toute forme sk-ant- ; une valeur trop courte n’est pas masquée', () => {
+  const t = masquerSecrets(`a ${CLE_DEDIEE} b ${CLE_ANCIENNE} c sk-ant-api03-AbC_d-9 d`, ENV_DEUX);
+  assert.equal(t, 'a [clé masquée] b [clé masquée] c sk-ant-*** d');
+  assert.equal(masquerSecrets(`x ${CLE_ANCIENNE} x ${CLE_ANCIENNE}`, { ANTHROPIC_API_KEY: ` ${CLE_ANCIENNE} ` }), 'x [clé masquée] x [clé masquée]');
+  assert.equal(masquerSecrets('le mot ok reste', { ANTHROPIC_API_KEY: 'ok' }), 'le mot ok reste', 'pas de masquage d’un mot courant');
+  assert.equal(masquerSecrets('rien à masquer', {}), 'rien à masquer');
+});
+
+test('erreur du fournisseur : ni la clé ni sk-ant- dans detail, même coupée à 160 caractères', async () => {
+  const m = monter({ ANTHROPIC_API_KEY: CLE_ANCIENNE });
+  const client = () => ({ messages: { create: async () => {
+    const e = new Error(`${'x'.repeat(150)} ${CLE_ANCIENNE} et sk-ant-api03-fausse`); e.status = 401; throw e;
+  } } });
+  const r = await demanderIA(demandeEssai('sc'), { ...m.deps, client });
+  assert.equal(r.motif, 'erreur_fournisseur');
+  assert.ok(r.detail.startsWith('Anthropic : 401 '), r.detail);
+  assert.ok(sansCle(r), r.detail);
+  assert.ok(r.detail.includes('[clé'), 'masqué avant la coupe, pas coupé au milieu de la clé');
+});
+
+test('erreurs de base (réglages, réservation) et erreur imprévue : detail masqué', async () => {
+  let m = monter(ENV_DEUX);
+  m.deps.stockage.lireReglages = async () => { throw new Error(`réglages : ${CLE_DEDIEE}`); };
+  let r = await demanderIA(demandeEssai('sc'), m.deps);
+  assert.equal(r.motif, 'erreur_interne');
+  assert.ok(sansCle(r) && r.detail.includes('[clé masquée]'), r.detail);
+
+  m = monter(ENV_DEUX);
+  m.deps.stockage.reserver = async () => { throw new Error(`réservation : sk-ant-xyz ${CLE_ANCIENNE}`); };
+  r = await demanderIA(demandeEssai('sc'), m.deps);
+  assert.equal(r.motif, 'erreur_interne');
+  assert.ok(sansCle(r) && r.detail.includes('sk-ant-***'), r.detail);
+
+  // Règlement qui lève hors promesse : demanderIA rejette, le repli masque.
+  m = monter(ENV_DEUX);
+  m.deps.stockage.regler = () => { throw new Error(`règlement : ${CLE_DEDIEE}`); };
+  const rr = await demanderAvecRepli(demandeEssai('sc'), m.deps, () => 'repli');
+  assert.equal(rr.source, 'repli');
+  assert.equal(rr.resultat.motif, 'erreur_interne');
+  assert.ok(sansCle(rr) && rr.resultat.detail.includes('[clé masquée]'), rr.resultat.detail);
 });
 
 test('essai : une réponse autre que « ok » est refusée (sortie invalide), coût quand même réglé', async () => {
