@@ -25,12 +25,12 @@
 export type Quantite = { quantite: number; unite: 'g' | 'ml'; unites: number };
 
 const FACTEURS: Record<string, number> = {
-  g: 1, gr: 1, gram: 1, gramm: 1, gramme: 1, grammes: 1, kg: 1000,
+  g: 1, gr: 1, gram: 1, grams: 1, gramm: 1, gramme: 1, grammes: 1, kg: 1000,
   ml: 1, cl: 10, dl: 100, l: 1000, litre: 1000, litres: 1000, liter: 1000,
 };
 const LIQUIDES = new Set(['ml', 'cl', 'dl', 'l', 'litre', 'litres', 'liter']);
 const NOMBRE = '(\\d+(?:\\.\\d+)?)';
-const UNITE = '(kg|grammes|gramme|gramm|gram|gr|g|ml|cl|dl|litres|litre|liter|l)';
+const UNITE = '(kg|grammes|gramme|gramm|grams|gram|gr|g|ml|cl|dl|litres|litre|liter|l)';
 const APRES_UNITE = '(?![a-zà-ÿ])';
 const PIECES = '(?:pack|stk|st|pcs|pièces?|pieces?|sachets?|påsar|bitar|portions?)';
 // 1 : multiplicateurs avant, 2 : nombre, 3 : unité, 4 : multiplicateurs après.

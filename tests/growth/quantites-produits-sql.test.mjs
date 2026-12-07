@@ -16,7 +16,9 @@ const Q = chargerTs('src/lib/growth/marche/veille/quantite.ts');
 
 const db = await base();
 const lire = (chemin) => readFile(resolve(racine, chemin), 'utf8');
-const haut = await lire('supabase/migrations/20261207200000_conversion_quantites_produits.sql');
+// Réappliquer = 20261207200000 puis 20261207210000 (« grams ») : l'état en production.
+const haut = await lire('supabase/migrations/20261207200000_conversion_quantites_produits.sql')
+  + '\n' + await lire('supabase/migrations/20261207210000_conversion_quantites_grams.sql');
 const bas = await lire('supabase/rollback/20261207200000_conversion_quantites_produits_down.sql');
 
 const nb = (v) => (v === null || v === undefined ? null : Number(v));
@@ -38,6 +40,9 @@ const CAS = [
   ['200g', 200, 'g', null, 200, null],
   ['200 grammes', 200, 'g', null, 200, null],
   ['200 gr', 200, 'g', null, 200, null],
+  ['100 grams', 100, 'g', null, 100, null],
+  ['100 Grams', 100, 'g', null, 100, null],
+  ['100 gramsxx', null, null, null, null, 'illisible'],
   ['16x22g', 352, 'g', null, 352, null],
   ['16 × 21 g', 336, 'g', null, 336, null],
   ['22 g × 16', 352, 'g', null, 352, null],
@@ -119,7 +124,7 @@ test('quantite_lue : poids, lots, égoutté, approximatif, illisible', async () 
    poids enchaînés). Supply passera sur poids_brut_g. */
 const ANO = chargerTs('src/lib/supply/socle/anomalies.ts');
 const ECARTS_SUPPLY = {
-  '200 grammes': null, '200 gr': null, '5 dl': null, '1 litre': null,
+  '200 grammes': null, '200 gr': null, '100 grams': null, '100 Grams': null, '5 dl': null, '1 litre': null,
   '2000 kg': 2000000,
   '40 g × 6 × 3': 240, // un seul multiplicateur lu après le poids
   'égoutté : 79 g, 125 g': 79, // N2 : Supply lit le poids égoutté comme poids net
