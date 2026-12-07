@@ -365,11 +365,14 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
         await db.query(ins, [l.order_id, l.ligne, l.product_id, l.jour, l.canal, l.recette_minor, l.contribution_minor, l.etat, l.postes_manquants, l.categorie_id, l.fournisseur_id]);
       }
     }
-    const lu = (await db.query(`SELECT order_id, ligne, contribution_minor, etat, postes_manquants FROM supply.economie_lignes WHERE order_id::text LIKE '%e_' ORDER BY order_id, ligne`)).rows;
+    // Ids explicites : un filtre « LIKE '%e_' » attrapait aussi, 1 fois sur 16, les order_id
+    // tirés au hasard (gen_random_uuid) du test des contraintes. C'était l'échec aléatoire du 7/12.
+    const ids = ['00000000-0000-4000-8000-0000000000e1', '00000000-0000-4000-8000-0000000000e2'];
+    const lu = (await db.query(`SELECT order_id, ligne, contribution_minor, etat, postes_manquants FROM supply.economie_lignes WHERE order_id = ANY ($1::uuid[]) ORDER BY order_id, ligne`, [ids])).rows;
     assert.equal(lu.length, 4);
     assert.ok(lu.slice(0, 2).every(l => l.etat === 'estimated' && l.contribution_minor !== null));
     assert.ok(lu.slice(2).every(l => l.etat === 'missing' && l.contribution_minor === null && l.postes_manquants.includes('fraisPaiement')));
-    const vue = await valeur(db, `SELECT count(*)::int AS n FROM supply.v_product_economics_v1 WHERE version_contrat = 1 AND order_id::text LIKE '%e_'`);
+    const vue = await valeur(db, `SELECT count(*)::int AS n FROM supply.v_product_economics_v1 WHERE version_contrat = 1 AND order_id = ANY ($1::uuid[])`, [ids]);
     assert.equal(vue.n, 4, 'contrat v_product_economics_v1 lisible');
   });
 
