@@ -109,6 +109,32 @@ test('red.brouillons : produit sans slug figé gardé, lien vers l’adresse cal
   assert.doesNotMatch(JSON.stringify(appels.brouillons), /produit\/(null|undefined)/);
 });
 
+test('seo.maillage : fiche sans slug figé reconnue à son adresse calculée, voisines aussi', async () => {
+  const a = P('a', { slug: null });                 // personne ne pointe vers elle
+  const b = P('b', { slug: null });                 // liée depuis l’accueil et c
+  const c = P('c');                                 // slug figé valide, liée depuis l’accueil et b
+  const ca = '/produit/produit-fictif-a-aaaaaaaa', cb = '/produit/produit-fictif-b-bbbbbbbb', cc = '/produit/produit-c-cccccccc';
+  const lien = (...cs) => cs.map(x => `<a href="${x}">x</a>`).join('');
+  const html = {
+    [`${SITE}/sitemap.xml`]: `<urlset>${['/', ca, cb, cc].map(x => `<url><loc>${SITE}${x}</loc></url>`).join('')}</urlset>`,
+    [`${SITE}/`]: lien(cb, cc), [`${SITE}${ca}`]: lien('/'), [`${SITE}${cb}`]: lien(cc), [`${SITE}${cc}`]: lien(cb),
+  };
+  const avant = global.fetch;
+  global.fetch = async (url) => (html[String(url)] !== undefined ? { ok: true, text: async () => html[String(url)] } : { ok: false, text: async () => '' });
+  try {
+    const { T, appels } = charger({ produits: [a, b, c] });
+    const r = await T['seo.maillage'](ctx());
+    assert.equal(r.statut, 'ok');
+    assert.equal(r.compteurs.fiches, 3, 'les trois fiches, slug figé ou non');
+    assert.equal(appels.propositions.length, 1);
+    const o = appels.propositions[0];
+    assert.equal(o.type, 'seo.maillage_faible');
+    assert.equal(o.subject_ref, `${SITE}${ca}`);
+    assert.deepEqual(o.signals.ajouter_depuis.slice().sort(), [cb, cc].sort());
+    assert.doesNotMatch(JSON.stringify(appels.propositions), /produit\/(null|undefined)/);
+  } finally { global.fetch = avant; }
+});
+
 test('seo.fiches : temps épuisé → partiel', async () => {
   const { T, appels } = charger({ produits: [P('a', { image_url: null })] });
   const r = await T['seo.fiches'](ctx(5_000));
