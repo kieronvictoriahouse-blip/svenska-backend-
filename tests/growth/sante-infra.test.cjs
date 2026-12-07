@@ -4,7 +4,7 @@ const { chargerTs } = require('./charger-ts.cjs');
 
 /* orc.sante_infra : contrôles purs (aucune base, aucun réseau). */
 
-const { controlesInfra } = chargerTs('src/lib/growth/jobs/infra.ts', {
+const { controlesInfra, aRefermer } = chargerTs('src/lib/growth/jobs/infra.ts', {
   '../db': { growthDb: () => ({}), verifier: (x) => x },
   '../config': { lireReglages: async () => ({}), nombre: (r, k, d) => (Number.isFinite(Number(r[k])) ? Number(r[k]) : d) },
   '../etat-garde': { chargerEtatGarde: async () => ({ moteurs: [] }) },
@@ -47,4 +47,24 @@ test('tâches : erreur, retard au-delà de 26 h ; moteur coupé ignoré ; tâche
   assert.deepEqual(ko(controlesInfra(sain, jobs, new Set(['PIE']), {}, MAINTENANT)).sort(), [
     'infra.job_erreur:a.erreur', 'infra.job_retard:a.avant_hier', 'infra.job_retard:a.jamais',
   ]);
+});
+
+test('tâche jamais jouée : pas de retard le jour de sa création, retard au-delà de 26 h', () => {
+  const jobs = [
+    { code: 'n.du_jour', engine: 'PIE', cadence: 'daily', last_run_at: null, last_status: null, created_at: '2026-12-07T13:00:00Z' },
+    { code: 'n.ancienne', engine: 'PIE', cadence: 'daily', last_run_at: null, last_status: null, created_at: '2026-12-05T13:00:00Z' },
+  ];
+  assert.deepEqual(ko(controlesInfra(sain, jobs, new Set(['PIE']), {}, MAINTENANT)), ['infra.job_retard:n.ancienne']);
+});
+
+test('alertes de tâches devenues sans objet : refermées, les autres laissées', () => {
+  const controlees = new Set(['infra.job_erreur:a.vivante', 'infra.job_retard:a.vivante', 'infra.rls']);
+  const ouvertes = [
+    { dedupe_key: 'infra.job_erreur:a.vivante' },
+    { dedupe_key: 'infra.job_retard:a.coupee' },
+    { dedupe_key: 'infra.job_erreur:a.coupee' },
+    { dedupe_key: 'infra.job_erreur:a.coupee' },
+    { dedupe_key: 'infra.jobX:autre' },
+  ];
+  assert.deepEqual(aRefermer(ouvertes, controlees).sort(), ['infra.job_erreur:a.coupee', 'infra.job_retard:a.coupee']);
 });

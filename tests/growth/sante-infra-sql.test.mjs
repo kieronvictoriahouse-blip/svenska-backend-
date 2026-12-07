@@ -34,6 +34,51 @@ test('relevés : table exposée sans RLS repérée, sauvegardes lues dans system
   assert.ok(Date.now() - Date.parse(s.sauvegarde_echec_le) > 29 * 3_600_000);
 });
 
+// Contre-audit Conversion du 07/12 (données fictives) : une table protégée
+// peut fuir par une vue, une vue matérialisée ou un droit par colonne.
+test('vues, vues matérialisées et droits par colonne : repérés ; vue security_invoker : non', async () => {
+  await db.exec(`
+    CREATE TABLE public.zz_secret (id int, prive text);
+    ALTER TABLE public.zz_secret ENABLE ROW LEVEL SECURITY;
+    INSERT INTO public.zz_secret VALUES (1, 'fictif');
+    CREATE VIEW public.zz_vue AS SELECT * FROM public.zz_secret;
+    GRANT SELECT ON public.zz_vue TO anon;
+    CREATE VIEW public.zz_vue_invoker WITH (security_invoker = true) AS SELECT * FROM public.zz_secret;
+    GRANT SELECT ON public.zz_vue_invoker TO anon;
+    CREATE MATERIALIZED VIEW public.zz_mat AS SELECT * FROM public.zz_secret;
+    GRANT SELECT ON public.zz_mat TO authenticated;
+    CREATE TABLE public.zz_colonnes (id int, prive text);
+    GRANT SELECT (id, prive) ON public.zz_colonnes TO anon;
+    CREATE TABLE public.zz_fermee_colonnes (id int);
+    ALTER TABLE public.zz_fermee_colonnes ENABLE ROW LEVEL SECURITY;
+    GRANT SELECT (id) ON public.zz_fermee_colonnes TO anon;`);
+  const e = (await sante()).exposees_sans_rls;
+  assert.ok(e.includes('public.zz_vue (vue)'), 'vue sans security_invoker');
+  assert.ok(e.includes('public.zz_mat (vue matérialisée)'), 'vue matérialisée');
+  assert.ok(e.includes('public.zz_colonnes'), 'droit par colonne sur une table sans RLS');
+  assert.ok(!e.some(n => n.startsWith('public.zz_vue_invoker')), 'security_invoker : la RLS de la table s’applique');
+  assert.ok(!e.includes('public.zz_secret'), 'table protégée sans droit');
+  assert.ok(!e.includes('public.zz_fermee_colonnes'), 'droit par colonne mais RLS active');
+  await db.exec(`DROP VIEW public.zz_vue, public.zz_vue_invoker; DROP MATERIALIZED VIEW public.zz_mat;
+                 DROP TABLE public.zz_secret, public.zz_colonnes, public.zz_fermee_colonnes;`);
+});
+
+test('v_campaign_stats : fermée après 20261207150000, rouverte par son retour arrière, refermée ensuite', async () => {
+  const vue = 'public.v_campaign_stats (vue)';
+  assert.ok(!(await sante()).exposees_sans_rls.includes(vue));
+  // row_security à on comme derrière l'API (la base de test le met à off).
+  await db.exec('SET row_security = on; SET ROLE anon');
+  try { await assert.rejects(db.query('SELECT * FROM public.v_campaign_stats'), /permission denied/); }
+  finally { await db.exec('RESET ROLE; RESET row_security'); }
+  const haut = await readFile(resolve(racine, 'supabase/migrations/20261207150000_securite_v_campaign_stats.sql'), 'utf8');
+  const bas = await readFile(resolve(racine, 'supabase/rollback/20261207150000_securite_v_campaign_stats_down.sql'), 'utf8');
+  await db.exec(bas);
+  assert.ok((await sante()).exposees_sans_rls.includes(vue), 'état d’origine : repérée par le contrôle');
+  await db.exec(haut);
+  await db.exec(haut);
+  assert.ok(!(await sante()).exposees_sans_rls.includes(vue));
+});
+
 test('tâche et réglages posés ; droits : service seulement', async () => {
   const j = await un(`SELECT engine, cadence, enabled FROM growth.jobs WHERE boutique_id = 'sc' AND code = 'orc.sante_infra'`);
   assert.deepEqual(j, { engine: 'ORC', cadence: 'daily', enabled: true });
