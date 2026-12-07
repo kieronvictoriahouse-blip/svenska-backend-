@@ -326,7 +326,7 @@ export default function Paniers() {
         ['En ce moment', String(k.actifs), `modifiés dans les ${SOMMEIL_MIN} dernières minutes`],
         ['En sommeil', String(k.sommeil), `sans changement depuis ${SOMMEIL_MIN} min, 7 jours au plus`],
         ['Paiement commencé', String(k.paiement), 'clic sur « Payer », pas encore payé'],
-        ['Valeur en jeu', eur(k.enJeu), pluriel(k.ouverts, 'panier ouvert')],
+        ['Valeur en jeu', eur(k.enJeu), `${pluriel(k.ouverts, 'panier')} ${k.ouverts > 1 ? 'ouverts' : 'ouvert'}`],
       ]} />
       <div className="pc-barre-outils">
         <div className="pc-filtres" role="group" aria-label="Statut">
