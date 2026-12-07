@@ -77,8 +77,10 @@ export async function POST(req: NextRequest) {
     if (el) {
       // Pas de transaction possible ici, et aucun droit de suppression (307) : la proposition sans lignes
       // est close « abandonnee » avec la raison, pour ne jamais rester à valider vide.
-      await supplyDb().from('propositions_achat').update({ statut: 'abandonnee', decide_par: 'moteur', decide_le: new Date().toISOString(),
+      const { error: ea } = await supplyDb().from('propositions_achat').update({ statut: 'abandonnee', decide_par: 'moteur', decide_le: new Date().toISOString(),
         motif: ('Lignes non enregistrées : ' + el.message).slice(0, 300) }).eq('id', cree.id);
+      // Double échec (revue Growth du 7/12) : la proposition reste « proposee » sans lignes ; le dire, pour qu'elle soit abandonnée à la main.
+      if (ea) return reponse({ error: `lignes de proposition : ${el.message} ; clôture impossible : ${ea.message}`, id: cree.id, statut: 'proposee', vide: true }, 500);
       return reponse({ error: 'lignes de proposition : ' + el.message, id: cree.id, statut: 'abandonnee' }, 500);
     }
   }
