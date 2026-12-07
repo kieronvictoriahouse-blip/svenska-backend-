@@ -246,7 +246,7 @@ test('Merchant : domaines concurrents vus (découverte), le nôtre exclu', async
 /* ─── Positionnement (reprend et étend l'ancien D8) ───────────── */
 
 const JOUR = '2026-12-07';
-const prod = (x = {}) => ({ id: 'p1', nom: 'Daim', prix: 6.9, prix_base: 6.9, cout: 3, poids: null, en_stock: true, ...x });
+const prod = (x = {}) => ({ id: 'p1', nom: 'Daim', prix: 6.9, prix_base: 6.9, cout: 3, quantite: null, en_stock: true, ...x });
 const rel = (code, x = {}) => ({
   competitor_code: code, competitor_nom: code.toUpperCase(), role: 'concurrent', valide: true, actif: true, type: 'produit',
   product_id: 'p1', observe_le: '2026-12-01', prix_eur: 5, prix_barre_eur: null, disponible: true,
@@ -339,9 +339,11 @@ test('bases de comparaison : prix livré, prix au kilo ; marge réelle C06', () 
   assert.equal(x.livre_max_eur, 11.4);
   assert.equal(x.rang, 2);
   // Formats différents : comparaison au kilo.
-  const kilo = un(entree([prod({ nom: 'Daim 460 g', prix: 6.9, prix_base: 6.9 })],
-    [rel('a', { prix_eur: 3, quantite_nette: 200, unite_nette: 'g' }), rel('b', { prix_eur: 3.2, quantite_nette: 200, unite_nette: 'g' })])).position;
+  const releves200g = [rel('a', { prix_eur: 3, quantite_nette: 200, unite_nette: 'g' }), rel('b', { prix_eur: 3.2, quantite_nette: 200, unite_nette: 'g' })];
+  const kilo = un(entree([prod({ quantite: { quantite: 460, unite: 'g', unites: 1 }, prix: 6.9, prix_base: 6.9 })], releves200g)).position;
   assert.equal(kilo.base_comparaison, 'prix_au_kilo');
+  // Une seule méthode : la quantité vient de la base, jamais du nom (« Daim 460 g » seul ne donne rien).
+  assert.notEqual(un(entree([prod({ nom: 'Daim 460 g' })], releves200g)).position.base_comparaison, 'prix_au_kilo');
   assert.equal(kilo.notre_prix_kg_l, 15);
   assert.equal(kilo.prix_kg_l_median, 15.5);
   assert.equal(kilo.position, 'dans_le_marche');
@@ -506,9 +508,13 @@ const ECRITURES = ['insert', 'update', 'upsert', 'delete'];
 
 const PA = '0b3f6a52-9c1e-4c55-9d7a-1f2e3d4c5b6a';
 const PB = '1c4a7b63-ad2f-4d66-8e8b-2a3f4e5d6c7b';
+// Colonnes calculées par la base (migration 20261207200000) ; numeric revient en texte de PostgREST.
+const QTE = (g) => (g === null
+  ? { quantite_nette: null, quantite_unite: null, quantite_origine: null, quantite_prix_unitaire: null, prix_unitaire_motif: 'sans_poids', poids_brut_g: null, poids_brut_origine: null }
+  : { quantite_nette: String(g), quantite_unite: 'g', quantite_origine: 'fiche', quantite_prix_unitaire: String(g), prix_unitaire_motif: null, poids_brut_g: String(g), poids_brut_origine: 'fiche' });
 const PRODUITS_DB = [
-  { id: PA, name_fr: 'Daim 460 g', name_sv: null, name_en: null, manufacturer: null, tags: [], is_active: true, stock: 10, track_stock: true, price: 6.9, cost_price: 3, slug: 'daim', weight: null, discount_type: null, discount_value: null, discount_start: null, discount_end: null, categories: null },
-  { id: PB, name_fr: 'Kexchoklad', name_sv: null, name_en: null, manufacturer: null, tags: [], is_active: true, stock: 5, track_stock: true, price: 4.9, cost_price: 2, slug: 'kex', weight: null, discount_type: null, discount_value: null, discount_start: null, discount_end: null, categories: null },
+  { id: PA, name_fr: 'Daim 460 g', name_sv: null, name_en: null, manufacturer: null, tags: [], is_active: true, stock: 10, track_stock: true, price: 6.9, cost_price: 3, slug: 'daim', ...QTE(460), discount_type: null, discount_value: null, discount_start: null, discount_end: null, categories: null },
+  { id: PB, name_fr: 'Kexchoklad', name_sv: null, name_en: null, manufacturer: null, tags: [], is_active: true, stock: 5, track_stock: true, price: 4.9, cost_price: 2, slug: 'kex', ...QTE(null), discount_type: null, discount_value: null, discount_start: null, discount_end: null, categories: null },
 ];
 const ligneV = (code, product_id, prix, x = {}) => ({ competitor_code: code, competitor_nom: code.toUpperCase(), role: 'concurrent', valide: true, actif: true, observe_le: '2026-12-05', type: 'produit', sujet_cle: null, libelle: null, prix_eur: prix, prix_barre_eur: null, disponible: true, seuil_livraison_eur: null, frais_livraison_eur: null, url: null, origine: 'manuel', product_id, quantite_nette: null, unite_nette: null, ...x });
 const RELEVES_DB = [

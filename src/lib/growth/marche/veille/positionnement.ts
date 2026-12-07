@@ -1,7 +1,7 @@
 import type { NouvelleOpportunite } from '../../types';
 import { mediane, versX90 } from '../concurrence';
 import { normaliserSujet } from '../normaliser';
-import { lireQuantite, prixAuKiloLitre, type Quantite } from './quantite';
+import { prixAuKiloLitre, type Quantite } from './quantite';
 
 /* ═══════════════════════════════════════════════════════════════
    POSITIONNEMENT CONCURRENTIEL, PAR PRODUIT DU CATALOGUE (quotidien)
@@ -31,7 +31,9 @@ import { lireQuantite, prixAuKiloLitre, type Quantite } from './quantite';
    faudrait perdre (ou gagner) pour l'annuler.
    ═══════════════════════════════════════════════════════════════ */
 
-export type ProduitVeille = { id: string; nom: string; prix: number; prix_base: number; cout: number | null; poids: string | null; en_stock: boolean };
+/** quantite : base du prix à l'unité calculée par la base (src/lib/quantites.ts) ;
+ *  null pour un lot de produits différents, un poids approximatif ou illisible. */
+export type ProduitVeille = { id: string; nom: string; prix: number; prix_base: number; cout: number | null; quantite: Quantite | null; en_stock: boolean };
 export type ReleveVeille = {
   competitor_code: string; competitor_nom: string; role: 'concurrent' | 'reference_prix' | 'enseigne_suedoise'; valide: boolean; actif: boolean;
   type: 'produit' | 'promotion';
@@ -143,7 +145,8 @@ export function positionner(e: EntreeVeille): Calcule[] {
     const enStock = releves.filter(x => x.disponible !== false);
     const ruptures = releves.filter(x => x.disponible === false && x.role === 'concurrent');
 
-    const notreQ: Quantite | null = lireQuantite(p.poids) ?? lireQuantite(p.nom);
+    // Une seule méthode (fiche, Merchant, Supply) : plus de lecture du nom du produit.
+    const notreQ: Quantite | null = p.quantite;
     const notreLivre = arr(p.prix + (p.prix >= e.port.franco ? 0 : e.port.cout));
     const notreKg = prixAuKiloLitre(p.prix, notreQ);
     const livraisonDe = (x: ReleveVeille): LivraisonConnue => {

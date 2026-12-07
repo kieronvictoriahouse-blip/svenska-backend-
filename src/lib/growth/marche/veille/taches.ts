@@ -2,6 +2,7 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { configBoutique } from '@/lib/boutique';
 import { resolveShipping } from '@/lib/shipping';
 import { effectiveUnitPrice, resolveDiscount } from '@/lib/product-price';
+import { CHAMPS_QUANTITES, quantitePrixUnitaire, type QuantitesProduit } from '@/lib/quantites';
 import { growthDb, toutLire, verifier } from '../../db';
 import { jourParis, joursemaineParis } from '../../cadence';
 import { lireReglages } from '../../config';
@@ -71,11 +72,11 @@ async function chargerConcurrents(boutique: string): Promise<ConcurrentLu[]> {
     .eq('boutique_id', boutique).order('code').range(de, a), 'concurrents');
 }
 
-type ProduitLu = ProduitCatalogue & { weight: string | null; discount_type: any; discount_value: any; discount_start: any; discount_end: any; categories: any };
+type ProduitLu = ProduitCatalogue & Partial<QuantitesProduit> & { discount_type: any; discount_value: any; discount_start: any; discount_end: any; categories: any };
 
 async function chargerProduitsVeille(boutique: string): Promise<ProduitLu[]> {
   return toutLire<ProduitLu>((de, a) => supabaseAdmin.from('products')
-    .select(`${CHAMPS_PRODUITS}, weight, discount_type, discount_value, discount_start, discount_end, categories(discount_type, discount_value, discount_start, discount_end)`)
+    .select(`${CHAMPS_PRODUITS}, ${CHAMPS_QUANTITES}, discount_type, discount_value, discount_start, discount_end, categories(discount_type, discount_value, discount_start, discount_end)`)
     .eq('boutique_id', boutique).order('id').range(de, a), 'produits');
 }
 
@@ -86,7 +87,9 @@ export function produitVeille(p: ProduitLu, jour: string): ProduitVeille {
   return {
     id: p.id, nom: p.name_fr || p.name_en || p.name_sv || p.id, prix_base: base,
     prix: effectiveUnitPrice(base, resolveDiscount(p, categorie, jour), jour),
-    cout: cout !== null && cout > 0 ? cout : null, poids: p.weight ?? null,
+    cout: cout !== null && cout > 0 ? cout : null,
+    // Quantité calculée par la base (même méthode que la fiche, Merchant et Supply) : aucun texte relu ici.
+    quantite: (q => (q ? { ...q, unites: 1 } : null))(quantitePrixUnitaire(p)),
     en_stock: p.is_active !== false && (p.track_stock === false || (Number(p.stock) || 0) > 0),
   };
 }
