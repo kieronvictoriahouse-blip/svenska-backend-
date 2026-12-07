@@ -1,0 +1,98 @@
+import { GET as routeDirection } from '@/app/api/supply/direction/route';
+import { POST as routeQuestion } from '@/app/api/supply/question/route';
+import { GET as routeEtatCroissance } from '@/app/api/growth/etat/route';
+import { S } from '../schema';
+import type { Outil } from '../types';
+import { lu, viaRoute } from './communs';
+
+/* A. Direction générale — lit le tableau de direction du moteur Supply
+   (/admin/direction) et sa réponse aux questions, sans rien recalculer. */
+
+export const outilsDirection: Outil[] = [
+  {
+    nom: 'direction_tableau_du_jour',
+    titre: 'Tableau de direction du jour',
+    domaine: 'direction',
+    niveau: 1,
+    lectureSeule: true,
+    description: 'Chiffre d’affaires (veille, mois, mois précédent), contribution, trésorerie disponible prudente, provision de cotisations, budget d’achat, ruptures imminentes, stocks dormants, alertes ouvertes, objectifs mensuels et opportunités. Chaque valeur porte son statut (réel, estimé, manquant) et sa source : c’est le même calcul que l’écran Direction du back-office. À utiliser pour « mon CA aujourd’hui », « ma trésorerie », « suis-je en avance sur mes objectifs », « combien puis-je réinvestir ».',
+    entree: S.objet({}),
+    async executer(ctx) {
+      const d = await viaRoute(ctx, routeDirection, { chemin: '/api/supply/direction' });
+      return {
+        donnees: d,
+        statut_donnees: 'mixte',
+        sources: ['supply.faits (moteur Supply)', 'supply.tresorerie_instantanes', 'growth.alerts', 'growth.jobs', 'route /api/supply/direction'],
+        avertissements: ['Les objectifs 3 500 / 5 000 / 10 000 / 25 000 € sont lus comme du chiffre d’affaires mensuel : hypothèse du moteur Supply à confirmer par le titulaire.'],
+      };
+    },
+  },
+  {
+    nom: 'direction_question',
+    titre: 'Question au moteur de direction',
+    domaine: 'direction',
+    niveau: 1,
+    lectureSeule: false,
+    idempotent: true,
+    description: 'Pose une question en français au moteur Supply (« quel est mon bénéfice ce mois-ci ? », « combien puis-je réinvestir ? », « quelle est ma trésorerie ? »). La réponse cite les faits datés utilisés et dit ce qui manque ; aucune IA n’est appelée côté serveur. Seule l’intention reconnue est journalisée, pas le texte de la question.',
+    entree: S.objet({ question: S.texte('Question en langage naturel', 500, { minLength: 3 }) }, ['question']),
+    async executer(ctx, a) {
+      const r = await viaRoute(ctx, routeQuestion, { methode: 'POST', chemin: '/api/supply/question', corps: { question: a.question } });
+      return {
+        donnees: r,
+        statut_donnees: Array.isArray(r?.manquants) && r.manquants.length ? 'mixte' : 'reel',
+        sources: ['supply.faits', 'route /api/supply/question'],
+      };
+    },
+  },
+  {
+    nom: 'direction_priorites',
+    titre: 'Problèmes et priorités du jour',
+    domaine: 'direction',
+    niveau: 1,
+    lectureSeule: true,
+    description: 'Assemble les signaux qui demandent une décision aujourd’hui : alertes ouvertes, anomalies Supply ouvertes, tâches automatiques en erreur, actions Growth en attente de validation, commandes payées non expédiées depuis plus de 2 jours, demandes de remplacement (ruptures) ouvertes. Classés par gravité ; l’assistant en tire les cinq actions les plus importantes. Aucun signal n’est inventé : chaque ligne cite sa source.',
+    entree: S.objet({ limite: S.entier('Nombre de signaux', 1, 30, 15) }),
+    async executer(ctx, a) {
+      const growth = ctx.db.schema('growth');
+      const supply = ctx.db.schema('supply');
+      const ilYa2j = new Date(ctx.maintenant.getTime() - 2 * 86_400_000).toISOString();
+      const [alertes, anomalies, jobs, actions, nonExpediees, ruptures] = await Promise.all([
+        growth.from('alerts').select('severity, source, message, opened_at').eq('boutique_id', 'sc').is('resolved_at', null).order('opened_at', { ascending: false }).limit(30),
+        supply.from('anomalies').select('gravite, type, objet, montant_minor, vue_derniere').eq('boutique_id', 'sc').eq('etat', 'ouverte').order('vue_derniere', { ascending: false }).limit(30),
+        growth.from('jobs').select('code, engine, enabled, last_run_at, last_status, last_message').eq('boutique_id', 'sc'),
+        growth.from('actions').select('id, engine, action_type, title, status, risk, created_at').eq('boutique_id', 'sc').eq('status', 'proposed').order('created_at', { ascending: false }).limit(30),
+        ctx.db.from('orders').select('order_number, status, created_at').in('status', ['paid', 'confirmed', 'preparing', 'partial']).eq('is_test', false).lt('created_at', ilYa2j).order('created_at').limit(30),
+        ctx.db.from('order_line_choices').select('id, status, created_at').in('status', ['pending', 'sent']).limit(50),
+      ]);
+      const poids: Record<string, number> = { critique: 0, haute: 1, attention: 2, moyenne: 2, basse: 3, info: 4 };
+      const signaux: Array<{ gravite: number; type: string; libelle: string; source: string; depuis: string | null }> = [];
+      for (const x of (lu(alertes, 'alertes') as any[]) || []) signaux.push({ gravite: poids[x.severity] ?? 2, type: 'alerte', libelle: `${x.source} : ${String(x.message).slice(0, 160)}`, source: 'growth.alerts', depuis: x.opened_at });
+      for (const x of (anomalies.error ? [] : anomalies.data || []) as any[]) signaux.push({ gravite: poids[x.gravite] ?? 2, type: 'anomalie', libelle: `${x.type} — ${String(x.objet).slice(0, 120)}${x.montant_minor != null ? ` (${(Number(x.montant_minor) / 100).toFixed(2)} €)` : ''}`, source: 'supply.anomalies', depuis: x.vue_derniere });
+      for (const j of (lu(jobs, 'tâches') as any[]) || []) if (j.enabled && (j.last_status === 'erreur' || j.last_status === 'partiel')) signaux.push({ gravite: j.last_status === 'erreur' ? 1 : 2, type: 'tache_en_erreur', libelle: `${j.code} (${j.engine}) : ${j.last_status} — ${String(j.last_message || '').slice(0, 120)}`, source: 'growth.jobs', depuis: j.last_run_at });
+      for (const x of (actions.error ? [] : actions.data || []) as any[]) signaux.push({ gravite: x.risk === 'R3' || x.risk === 'R2' ? 2 : 3, type: 'action_a_valider', libelle: `${x.engine} : ${String(x.title).slice(0, 140)} (${x.action_type}, risque ${x.risk})`, source: 'growth.actions', depuis: x.created_at });
+      for (const o of (lu(nonExpediees, 'commandes') as any[]) || []) signaux.push({ gravite: 1, type: 'commande_non_expediee', libelle: `${o.order_number} (${o.status}) depuis le ${String(o.created_at).slice(0, 10)}`, source: 'public.orders', depuis: o.created_at });
+      const nbRuptures = ((ruptures.error ? [] : ruptures.data) || []).length;
+      if (nbRuptures) signaux.push({ gravite: 1, type: 'remplacements_ouverts', libelle: `${nbRuptures} demande(s) de remplacement d’article en attente`, source: 'public.order_line_choices', depuis: null });
+      signaux.sort((x, y) => x.gravite - y.gravite || String(y.depuis || '').localeCompare(String(x.depuis || '')));
+      return {
+        donnees: { total: signaux.length, signaux: signaux.slice(0, a.limite), echelle_gravite: '0 = critique … 4 = information' },
+        statut_donnees: 'reel',
+        sources: ['growth.alerts', 'supply.anomalies', 'growth.jobs', 'growth.actions', 'public.orders', 'public.order_line_choices'],
+        avertissements: anomalies.error || actions.error ? ['Une source n’a pas pu être lue : la liste peut être incomplète.'] : undefined,
+      };
+    },
+  },
+  {
+    nom: 'direction_etat_moteurs',
+    titre: 'État des moteurs commerciaux',
+    domaine: 'direction',
+    niveau: 1,
+    lectureSeule: true,
+    description: 'État de la Growth Machine et des moteurs branchés (niveau d’autonomie, simulation, arrêts, budgets, sources Google, dernières exécutions), tel que l’écran Croissance le montre.',
+    entree: S.objet({}),
+    async executer(ctx) {
+      return { donnees: await viaRoute(ctx, routeEtatCroissance, { chemin: '/api/growth/etat' }), statut_donnees: 'reel', sources: ['growth.engines', 'growth.jobs', 'growth.source_status', 'route /api/growth/etat'] };
+    },
+  },
+];

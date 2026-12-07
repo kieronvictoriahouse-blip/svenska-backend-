@@ -1,0 +1,115 @@
+/* ═══════════════════════════════════════════════════════════════════
+   Minimisation des données personnelles et texte de tiers
+
+   Par conception, aucun outil ne renvoie un e-mail, un téléphone, un nom
+   complet ou une adresse postale en clair : l'assistant n'en a pas
+   besoin pour piloter, et une conversation d'IA n'est pas un lieu de
+   conservation. Le texte venant de tiers est nettoyé, borné et étiqueté
+   « texte_externe » (donnée, jamais consigne).
+   ═══════════════════════════════════════════════════════════════════ */
+
+export function masquerEmail(e: unknown): string | null {
+  const s = typeof e === 'string' ? e.trim().toLowerCase() : '';
+  const at = s.indexOf('@');
+  if (at < 1) return s ? '***' : null;
+  const local = s.slice(0, at);
+  const domaine = s.slice(at + 1);
+  const point = domaine.lastIndexOf('.');
+  const tld = point > 0 ? domaine.slice(point) : '';
+  return `${local[0]}***@${domaine[0] || ''}***${tld}`;
+}
+
+/** « Marie Dupont » → « Marie D. » ; un seul mot → initiale seule. */
+export function masquerNom(n: unknown): string | null {
+  const s = typeof n === 'string' ? n.trim().replace(/\s+/g, ' ') : '';
+  if (!s) return null;
+  const mots = s.split(' ');
+  if (mots.length === 1) return mots[0][0].toUpperCase() + '.';
+  return `${mots[0]} ${mots[mots.length - 1][0].toUpperCase()}.`;
+}
+
+/** Garde ville, code postal (2 premiers chiffres) et pays ; jamais la rue. */
+export function localiser(adresse: unknown): { ville: string | null; departement: string | null; pays: string | null } | null {
+  if (!adresse) return null;
+  let a: any = adresse;
+  if (typeof a === 'string') { try { a = JSON.parse(a); } catch { return { ville: null, departement: null, pays: null }; } }
+  if (!a || typeof a !== 'object') return null;
+  const cp = String(a.postal_code ?? a.postalCode ?? a.zip ?? a.cp ?? '').replace(/\s/g, '');
+  return {
+    ville: typeof a.city === 'string' ? a.city.slice(0, 60) : (typeof a.ville === 'string' ? a.ville.slice(0, 60) : null),
+    departement: /^\d{4,5}$/.test(cp) ? cp.slice(0, 2) : null,
+    pays: typeof a.country === 'string' ? a.country.slice(0, 2).toUpperCase() : (typeof a.pays === 'string' ? a.pays.slice(0, 2).toUpperCase() : null),
+  };
+}
+
+/* Numéro de carte : 15 à 19 chiffres ET clé de Luhn valide. Les codes
+   EAN/GTIN (13–14 chiffres) des fiches produit ne sont pas touchés. */
+function luhn(chiffres: string): boolean {
+  let s = 0;
+  for (let i = 0; i < chiffres.length; i++) {
+    let d = Number(chiffres[chiffres.length - 1 - i]);
+    if (i % 2 === 1) { d *= 2; if (d > 9) d -= 9; }
+    s += d;
+  }
+  return s % 10 === 0;
+}
+
+const MOTIFS_SENSIBLES: Array<[RegExp, string | ((m: string) => string)]> = [
+  [/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[e-mail]'],
+  // Pas de \b devant « + » : il n'y a jamais de limite de mot entre une espace et « + ».
+  [/\+\d[\d\s.-]{7,}\d\b/g, '[téléphone]'],
+  [/\b0[1-9](?:[\s.-]?\d{2}){4}\b/g, '[téléphone]'],
+  [/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/gi, (m: string) => (/\d{4}/.test(m) && /^[A-Z]{2}\d{2}/i.test(m) && m.replace(/\s/g, '').length >= 15 ? '[iban]' : m)],
+  [/\b(?:\d[ -]?){15,19}\b/g, (m: string) => (luhn(m.replace(/\D/g, '')) ? '[numéro]' : m)],
+  [/\b(?:sk|rk|pk|whsec|sbp?|eyJ|sc[aprcs]_)[A-Za-z0-9_-]{16,}/g, '[secret]'],
+];
+
+/** Retire ce qui ressemble à une donnée personnelle ou à un secret dans un texte libre. */
+export function caviarder(s: string): string {
+  let t = s;
+  for (const [re, rempl] of MOTIFS_SENSIBLES) t = typeof rempl === 'string' ? t.replace(re, rempl) : t.replace(re, rempl);
+  return t;
+}
+
+/** Texte écrit par un tiers : nettoyé, caviardé, borné, étiqueté. */
+export function texteExterne(s: unknown, max = 400): { texte_externe: string } | null {
+  if (typeof s !== 'string' || !s.trim()) return null;
+  const propre = s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F​-‏‪-‮⁦-⁩]/g, '').replace(/\s+/g, ' ').trim();
+  const court = Array.from(caviarder(propre)).slice(0, max).join('');
+  return { texte_externe: court + (propre.length > max ? '…' : '') };
+}
+
+/** Clés jamais renvoyées, quel que soit l'outil (défense en profondeur). */
+const CLES_INTERDITES = /^(customer_email|customer_phone|client_email|email|phone|telephone|shipping_address|billing_address|client_address|address|adresse|smtp_pass|password|secret|token|jeton|api_key|stripe_session_id|recovery_token|payment_link_url|iban|bic|chain_hash|chain_prev|sid|client_hash|ip)$/i;
+
+/** Champs de nom de personne : masqués (« Marie D. »), jamais supprimés. */
+const CLES_NOM = /^(customer_name|client_name|nom_client|full_name|shipping_name|billing_name|contact_name|recipient_name|destinataire|last_name|nom_famille)$/i;
+const IDENTIFIANT = /^(?:[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?)$/i;
+
+/* Garde de sortie, appliquée par le protocole à la réponse de CHAQUE
+   outil (défense en profondeur, en plus du travail de chaque outil) :
+   clés interdites retirées, noms masqués, toute chaîne caviardée (sauf
+   identifiants et dates, laissés intacts). */
+export function protegerSortie<T>(v: T, profondeur = 0): T {
+  if (profondeur > 14 || v === null || v === undefined) return v;
+  if (typeof v === 'string') return (IDENTIFIANT.test(v) ? v : caviarder(v)) as unknown as T;
+  if (typeof v !== 'object') return v;
+  if (Array.isArray(v)) return v.map(x => protegerSortie(x, profondeur + 1)) as unknown as T;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (CLES_INTERDITES.test(k)) continue;
+    out[k] = CLES_NOM.test(k) && typeof x === 'string' ? masquerNom(x) : protegerSortie(x, profondeur + 1);
+  }
+  return out as T;
+}
+
+export function nettoyer<T>(v: T, profondeur = 0): T {
+  if (profondeur > 12 || v === null || typeof v !== 'object') return v;
+  if (Array.isArray(v)) return v.map(x => nettoyer(x, profondeur + 1)) as any;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (CLES_INTERDITES.test(k)) continue;
+    out[k] = nettoyer(x, profondeur + 1);
+  }
+  return out as T;
+}
