@@ -11,10 +11,14 @@ import type { Tache } from './types';
 /* ═══════════════════════════════════════════════════════════════
    ORCHESTRATEUR
 
-   Un seul cron par jour (/api/cron/growth). Il parcourt les tâches dues
-   par priorité, dans un budget de temps : ce qui ne tient pas reprend
-   au passage suivant grâce au curseur. Chaque tâche prend un verrou en
-   base, si bien que deux passages simultanés ne la jouent pas deux fois.
+   Un cron (/api/cron/growth) à trois créneaux par jour : 5 h 30, 6 h 30
+   et 7 h 30 UTC. Chaque passage parcourt les tâches dues par priorité,
+   dans un budget de temps de 250 s : ce qui ne tient pas reprend au
+   créneau suivant (une tâche quotidienne déjà jouée n'est plus due ; une
+   tâche partielle reprend grâce au curseur). Les deux créneaux suivants ne
+   font donc rien quand le premier a tout terminé. Chaque tâche prend un
+   verrou en base, si bien que deux passages simultanés ne la jouent pas
+   deux fois.
 
    L'arrêt général suspend tout, observation comprise. Un moteur
    désactivé ou arrêté ne fait rien tourner. Une tâche qui dépend d'une

@@ -14,12 +14,18 @@ function loadRoute(relativePath, { modules = {}, env = {} } = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const exports = {};
+  // La voie v2 n'utilise ni les prix ni d'autre boutique (voir paniers-mesure.test.cjs pour v3).
+  const tous = {
+    '@/lib/boutique': { BOUTIQUE_DEFAUT: 'sc' },
+    '@/lib/product-price': { effectiveUnitPrice: () => assert.fail('prix inutile en v2'), resolveDiscount: () => ({}) },
+    ...modules,
+  };
   vm.runInNewContext(code, {
     exports,
     require(name) {
       if (name === 'next/server') return { NextResponse: Object.assign(Response, { json: Response.json }) };
-      if (!Object.hasOwn(modules, name)) throw new Error(`Dépendance non simulée : ${name}`);
-      return modules[name];
+      if (!Object.hasOwn(tous, name)) throw new Error(`Dépendance non simulée : ${name}`);
+      return tous[name];
     },
     fetch: () => { throw new Error('Réseau interdit dans ce test'); },
     process: { env },
@@ -50,11 +56,12 @@ test('Paniers : compteurs anonymes nettoyés, sans détail', async () => {
   ] } });
   assert.deepEqual(await r.json(), { ok: true });
   assert.equal(appels.length, 1);
-  assert.equal(appels[0].nom, 'paniers_enregistrer_v1');
+  // Depuis la mesure du 7 décembre : les compteurs v2 vont aux tables par boutique.
+  assert.equal(appels[0].nom, 'paniers_mesure_compteurs_v1');
   assert.deepEqual(JSON.parse(JSON.stringify(appels[0].args)), {
+    p_boutique: 'sc',
     p_demarres: 1,
     p_lignes: [{ id: 'p1', ajouts: 2, retraits: 0 }, { id: 'p2', ajouts: 99, retraits: 0 }],
-    p_panier: null,
   });
 });
 
@@ -116,56 +123,4 @@ test('Paniers : une panne de base ne remonte pas à la vitrine', async () => {
   assert.equal(r.status, 200);
 });
 
-function routeAdmin(donnees, { erreur = null, auth = true } = {}) {
-  const lectures = [];
-  const from = (table) => {
-    const etat = { table, filtres: [] };
-    lectures.push(etat);
-    const fin = async () => (erreur && table !== 'products' ? { data: null, error: { message: erreur } } : { data: donnees[table] || [], error: null });
-    const chaine = {
-      select: (c) => { etat.colonnes = c; return chaine; },
-      gte: (c, v) => { etat.filtres.push(['gte', c, v]); return chaine; },
-      gt: () => chaine, order: () => chaine, limit: fin, in: fin,
-      delete: () => assert.fail('la lecture ne supprime rien'),
-    };
-    return chaine;
-  };
-  const { GET } = loadRoute('admin/paniers', {
-    modules: { '@/lib/supabase': { supabaseAdmin: { from } }, '@/lib/auth': { requireAuth: async () => auth } },
-  });
-  return { GET, lectures };
-}
-
-test('Admin paniers : agrégats sommés, produits en tête nommés, détail sans commande', async () => {
-  const u1 = 'e1010000-0000-4000-8000-000000000001';
-  const u2 = 'e1010000-0000-4000-8000-000000000002';
-  const { GET, lectures } = routeAdmin({
-    live_carts: [{ sid: 'abcdefgh-1', statut: 'en_cours', total: '7.00', page_type: 'produit' }],
-    paniers_agregats: [
-      { produit_id: '', ajouts: 0, retraits: 0, demarres: 3 }, { produit_id: '', ajouts: 0, retraits: 0, demarres: 2 },
-      { produit_id: u1, ajouts: 4, retraits: 1, demarres: 0 }, { produit_id: u2, ajouts: 6, retraits: 0, demarres: 0 },
-      { produit_id: u1, ajouts: 3, retraits: 0, demarres: 0 },
-    ],
-    products: [{ id: u1, name_fr: 'Kex', image_url: null }, { id: u2, name_fr: 'Daim', image_url: '/media/daim.webp' }],
-  });
-  const r = await GET(new Request('http://127.0.0.1/api/admin/paniers?h=500'));
-  const d = await r.json();
-  assert.equal(d.agregats.demarres, 5);
-  assert.equal(d.agregats.ajouts, 13);
-  assert.equal(d.agregats.retraits, 1);
-  assert.deepEqual(d.agregats.produits.map(p => [p.nom, p.ajouts]), [['Kex', 7], ['Daim', 6]]);
-  assert.equal(d.paniers[0].total, 7);
-  assert.equal(d.paniers[0].commande, undefined);
-  // h borné à 168 : la fenêtre ne dépasse jamais 7 jours.
-  const depuis = lectures.find(l => l.table === 'live_carts').filtres[0][2];
-  assert.ok(Date.now() - Date.parse(depuis) <= 168 * 3600_000 + 5000);
-  assert.ok(!/order_id|page,|\bpage\b(?!_)/.test(lectures.find(l => l.table === 'live_carts').colonnes));
-});
-
-test('Admin paniers : migration absente signalée, accès refusé sans session', async () => {
-  const { GET } = routeAdmin({}, { erreur: 'column live_carts.statut does not exist' });
-  const d = await (await GET(new Request('http://127.0.0.1/api/admin/paniers'))).json();
-  assert.equal(d.migration, '20261206190000_paniers_conformes');
-  const refus = routeAdmin({}, { auth: false });
-  assert.equal((await refus.GET(new Request('http://127.0.0.1/api/admin/paniers'))).status, 401);
-});
+// Lecture admin : voir tests/paniers-mesure.test.cjs (quatre niveaux depuis le 7 décembre).
