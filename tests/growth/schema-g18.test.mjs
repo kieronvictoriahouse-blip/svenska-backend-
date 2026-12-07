@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { base, fichier, migrations, racine, valeur } from './base-pglite.mjs';
+import { base, fichier, migrations, racine, revenirA, valeur } from './base-pglite.mjs';
 
 /* Migration 118 (MIE, veille concurrentielle) dans un PostgreSQL éphémère
    (PGlite), sans réseau : droits, verdicts posés une fois, garde-fou de
@@ -31,6 +31,7 @@ const colonnes = async (db, vue) => (await db.query(`SELECT * FROM growth.${vue}
 test('MIE veille concurrentielle : schéma, garde-fous, événements, contrats, retour arrière', async t => {
   const db = await base();
   t.after(() => db.close());
+  await revenirA(db, 118);
   const produit = async (nom, prix) => (await valeur(db, `INSERT INTO public.products (name_sv, name_fr, name_en, price) VALUES ($1, $1, $1, $2) RETURNING id`, [nom, prix])).id;
   const PA = await produit('Daim 460 g', 6.9);
   const PB = await produit('Kexchoklad', 4.9);

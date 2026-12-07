@@ -423,6 +423,44 @@ test('rapport : synthèse chiffrée, tableaux, précautions, cellules neutralis�
   assert.ok(enorme.texte.length <= 60_000, 'contrainte de la table : 60 000 caractères');
 });
 
+test('rapport : assortiments et frais de livraison des concurrents, forme d’avant sans eux, section illisible signalée', () => {
+  const base = { semaine: '2026-11-30', au: '2026-12-06', jourPositions: null, positions: [], evenements: [], candidats: [], sources: [], cibles: [],
+    transmis: { supply: 0, marketing: 0 }, genereLe: '2026-12-07T06:00:00.000Z' };
+  const avant = RA.construireRapport(base);
+  assert.ok(!('assortiments' in avant.contenu) && !('livraisons' in avant.contenu), 'sans les nouvelles entrées : contenu inchangé');
+  assert.doesNotMatch(avant.texte, /Assortiments concurrents|Frais de livraison comparés/);
+
+  const a = (code, x) => ({ competitor_code: code, competitor_nom: code[0].toUpperCase() + code.slice(1), pays: 'FR', references_90j: 0, en_commun: 0,
+    absents_ici: 0, nouveautes: 0, en_rupture: 0, en_promotion: 0, derniere_observation: null, ...x });
+  const l = (code, x) => ({ competitor_code: code, competitor_nom: code[0].toUpperCase() + code.slice(1), pays: 'FR', livre_en_france: 'oui',
+    frais_livraison_eur: null, seuil_livraison_eur: null, observe_le: '2026-12-05', ...x });
+  const { contenu, texte } = RA.construireRapport({ ...base,
+    assortiments: [a('mathem', { pays: 'SE' }), a('candyrock', { references_90j: 2, en_commun: 1, absents_ici: 1, nouveautes: 1, en_rupture: 1, en_promotion: 1, derniere_observation: '2026-12-05' }),
+      a('candymix', { references_90j: 5, en_commun: 5 })],
+    livraisons: [l('scandmarkt', { pays: 'DE', frais_livraison_eur: 9.9, seuil_livraison_eur: 80 }), l('ica', { pays: 'SE', livre_en_france: 'non' }),
+      l('capalus', { pays: 'NL', livre_en_france: 'a_confirmer', frais_livraison_eur: 7.5 }), l('karamell', { frais_livraison_eur: 3.9, seuil_livraison_eur: 49 })],
+    port: { cout: 4.9, franco: 29 },
+  });
+  assert.deepEqual(contenu.assortiments.map(x => x.competitor_code), ['candyrock', 'candymix'], 'concurrent sans relevé écarté ; absentes ici d’abord');
+  assert.deepEqual(contenu.livraisons.map(x => [x.competitor_code, x.ecart_port_eur]), [['karamell', -1], ['capalus', 2.6], ['scandmarkt', 5]], 'sans frais connus : écarté ; port le moins cher d’abord');
+  assert.deepEqual(contenu.port, { cout: 4.9, franco: 29 });
+  assert.equal(contenu.synthese.concurrents_assortiment, 2);
+  assert.equal(contenu.synthese.port_moins_cher_que_nous, 1);
+  assert.match(texte, /## Assortiments concurrents \(90 derniers jours\)/);
+  assert.match(texte, /\| Candyrock \| FR \| 2 \| 1 \| 1 \| 1 \| 1 \| 1 \| 05\/12\/2026 \|/);
+  assert.match(texte, /« Absentes ici »/);
+  assert.match(texte, /Chez nous \(France\) : 4,90 €, offerte dès 29,00 €\./);
+  assert.match(texte, /\| Capalus \| NL \| à confirmer \| 7,50 € \| — \| \+2,60 € \| 05\/12\/2026 \|/);
+  assert.match(texte, /une opération ponctuelle de sa part/);
+
+  const sansPort = RA.construireRapport({ ...base, livraisons: [l('karamell', { frais_livraison_eur: 3.9 })], port: null, indisponibles: ['assortiments concurrents'] });
+  assert.equal(sansPort.contenu.livraisons[0].ecart_port_eur, null);
+  assert.equal(sansPort.contenu.synthese.port_moins_cher_que_nous, null);
+  assert.match(sansPort.texte, /écarts non calculés/);
+  assert.match(sansPort.texte, /Sections non lues cette semaine \(base indisponible\) : assortiments concurrents\./);
+  assert.deepEqual(sansPort.contenu.sections_indisponibles, ['assortiments concurrents']);
+});
+
 /* ─── Tâche quotidienne et rapport : base simulée (Proxy) ────── */
 
 function fausseBase(repondre) {
@@ -621,6 +659,27 @@ test('rapport hebdomadaire : semaine écoulée, noms produits, comptes transmis,
   assert.deepEqual(ligne.contenu.transmis, { supply: 3, marketing: 4 });
   assert.match(ligne.texte, /Daim 460 g/);
   assert.deepEqual(ecritesPublic(b), []);
+  const vues = b.requetes.filter(q => /^v_concurrence_(assortiment|livraison)_v1$/.test(q.table));
+  assert.equal(vues.length, 2, 'assortiments et frais lus sur les vues 119');
+  for (const q of vues) {
+    assert.ok(q.ops.some(([k, v]) => k === 'eq' && v[0] === 'valide' && v[1] === true), `${q.table} : concurrents validés seulement`);
+    assert.ok(q.ops.some(([k, v]) => k === 'eq' && v[0] === 'actif' && v[1] === true), `${q.table} : concurrents actifs seulement`);
+  }
+  assert.deepEqual(ligne.contenu.assortiments, []);
+  assert.deepEqual(ligne.contenu.livraisons, []);
+  assert.ok(ligne.contenu.port && ligne.contenu.port.cout > 0, 'notre port lu sur la règle du back-office');
+
+  // Vue absente (119 non appliquée) : le rapport part quand même, la section est signalée.
+  const b2 = fausseBase((q) => {
+    if (fait(q, 'upsert')) return { data: null, error: null };
+    if (q.table === 'v_concurrence_assortiment_v1') return { data: null, error: { message: 'relation does not exist' } };
+    return { data: [], error: null };
+  });
+  await chargerTaches(b2).genererRapport('sc', LUNDI);
+  const l2 = arg(b2.requetes.find(q => q.table === 'rapports_concurrence'), 'upsert')[0];
+  assert.deepEqual(l2.contenu.sections_indisponibles, ['assortiments concurrents']);
+  assert.ok(!('assortiments' in l2.contenu));
+  assert.deepEqual(l2.contenu.livraisons, []);
 });
 
 /* ─── Aucune écriture sur nos prix ───────────────────────────── */

@@ -377,7 +377,7 @@ export async function genererRapport(boutique: string, maintenant: Date) {
   const dernier = verifier(await growthDb().from('concurrence_positions').select('jour')
     .eq('boutique_id', boutique).lte('jour', jour).order('jour', { ascending: false }).limit(1), 'positions') as any[] || [];
   const jourPositions: string | null = dernier[0]?.jour ? String(dernier[0].jour).slice(0, 10) : null;
-  const [positions, evenements, candidats, sources, cibles, supply, marketing] = await Promise.all([
+  const [positions, evenements, candidats, sources, cibles, supply, marketing, assortimentsLus, livraisonsLues, config] = await Promise.all([
     jourPositions ? toutLire<any>((de, a) => growthDb().from('concurrence_positions').select('*')
       .eq('boutique_id', boutique).eq('jour', jourPositions).order('product_id').range(de, a), 'positions') : Promise.resolve([]),
     toutLire<any>((de, a) => growthDb().from('v_concurrence_evenements_v1')
@@ -394,7 +394,21 @@ export async function genererRapport(boutique: string, maintenant: Date) {
       .eq('boutique_id', boutique).eq('engine', 'MIE').in('type', TYPES_SUPPLY).gte('detected_at', semaine + 'T00:00:00Z'),
     growthDb().from('opportunities').select('id', { count: 'exact', head: true })
       .eq('boutique_id', boutique).eq('engine', 'MIE').in('type', TYPES_MARKETING).gte('detected_at', semaine + 'T00:00:00Z'),
+    growthDb().from('v_concurrence_assortiment_v1')
+      .select('competitor_code, competitor_nom, pays, references_90j, en_commun, absents_ici, nouveautes, en_rupture, en_promotion, derniere_observation')
+      .eq('boutique_id', boutique).eq('valide', true).eq('actif', true).order('competitor_code').limit(200),
+    growthDb().from('v_concurrence_livraison_v1')
+      .select('competitor_code, competitor_nom, pays, livre_en_france, frais_livraison_eur, seuil_livraison_eur, observe_le')
+      .eq('boutique_id', boutique).eq('valide', true).eq('actif', true).order('competitor_code').limit(200),
+    configBoutique(boutique, 'free_shipping_threshold, ship_promo_active, ship_promo_from, ship_promo_until, ship_promo_threshold'),
   ]);
+  /* Sections ajoutées par 119 : une vue illisible ne fait pas tomber le
+     rapport, elle est signalée dans « Qualité des données ». */
+  const indisponibles: string[] = [];
+  const doux = (r: any, nom: string): any[] | undefined => (r?.error ? (indisponibles.push(nom), undefined) : r?.data || []);
+  const aLire = doux(assortimentsLus, 'assortiments concurrents');
+  const lLire = doux(livraisonsLues, 'frais de livraison');
+  const port = resolveShipping(config || {}, { at: maintenant });
   const ids = positions.map(p => p.product_id);
   const noms = new Map<string, string>();
   for (let i = 0; i < ids.length; i += 200) {
@@ -417,6 +431,19 @@ export async function genererRapport(boutique: string, maintenant: Date) {
     cibles: verifier(cibles, 'cibles') as any[] || [],
     transmis: { supply: (supply as any).count ?? 0, marketing: (marketing as any).count ?? 0 },
     genereLe: maintenant.toISOString(),
+    assortiments: aLire?.map(a => ({
+      competitor_code: String(a.competitor_code), competitor_nom: String(a.competitor_nom ?? a.competitor_code), pays: a.pays ?? null,
+      references_90j: Number(a.references_90j) || 0, en_commun: Number(a.en_commun) || 0, absents_ici: Number(a.absents_ici) || 0,
+      nouveautes: Number(a.nouveautes) || 0, en_rupture: Number(a.en_rupture) || 0, en_promotion: Number(a.en_promotion) || 0,
+      derniere_observation: a.derniere_observation ? String(a.derniere_observation).slice(0, 10) : null,
+    })),
+    livraisons: lLire?.map(l => ({
+      competitor_code: String(l.competitor_code), competitor_nom: String(l.competitor_nom ?? l.competitor_code), pays: l.pays ?? null,
+      livre_en_france: l.livre_en_france ?? null, frais_livraison_eur: n(l.frais_livraison_eur), seuil_livraison_eur: n(l.seuil_livraison_eur),
+      observe_le: l.observe_le ? String(l.observe_le).slice(0, 10) : null,
+    })),
+    port: Number.isFinite(port.cost) && Number.isFinite(port.threshold) ? { cout: port.cost, franco: port.threshold } : null,
+    indisponibles,
   });
   verifier(await growthDb().from('rapports_concurrence').upsert({ boutique_id: boutique, semaine, genere_le: new Date().toISOString(), contenu, texte },
     { onConflict: 'boutique_id,semaine' }), 'rapport');

@@ -13,6 +13,17 @@ export type PositionNommee = Position & { nom: string };
 export type CandidatLu = { domaine: string; source: string; vues: number; premiere_vue: string; derniere_vue: string; indicateurs: Record<string, unknown> };
 export type SourceLue = { source: string; configured: boolean; last_success_at: string | null; last_error: string | null; last_error_at: string | null };
 export type CibleLue = { competitor_code: string; url: string; dernier_statut: string | null; dernier_message: string | null; derniere_collecte_le: string | null };
+/** Ligne de growth.v_concurrence_assortiment_v1 (90 derniers jours, concurrents validés). */
+export type AssortimentLu = {
+  competitor_code: string; competitor_nom: string; pays: string | null;
+  references_90j: number; en_commun: number; absents_ici: number; nouveautes: number; en_rupture: number; en_promotion: number;
+  derniere_observation: string | null;
+};
+/** Ligne de growth.v_concurrence_livraison_v1 (dernier relevé de frais connu). */
+export type LivraisonLue = {
+  competitor_code: string; competitor_nom: string; pays: string | null; livre_en_france: string | null;
+  frais_livraison_eur: number | null; seuil_livraison_eur: number | null; observe_le: string | null;
+};
 
 export type EntreeRapport = {
   semaine: string;            // lundi de la semaine écoulée
@@ -25,6 +36,13 @@ export type EntreeRapport = {
   cibles: CibleLue[];
   transmis: { supply: number; marketing: number };
   genereLe: string;
+  /* Facultatifs : un rapport sans eux garde exactement sa forme d'avant. */
+  assortiments?: AssortimentLu[];
+  livraisons?: LivraisonLue[];
+  /** Notre port France (règle du back-office au jour du rapport). */
+  port?: { cout: number; franco: number } | null;
+  /** Sections qui n'ont pas pu être lues : signalées, jamais montrées vides. */
+  indisponibles?: string[];
 };
 
 const LIGNES_MAX = 15;
@@ -60,6 +78,14 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
   const parType = new Map<string, EvenementVeille[]>();
   for (const ev of e.evenements) parType.set(ev.evenement, [...(parType.get(ev.evenement) || []), ev]);
   const erreurs = e.cibles.filter(c => c.dernier_statut && c.dernier_statut !== 'ok');
+  // Concurrents relevés sur 90 jours, ceux qui ont le plus de références absentes chez nous d'abord.
+  const assortiments = [...(e.assortiments || [])].filter(a => a.references_90j > 0)
+    .sort((a, b) => b.absents_ici - a.absents_ici || b.references_90j - a.references_90j || a.competitor_code.localeCompare(b.competitor_code));
+  // Frais connus, le port le moins cher d'abord ; écart = leur port − le nôtre (négatif : ils sont moins chers).
+  const portNous = e.port ?? null;
+  const livraisons = [...(e.livraisons || [])].filter(l => l.frais_livraison_eur !== null || l.seuil_livraison_eur !== null)
+    .sort((a, b) => (a.frais_livraison_eur ?? Infinity) - (b.frais_livraison_eur ?? Infinity) || a.competitor_code.localeCompare(b.competitor_code))
+    .map(l => ({ ...l, ecart_port_eur: portNous && l.frais_livraison_eur !== null ? arr(l.frais_livraison_eur - portNous.cout) : null }));
 
   const synthese = {
     produits_compares: p.length,
@@ -74,6 +100,8 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
     hors_marche_sans_baisse: horsMarche.length, differenciation: differenciation.length, a_documenter: aDocumenter,
     evenements: Object.fromEntries(Array.from(parType.entries()).map(([k, v]) => [k, v.length])),
     candidats: e.candidats.length, pages_en_erreur: erreurs.length,
+    concurrents_assortiment: assortiments.length,
+    port_moins_cher_que_nous: portNous ? livraisons.filter(l => l.ecart_port_eur !== null && l.ecart_port_eur < 0).length : null,
   };
   const ligneReco = (x: PositionNommee) => ({
     product_id: x.product_id, produit: x.nom, prix: x.notre_prix_eur, propose: x.prix_propose_eur, base: x.base_comparaison,
@@ -88,6 +116,7 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
     'Marge « réelle » = taux de contribution C06 (Supply) des lignes vendues ; « estimée » = prix − coût d’achat de la fiche, sans port ni frais.',
     'Publicité comparative (art. L122-1 du Code de la consommation) : vérifier les relevés et la formulation avant toute mention publique d’un prix concurrent.',
   ];
+  if (e.livraisons) precautions.push('Frais de livraison : dernier tarif relevé chez chaque concurrent ; une opération ponctuelle de sa part peut l’avoir changé depuis.');
 
   const contenu = {
     version: 1, semaine: e.semaine, au: e.au, positions_du: e.jourPositions, genere_le: e.genereLe, synthese,
@@ -97,6 +126,9 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
     candidats: e.candidats, sources: e.sources,
     cibles_en_erreur: erreurs.map(c => ({ concurrent: c.competitor_code, url: c.url, statut: c.dernier_statut, message: c.dernier_message })),
     transmis: e.transmis, precautions,
+    ...(e.assortiments ? { assortiments } : {}),
+    ...(e.livraisons ? { livraisons, port: portNous } : {}),
+    ...(e.indisponibles?.length ? { sections_indisponibles: e.indisponibles } : {}),
   };
 
   const md: string[] = [];
@@ -131,6 +163,25 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
   md.push('## Différenciation : concurrents en rupture', '');
   md.push(tableau(['Produit', 'Relevés', 'En stock ailleurs'], differenciation.slice(0, LIGNES_MAX).map(x => [x.nom, x.concurrents, x.concurrents_en_stock])));
 
+  if (e.assortiments) {
+    md.push('## Assortiments concurrents (90 derniers jours)', '');
+    md.push(tableau(['Concurrent', 'Pays', 'Références relevées', 'En commun', 'Absentes ici', 'Nouveautés', 'En rupture', 'En promotion', 'Dernier relevé'],
+      assortiments.slice(0, LIGNES_MAX).map(a => [a.competitor_nom, a.pays, a.references_90j, a.en_commun, a.absents_ici, a.nouveautes, a.en_rupture, a.en_promotion,
+        a.derniere_observation ? jourFr(String(a.derniere_observation).slice(0, 10)) : '—'])));
+    if (assortiments.some(a => a.absents_ici > 0)) {
+      md.push('« Absentes ici » : références relevées chez le concurrent sans produit rapproché dans notre catalogue. Piste d’assortiment à examiner avec Supply, pas une décision.', '');
+    }
+  }
+
+  if (e.livraisons) {
+    md.push('## Frais de livraison comparés', '');
+    md.push(portNous ? `Chez nous (France) : ${eur(portNous.cout)}, offerte dès ${eur(portNous.franco)}.` : 'Notre règle de port n’a pas pu être lue : écarts non calculés.', '');
+    const livre: Record<string, string> = { oui: 'oui', a_confirmer: 'à confirmer', non: 'non' };
+    md.push(tableau(['Concurrent', 'Pays', 'Livre en France', 'Port', 'Offerte dès', 'Écart avec nous', 'Relevé le'],
+      livraisons.slice(0, LIGNES_MAX).map(l => [l.competitor_nom, l.pays, l.livre_en_france ? livre[l.livre_en_france] ?? l.livre_en_france : '—',
+        eur(l.frais_livraison_eur), eur(l.seuil_livraison_eur), signe(l.ecart_port_eur), l.observe_le ? jourFr(String(l.observe_le).slice(0, 10)) : '—'])));
+  }
+
   md.push('## Mouvements de la semaine', '');
   if (!e.evenements.length) md.push('_Aucun mouvement détecté (relevés insuffisants ou marché stable)._', '');
   for (const [type, titre] of Object.entries(EVENEMENTS)) {
@@ -152,6 +203,7 @@ export function construireRapport(e: EntreeRapport): { contenu: Record<string, u
     md.push(`${erreurs.length} pages suivies en échec :`, '');
     md.push(tableau(['Concurrent', 'Page', 'Statut', 'Message'], erreurs.slice(0, LIGNES_MAX).map(c => [c.competitor_code, c.url, c.dernier_statut, c.dernier_message])));
   }
+  if (e.indisponibles?.length) md.push(`Sections non lues cette semaine (base indisponible) : ${e.indisponibles.join(', ')}.`, '');
   if (aDocumenter) md.push(`${aDocumenter} produits relevés chez un concurrent sans comparaison possible (format illisible ou prix manquant) : compléter le poids de la fiche ou le relevé.`, '');
 
   md.push('## Précautions', '');
