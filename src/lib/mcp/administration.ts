@@ -66,6 +66,8 @@ export async function etatEcran(user: User, d: DepsAdmin) {
     admin ? listerAdmins(d) : Promise.resolve([]),
     d.mcp.from('politiques').select('*').order('cree_le', { ascending: false }).limit(100),
   ]);
+  // Rapport de l'agent (migration 502) : absent = rien à montrer, jamais une erreur d'écran.
+  const rapportAgent = await d.mcp.from('agent_rapports').select('jour, mode, contenu, envoye_le').order('jour', { ascending: false }).limit(1);
   const listeProfils = (ok(profils, 'profils') as any[]) || [];
   const libelle = new Map(listeProfils.map(p => [p.user_id, p.libelle]));
   // Connexions actives = familles de jetons non révoquées, regroupées par personne et assistant.
@@ -96,6 +98,7 @@ export async function etatEcran(user: User, d: DepsAdmin) {
     outils: d.outils.map(o => ({ nom: o.nom, titre: o.titre, domaine: o.domaine, niveau: o.niveau, lecture_seule: o.lectureSeule, actif: etatOutils.get(o.nom)?.actif !== false, motif: etatOutils.get(o.nom)?.motif ?? null })),
     types_actions: typesActions().map(t => ({ type: t.type, titre: t.titre, niveau: t.niveau, conversation_possible: t.conversationPossible, conversation: reglages[`actions.${t.type}.conversation`] === true, active: reglages[`actions.${t.type}.active`] !== false })),
     actions: ((ok(actions, 'actions') as any[]) || []).filter(a => admin || a.user_id === user.id).map(a => ({ ...a, personne: libelle.get(a.user_id) ?? '?', a_moi: a.user_id === user.id, empreinte: a.user_id === user.id && a.statut === 'en_attente' ? a.empreinte : undefined })),
+    agent_rapport: rapportAgent.error ? null : (rapportAgent.data || [])[0] ?? null,
     types_delegables: typesActions().filter(t => t.delegation).map(t => ({ type: t.type, titre: t.titre, niveau: t.niveau, canal: t.delegation!.canal, categories: t.delegation!.categories })),
     // Lecture en échec (migration 501 absente) = liste vide, jamais une erreur d'écran.
     politiques: ((politiques.error ? [] : politiques.data) as any[] || []).filter(p => admin || p.user_id === user.id).map(p => ({

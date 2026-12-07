@@ -10,6 +10,7 @@ import { TACHES_REDACTION } from './redaction';
 import { TACHES_MIE } from '../marche/taches';
 import { TACHES_VEILLE } from '../marche/veille/taches';
 import { TACHES_SUPPLY_EXEC } from '@/lib/supply/taches';
+import { TACHES_AGENT } from '@/lib/mcp/agent/taches';
 
 /* Registre des tâches de l'orchestrateur, par code (growth.jobs.code).
    Chaque moteur ajoute UNE ligne d'import et UNE ligne d'étalement ;
@@ -29,4 +30,5 @@ export const TACHES: Record<string, Tache> = {
   ...TACHES_MIE,
   ...TACHES_VEILLE,
   ...TACHES_SUPPLY_EXEC,
+  ...TACHES_AGENT,   // agent opérationnel MCP (moteur AGT, migration 502, désactivé)
 };

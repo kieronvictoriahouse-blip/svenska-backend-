@@ -1,0 +1,188 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { magasinMemoire, profils, KIERON } from './magasin-memoire.mjs';
+
+/* Lot 3 : l'agent serveur. Base factice à filtres (eq, is, gt, gte, lt,
+   in, upsert, update) ; actions, autorisations et profils viennent du
+   magasin en mémoire. On vérifie : simulation sans effet, initiatives
+   seulement sous autorisation « serveur », jamais deux fois, mémoire des
+   signaux, un rapport par jour, aucune donnée financière. */
+
+const require = createRequire(import.meta.url);
+const { charger } = require('./outillage.cjs');
+const agent = charger('src/lib/mcp/agent/orchestrateur.ts');
+const textes = charger('src/lib/mcp/agent/textes.ts');
+const sc = charger('src/lib/mcp/outils/service-client.ts');
+const { configMcp } = charger('src/lib/mcp/config.ts');
+
+const C = configMcp({ MCP_ACTIF: '1', MCP_ORIGINE: 'https://admin.exemple.test' });
+const MAINTENANT = new Date('2026-12-08T06:30:00Z');
+const ilYa = (j) => new Date(MAINTENANT.getTime() - j * 86_400_000).toISOString();
+
+function table(fournir) {
+  return {
+    from(nom) {
+      const filtres = []; let lim = 10_000; let maj = null; let mode = 'select';
+      const lignes = () => fournir(nom);
+      const ch = {
+        select: () => ch, order: () => ch,
+        eq: (k, v) => { filtres.push(r => r[k] === v); return ch; },
+        is: (k, v) => { filtres.push(r => (r[k] ?? null) === v); return ch; },
+        gt: (k, v) => { filtres.push(r => String(r[k]) > String(v)); return ch; },
+        gte: (k, v) => { filtres.push(r => r[k] != null && String(r[k]) >= String(v)); return ch; },
+        lt: (k, v) => { filtres.push(r => r[k] != null && String(r[k]) < String(v)); return ch; },
+        in: (k, vs) => { filtres.push(r => vs.includes(r[k])); return ch; },
+        not: () => ch,
+        limit: (n) => { lim = n; return ch; },
+        upsert: (vals, opt) => {
+          const cle = opt?.onConflict || 'id'; const t = lignes();
+          for (const v of [].concat(vals)) { const i = t.findIndex(r => r[cle] === v[cle]); if (i >= 0) t[i] = { ...t[i], ...v }; else t.push({ ...v }); }
+          mode = 'ecrit'; return ch;
+        },
+        insert: (vals) => { for (const v of [].concat(vals)) lignes().push({ ...v }); mode = 'ecrit'; return ch; },
+        update: (v) => { maj = v; mode = 'maj'; return ch; },
+        resultat() {
+          const t = lignes();
+          if (mode === 'maj') { for (const r of t) if (filtres.every(f => f(r))) Object.assign(r, maj); return { data: [], error: null }; }
+          if (mode === 'ecrit') return { data: null, error: null };
+          return { data: t.filter(r => filtres.every(f => f(r))).slice(0, lim).map(r => ({ ...r })), error: null };
+        },
+        maybeSingle: () => Promise.resolve({ data: ch.resultat().data?.[0] ?? null, error: null }),
+        single: () => Promise.resolve({ data: ch.resultat().data?.[0] ?? null, error: null }),
+        then: (ok, ko) => Promise.resolve(ch.resultat()).then(ok, ko),
+      };
+      return ch;
+    },
+  };
+}
+
+function monde({ reglages = {}, simulation = false, politique = true, commandes } = {}) {
+  const m = magasinMemoire({ reglages: { 'execution.active': true, ...reglages } }); profils(m);
+  if (politique) {
+    const p = { id: '77777777-7777-4777-8777-000000000001', type_action: 'client.email_operationnel', categories: ['retard'], user_id: KIERON, assistants: ['serveur'], canal: 'operationnel', plafond_jour: 10, montant_max_minor: null, expire_le: ilYa(-30), note: null, cree_le: ilYa(1), cree_par: 't', revoque_le: null, revoque_par: null };
+    m.t.politiques.set(p.id, p);
+  }
+  const pub = {
+    orders: commandes ?? [
+      { id: 'o1', order_number: 'SD-0301', status: 'paid', is_test: false, lang: 'fr', created_at: ilYa(5), backorder_at: null, customer_email: 'a@exemple.test' },
+      { id: 'o2', order_number: 'SD-0302', status: 'preparing', is_test: false, lang: 'sv', created_at: ilYa(4), backorder_at: null, customer_email: 'b@exemple.test' },
+      { id: 'o3', order_number: 'SD-0303', status: 'paid', is_test: false, lang: 'fr', created_at: ilYa(6), backorder_at: ilYa(2), customer_email: 'c@exemple.test' },   // reliquat : exclu
+      { id: 'o4', order_number: 'SD-0304', status: 'paid', is_test: false, lang: 'fr', created_at: ilYa(1), backorder_at: null, customer_email: 'd@exemple.test' },   // trop récent
+    ],
+    order_line_choices: [],
+    inbox_messages: [{ id: '55555555-5555-4555-8555-555555555555', folder: 'INBOX', from_name: 'A B', from_email: 'a@exemple.test', subject: 'SD-0301 ?', preview: '…', sent_at: ilYa(2), answered: false, attachments: [] }],
+  };
+  const growth = { alerts: [], jobs: [], actions: [{ boutique_id: 'sc', engine: 'RET', action_type: 'email.campagne', title: 'Campagne de Noël', status: 'proposed', risk: 'R2', created_at: ilYa(1) }] };
+  const supply = { anomalies: [{ boutique_id: 'sc', etat: 'ouverte', gravite: 'haute', type: 'depense_inconnue', objet: 'Facture fournisseur 4321,99 €', montant_minor: 432199, vue_derniere: ilYa(1) }] };
+  const mcpT = { agent_signaux: [], agent_rapports: [] };
+  const fournirMcp = (nom) => nom === 'actions' ? [...m.t.actions.values()] : nom === 'politiques' ? [...m.t.politiques.values()] : nom === 'profils' ? [...m.t.profils.values()] : (mcpT[nom] ||= []);
+  const schemas = { growth: table(n => (growth[n] ||= [])), supply: table(n => (supply[n] ||= [])), mcp: table(fournirMcp) };
+  const db = { ...table(n => (pub[n] ||= [])), schema: (s) => schemas[s] };
+  const envoisClients = []; const rapports = [];
+  const pont = {
+    async appeler(_h, appel) {
+      if ((appel.methode || 'GET') === 'GET') { const id = appel.params?.id; return { statut: 200, json: { order: pub.orders.find(o => o.id === id) } }; }
+      if (appel.chemin === '/api/inbox/send') { envoisClients.push(appel.corps); return { statut: 200, json: { ok: true } }; }
+      return { statut: 404, json: {} };
+    },
+  };
+  const deps = {
+    magasin: m, mcp: schemas.mcp, db, config: C, maintenant: MAINTENANT, simulation, administrateurs: ['titulaire@exemple.test', 'associee@exemple.test'],
+    pontPour: () => pont, envoyerRapport: async (to, objet, html) => { rapports.push({ to, objet, html }); },
+  };
+  return { m, pub, mcpT, deps, envoisClients, rapports };
+}
+
+test('textes de retard : trois langues, passent le filtre opérationnel', () => {
+  for (const l of ['fr', 'en', 'sv', 'de', null]) {
+    const t = textes.emailRetard('SD-0301', l);
+    assert.match(t.objet, /SD-0301/);
+    assert.equal(sc.controleOperationnel(t.texte, t.objet), null, String(l));
+  }
+});
+
+test('simulation : rapport enregistré, ce qui aurait été fait, rien d’envoyé ni de préparé', async () => {
+  const w = monde({ simulation: true });
+  const b = await agent.cycleAgent(w.deps);
+  assert.equal(b.statut, 'ok', b.message);
+  assert.deepEqual([...b.rapport.initiatives.prevues].sort(), ['SD-0301', 'SD-0302']);
+  assert.equal(w.envoisClients.length, 0);
+  assert.equal(w.m.t.actions.size, 0);
+  assert.equal(w.rapports.length, 0);
+  assert.equal(w.mcpT.agent_rapports.length, 1);
+  assert.equal(w.mcpT.agent_rapports[0].mode, 'simulation');
+  assert.ok(w.mcpT.agent_signaux.length >= 3);
+});
+
+test('réel, sous autorisation « serveur » : clients prévenus une seule fois, rapport envoyé une seule fois', async () => {
+  const w = monde();
+  const b = await agent.cycleAgent(w.deps);
+  assert.equal(b.statut, 'ok', b.message);
+  assert.deepEqual([...b.rapport.initiatives.executees].sort(), ['SD-0301', 'SD-0302']);
+  assert.equal(w.envoisClients.length, 2);
+  assert.ok(w.envoisClients.some(e => e.to === 'b@exemple.test' && /beställning SD-0302/.test(e.subject)));
+  assert.ok([...w.m.t.actions.values()].every(a => a.canal === 'politique' && a.client_id === 'agent_serveur'));
+  assert.equal(w.rapports.length, 1);
+  assert.deepEqual(w.rapports[0].to, ['titulaire@exemple.test', 'associee@exemple.test']);
+  assert.match(w.rapports[0].html, /Clients prévenus d’un retard/);
+  assert.match(w.rapports[0].html, /Campagne de Noël/);                  // décision Growth en attente
+  // Deuxième passage du même matin : ni e-mail client, ni second rapport.
+  const b2 = await agent.cycleAgent(w.deps);
+  assert.equal(w.envoisClients.length, 2);
+  assert.equal(w.rapports.length, 1);
+  assert.match(b2.message, /déjà envoyé/);
+});
+
+test('aucune donnée financière dans le rapport de l’agent', async () => {
+  const w = monde();
+  const b = await agent.cycleAgent(w.deps);
+  const txt = JSON.stringify(b.rapport) + w.rapports.map(r => r.html).join('');
+  assert.ok(!/4321|4 321|432199/.test(txt), 'montant d’anomalie Supply dans le rapport');
+  assert.match(txt, /anomalie\(s\) Supply ouverte\(s\)/);
+});
+
+test('sans autorisation « serveur » (ou exécution coupée) : l’agent observe et rend compte, n’agit pas', async () => {
+  const w = monde({ politique: false });
+  const b = await agent.cycleAgent(w.deps);
+  assert.equal(b.rapport.initiatives.autorisees, false);
+  assert.match(b.rapport.initiatives.raison, /Aucune autorisation/);
+  assert.equal(w.envoisClients.length, 0);
+  assert.equal(w.m.t.actions.size, 0);
+  const w2 = monde({ reglages: { 'execution.active': false } });
+  const b2 = await agent.cycleAgent(w2.deps);
+  assert.match(b2.rapport.initiatives.raison, /coupée/);
+  assert.equal(w2.envoisClients.length, 0);
+});
+
+test('compte admin retiré à la personne qui a donné l’autorisation : plus rien en son nom', async () => {
+  const w = monde();
+  w.m.t.nonAdmins = new Set([KIERON]);
+  const b = await agent.cycleAgent(w.deps);
+  assert.equal(w.envoisClients.length, 0);
+  assert.ok(b.statut === 'ignoré' || /plus de profil/.test(b.rapport?.initiatives?.raison || ''), b.message);
+});
+
+test('arrêt d’urgence : l’agent ne fait rien', async () => {
+  const w = monde({ reglages: { arret_urgence: true } });
+  const b = await agent.cycleAgent(w.deps);
+  assert.equal(b.statut, 'ignoré');
+  assert.equal(w.mcpT.agent_rapports.length, 0);
+});
+
+test('mémoire : un signal disparu est résolu au cycle suivant et compté dans les résultats', async () => {
+  const w = monde({ simulation: true });
+  await agent.cycleAgent(w.deps);
+  const ouvert = w.mcpT.agent_signaux.find(s => s.cle === 'commande_non_expediee:SD-0301');
+  assert.ok(ouvert && !ouvert.resolu_le);
+  w.pub.orders.find(o => o.order_number === 'SD-0301').status = 'shipped';
+  w.mcpT.agent_rapports.length = 0;   // nouveau jour
+  const b = await agent.cycleAgent({ ...w.deps, maintenant: new Date(MAINTENANT.getTime() + 86_400_000) });
+  assert.ok(w.mcpT.agent_signaux.find(s => s.cle === 'commande_non_expediee:SD-0301').resolu_le);
+  assert.ok(b.rapport.resultats.some(r => /SD-0301/.test(r.detail)));
+});
+
+test('jour de Paris pour le rapport', () => {
+  assert.equal(agent.jourParis(new Date('2026-12-07T23:30:00Z')), '2026-12-08');
+  assert.equal(agent.jourParis(new Date('2026-07-07T21:59:00Z')), '2026-07-07');
+});

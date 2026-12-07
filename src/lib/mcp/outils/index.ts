@@ -1,6 +1,7 @@
 import { schemaFerme } from '../schema';
 import type { Outil } from '../types';
 import { outilsAchats } from './achats';
+import { outilsAgent } from './agent';
 import { outilsActions } from './actions';
 import { outilsCatalogue } from './catalogue';
 import { outilsCommandes } from './commandes';
@@ -20,7 +21,7 @@ import { outilsStocks } from './stocks';
 
 export const OUTILS: readonly Outil[] = [
   ...outilsDirection, ...outilsCommandes, ...outilsServiceClient, ...outilsCatalogue, ...outilsStocks, ...outilsAchats,
-  ...outilsFinance, ...outilsCroissance, ...outilsMarche, ...outilsConversion, ...outilsInfra, ...outilsActions,
+  ...outilsFinance, ...outilsCroissance, ...outilsMarche, ...outilsConversion, ...outilsInfra, ...outilsActions, ...outilsAgent,
 ];
 
 export function verifierRegistre(outils: readonly Outil[] = OUTILS): string[] {

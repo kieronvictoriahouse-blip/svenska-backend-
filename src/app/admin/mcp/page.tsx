@@ -123,6 +123,9 @@ export default function AssistantsMcpPage() {
         {etat.reglages['execution.active'] !== true && attente.length > 0 && <div style={{ ...petit, marginTop: 8 }}>L’exécution est coupée (réglage « execution.active ») : la confirmation sera refusée tant qu’un administrateur ne l’a pas autorisée.</div>}
       </div>
 
+      {/* Rapport de l'agent serveur (lot 3) */}
+      <RapportAgent r={etat.agent_rapport} carte={carte} h2={h2} petit={petit} />
+
       {/* Autorisations permanentes (D2) */}
       <Autorisations etat={etat} admin={admin} occupe={occupe} op={op} carte={carte} h2={h2} petit={petit} plein={plein} />
 
@@ -250,6 +253,41 @@ export default function AssistantsMcpPage() {
           </table>
         </div>
       </div>
+    </div>
+  );
+}
+
+const GRAVITES = ['critique', 'haute', 'moyenne', 'basse', 'info'];
+
+/* Dernier rapport quotidien de l'agent : même contenu que l'e-mail. */
+function RapportAgent({ r, carte, h2, petit }: any) {
+  if (!r) return (
+    <div className="sc-card" style={carte}>
+      <div style={h2}>Agent opérationnel</div>
+      <div style={petit}>Pas encore de rapport. L’agent tourne chaque matin avec la Growth Machine une fois son moteur (« AGT ») allumé dans Croissance ; il commence en simulation.</div>
+    </div>
+  );
+  const c = r.contenu || {};
+  const bloc = (titre: string, lignes: string[]) => (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ fontSize: 13, fontWeight: 600 }}>{titre} ({lignes.length})</div>
+      {lignes.length ? <ul style={{ margin: '4px 0', paddingLeft: 18, fontSize: 13, color: T.text2 }}>{lignes.slice(0, 12).map((l, i) => <li key={i}>{l}</li>)}</ul> : <div style={petit}>—</div>}
+    </div>
+  );
+  return (
+    <div className="sc-card" style={carte}>
+      <div style={h2}>Rapport de l’agent — {r.jour}{r.mode === 'simulation' ? ' (simulation)' : ''}</div>
+      <div style={petit}>{r.envoye_le ? `Envoyé par e-mail le ${date(r.envoye_le)}` : 'Non envoyé (simulation ou envoi coupé)'}</div>
+      {bloc('Décisions qui vous attendent', (c.decisions || []).map((x: any) => `${x.quoi} — ${x.ou}`))}
+      {bloc('Prochaines priorités', (c.priorites || []).map((p: any) => `[${GRAVITES[p.gravite] ?? p.gravite}] ${p.libelle}`))}
+      <details style={{ marginTop: 8 }}>
+        <summary style={{ cursor: 'pointer', fontSize: 13 }}>Actions, résultats et anomalies</summary>
+        {bloc('Actions exécutées (24 h)', (c.actions_executees || []).map((a: any) => `${a.quoi} (${a.par}, ${a.statut})`))}
+        {bloc('Résultats', (c.resultats || []).map((x: any) => `${x.quoi} : ${x.detail}`))}
+        {bloc('Anomalies', (c.anomalies || []).map((a: any) => `[${GRAVITES[a.gravite] ?? a.gravite}] ${a.libelle}${a.nouveau ? ' (nouveau)' : ''}`))}
+        {!!c.initiatives?.prevues?.length && bloc('Aurait prévenu de leur retard', [c.initiatives.prevues.join(', ')])}
+        {c.initiatives?.raison && <div style={{ ...petit, marginTop: 6 }}>{c.initiatives.raison}</div>}
+      </details>
     </div>
   );
 }
