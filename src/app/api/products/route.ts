@@ -6,6 +6,7 @@ import { resolveDiscount } from '@/lib/product-price';
 import { pourVitrine } from '@/lib/produit-public';
 import { champsFiche, controlerFiche, messageDoublon } from '@/lib/fiche-produit';
 import { boutiqueDeRequete, codeBoutique } from '@/lib/boutique';
+import { cacheSelon, CDN_CATALOGUE } from '@/lib/cache-public';
 
 export const maxDuration = 60;
 
@@ -120,7 +121,9 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ products: produits });
+  /* Vitrine : quelques minutes au CDN (src/lib/cache-public.ts) au lieu
+     d'une lecture du catalogue et des commandes à chaque page vue. */
+  return cacheSelon(NextResponse.json({ products: produits }), isAdmin, CDN_CATALOGUE);
 }
 
 export async function POST(req: NextRequest) {

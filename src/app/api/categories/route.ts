@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/auth';
 import { supabase, supabaseAdmin } from '@/lib/supabase';
 import { controlerRayon } from '@/lib/fiche-produit';
 import { boutiqueDeRequete, codeBoutique } from '@/lib/boutique';
+import { cacheSelon, CDN_FICHE } from '@/lib/cache-public';
 
 /* Boutique nommée par l'appel (?boutique= ou en-tête x-boutique). */
 const boutiqueExplicite = (req: NextRequest) =>
@@ -20,7 +21,7 @@ export async function GET(req: NextRequest) {
   if (!admin || boutiqueExplicite(req)) q = q.eq('boutique_id', boutiqueDeRequete(req));
   const { data, error } = await q.order('sort_order', { ascending: true });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ categories: data });
+  return cacheSelon(NextResponse.json({ categories: data }), admin, CDN_FICHE);
 }
 
 export async function POST(req: NextRequest) {

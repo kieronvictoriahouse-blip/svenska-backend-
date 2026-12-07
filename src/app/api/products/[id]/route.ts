@@ -5,6 +5,7 @@ import { rehostImage } from '@/lib/rehost-image';
 import { pourVitrine } from '@/lib/produit-public';
 import { champsFiche, controlerFiche, messageDoublon } from '@/lib/fiche-produit';
 import { boutiqueDeRequete, codeBoutique } from '@/lib/boutique';
+import { cacheSelon, CDN_FICHE } from '@/lib/cache-public';
 
 export const maxDuration = 60;
 
@@ -69,7 +70,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       if (d !== null) { (data as any).track_stock = true; (data as any).stock = d; }
       pourVitrine(data);
     }
-    return NextResponse.json({ product: data });
+    return cacheSelon(NextResponse.json({ product: data }), isAdmin, CDN_FICHE);
   }
 
   if (!isAdmin) pourVitrine(data);
@@ -81,7 +82,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     (data as any).stock = (data as any).stock - (r[params.id] || 0);
   }
 
-  return NextResponse.json({ product: data });
+  return cacheSelon(NextResponse.json({ product: data }), isAdmin, CDN_FICHE);
 }
 
 // ─── PUT /api/products/[id] ───────────────────────────────────────
