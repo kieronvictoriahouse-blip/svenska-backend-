@@ -15,13 +15,14 @@ let failRead = false;
 let reads = [];
 let donneesCohorte = [];
 let lecturesCohorte = [];
+let erreurCohorte = null;
 
 const fakeSupabase = {
   rpc(name, params) {
     lecturesCohorte.push({ name, params });
     const query = {
       order() { return query; },
-      range(from, to) { return Promise.resolve({ data: donneesCohorte.slice(from, to + 1) }); },
+      range(from, to) { return Promise.resolve(erreurCohorte ? { error: erreurCohorte } : { data: donneesCohorte.slice(from, to + 1) }); },
     };
     return query;
   },
@@ -282,6 +283,59 @@ test('lecture partagée : période trop volumineuse et panne levées, jamais de 
   try {
     await assert.rejects(lireSyntheseConversion('sc', periode, maintenant), /Lecture des commandes indisponible/);
   } finally { failRead = false; }
+});
+
+/* Contre-audit Supply de 5de6ab8 : quatre mutations survivaient déjà sur la
+   route. Le MCP lisant aussi cette synthèse, elles sont fermées par des tests. */
+const avecEnv = async (valeurs, f) => {
+  const avant = {};
+  for (const k of Object.keys(valeurs)) { avant[k] = process.env[k]; if (valeurs[k] == null) delete process.env[k]; else process.env[k] = valeurs[k]; }
+  try { return await f(); } finally {
+    for (const k of Object.keys(avant)) { if (avant[k] == null) delete process.env[k]; else process.env[k] = avant[k]; }
+  }
+};
+
+test('lecture partagée : aucune mesure d’expérience hors recette, même avec les offres de recette allumées', async () => {
+  const maintenant = new Date('2026-12-07T12:00:00Z');
+  const periode = lirePeriodeSynthese(new URLSearchParams(), maintenant);
+  donneesCohorte = [{ cart_id: 'p1', cart_created_at: '2026-11-20T10:00:00Z' }];
+  try {
+    for (const env of [
+      { CONVERSION_RECIPE_MODE: null, CONVERSION_OFFRES_RECETTE: '1' },
+      { CONVERSION_RECIPE_MODE: '1', CONVERSION_OFFRES_RECETTE: null },
+      { CONVERSION_RECIPE_MODE: '0', CONVERSION_OFFRES_RECETTE: '1' },
+    ]) {
+      const r = await avecEnv(env, () => lireSyntheseConversion('sc', periode, maintenant));
+      assert.equal('experience' in r, false, JSON.stringify(env));
+      assert.notEqual(r.cohorte, null);
+    }
+  } finally { donneesCohorte = []; }
+});
+
+test('lecture partagée : fonction de cohorte absente → null ; toute autre panne → erreur, jamais null', async () => {
+  const maintenant = new Date('2026-12-07T12:00:00Z');
+  const periode = lirePeriodeSynthese(new URLSearchParams(), maintenant);
+  try {
+    for (const code of ['PGRST202', '42883']) {
+      erreurCohorte = { code, message: 'absente' };
+      const r = await lireSyntheseConversion('sc', periode, maintenant);
+      assert.equal(r.cohorte, null, code);
+    }
+    for (const erreur of [{ code: 'XX000', message: 'panne' }, { code: '57014', message: 'délai' }, { message: 'sans code' }]) {
+      erreurCohorte = erreur;
+      await assert.rejects(lireSyntheseConversion('sc', periode, maintenant), /Lecture des paniers indisponible/, JSON.stringify(erreur));
+    }
+  } finally { erreurCohorte = null; }
+});
+
+test('lecture partagée : devise par défaut de la cohorte (sans vente) en EUR pour sc seulement', async () => {
+  const maintenant = new Date('2026-12-07T12:00:00Z');
+  const periode = lirePeriodeSynthese(new URLSearchParams(), maintenant);
+  donneesCohorte = [{ cart_id: 'p1', cart_created_at: '2026-11-20T10:00:00Z' }];
+  try {
+    assert.equal((await lireSyntheseConversion('sc', periode, maintenant)).cohorte.contribution.devise, 'EUR');
+    assert.equal((await lireSyntheseConversion('fc', periode, maintenant)).cohorte.contribution.devise, null);
+  } finally { donneesCohorte = []; }
 });
 
 test('une seule lecture des statistiques : la route ne lit plus la base elle-même', () => {
