@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { supplyDb } from '@/lib/supply/db';
 import { acheteurDeRequete } from '@/lib/supply/inkop/acces';
+import { depassePlafond, estViolation, PLAFOND_SAISIES_24H, PLAFOND_TICKETS_24H, raisonContrainte } from '@/lib/supply/inkop/ecriture';
 import { validerSaisie } from '@/lib/supply/inkop/jeton';
 import { BUCKET_KVITTON, cheminPhoto, lirePhoto } from '@/lib/supply/inkop/photo';
+import { logSystemEvent } from '@/lib/system-events';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,6 +34,20 @@ export async function POST(req: NextRequest) {
   const { data: deja } = await supplyDb().from('saisies_terrain').select('cle_client').eq('cle_client', v.saisie.cleClient).maybeSingle();
   if (deja) return repondre({ recue: false, doublon: true, cle: v.saisie.cleClient });
 
+  // Plafonds par acheteur sur 24 heures glissantes (contre-audit Conversion du 7/12, écart 2) : tickets
+  // (stockage des photos) et saisies en tout. Vérifiés avant d'envoyer la photo au stockage.
+  const depuis = new Date(Date.now() - 86_400_000).toISOString();
+  const [tickets, toutes] = await Promise.all([
+    supplyDb().from('saisies_terrain').select('cle_client', { count: 'exact', head: true }).eq('acheteur_id', a.charge.acheteur).eq('type', 'kvitto').gte('recue_le', depuis),
+    supplyDb().from('saisies_terrain').select('cle_client', { count: 'exact', head: true }).eq('acheteur_id', a.charge.acheteur).gte('recue_le', depuis),
+  ]);
+  if (tickets.error || toutes.error) return repondre({ error: (tickets.error || toutes.error)!.message }, 500);
+  if (depassePlafond(tickets.count || 0, 1, PLAFOND_TICKETS_24H) || depassePlafond(toutes.count || 0, 1, PLAFOND_SAISIES_24H)) {
+    await logSystemEvent({ source: 'supply-inkop', level: 'warn', message: 'Plafond quotidien de tickets atteint',
+      context: { acheteur: a.charge.acheteur, tickets_24h: tickets.count || 0, saisies_24h: toutes.count || 0, plafond_tickets: PLAFOND_TICKETS_24H } });
+    return repondre({ error: `Dagsgräns nådd (${PLAFOND_TICKETS_24H} kvitton per dygn). Kvittot sparas i telefonen.` }, 429);
+  }
+
   const up = await supabaseAdmin.storage.from(BUCKET_KVITTON).upload(chemin, photo.octets, { contentType: photo.type, upsert: true });
   if (up.error) {
     const absent = /not found|bucket/i.test(up.error.message);
@@ -43,7 +59,10 @@ export async function POST(req: NextRequest) {
   }, { onConflict: 'cle_client', ignoreDuplicates: true });
   if (error) {
     // La photo reste au même chemin : le renvoi la remplace (upsert) puis écrit la saisie.
-    return repondre({ error: /check|violates/i.test(error.message) ? 'Kvitto-typ inte aktiverad ännu (migration 313)' : error.message }, /check|violates/i.test(error.message) ? 503 : 500);
+    // « migration 313 » seulement si le type manque ; une autre contrainte donne sa vraie raison.
+    if (!estViolation(error)) return repondre({ error: error.message }, 500);
+    const raison = raisonContrainte(error);
+    return /migration 313/.test(raison) ? repondre({ error: 'Kvitto-typ inte aktiverad ännu (migration 313)' }, 503) : repondre({ error: raison }, 400);
   }
   return repondre({ recue: true, doublon: false, cle: v.saisie.cleClient });
 }

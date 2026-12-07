@@ -387,6 +387,36 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     assert.equal(b.public, false, 'bucket privé');
   });
 
+  await t.test('S08 écart 1 : lot empoisonné rejoué saisie par saisie, raisons tirées des vraies erreurs PostgreSQL', async () => {
+    const ecr = chargerTs('src/lib/supply/inkop/ecriture.ts', doublures);
+    // Un seul INSERT de plusieurs lignes, comme l'upsert de PostgREST : une ligne fautive fait échouer tout le lot.
+    const ecrire = async (lot) => {
+      const vals = [], params = [];
+      lot.forEach((l, i) => { const k = i * 7; vals.push(`($${k + 1}, 'sc', 'acheteur-se', $${k + 2}, $${k + 3}, $${k + 4}::uuid, $${k + 5}, $${k + 6}, $${k + 7}, '2026-12-07T10:00:00Z')`);
+        params.push(l.cle_client, l.type, l.ean, l.product_id, l.valeur, l.unite, l.photo_chemin ?? null); });
+      try {
+        await db.query(`INSERT INTO supply.saisies_terrain (cle_client, boutique_id, acheteur_id, type, ean, product_id, valeur, unite, photo_chemin, saisie_le)
+                        VALUES ${vals.join(', ')} ON CONFLICT (cle_client) DO NOTHING`, params);
+        return { error: null };
+      } catch (e) { return { error: { message: e.message, code: e.code } }; }
+    };
+    const P = '11111111-1111-4111-8111-111111111111';
+    const lot = [
+      { cle_client: 'lotfrais01', type: 'frais', ean: null, product_id: null, valeur: 40, unite: 'sek' },
+      { cle_client: 'lotsubst01', type: 'substitution', ean: '7310000000002', product_id: null, valeur: 30, unite: 'sek' },
+      { cle_client: 'lotprix001', type: 'prix', ean: null, product_id: P, valeur: 25, unite: 'sek' },
+      { cle_client: 'lotautre01', type: 'paiement', ean: null, product_id: null, valeur: 1, unite: 'sek' },
+    ];
+    const r = await ecr.ecrireParLot(lot, ecrire);
+    assert.equal(r.erreur, null);
+    assert.deepEqual(r.acceptees, ['lotfrais01', 'lotprix001']);
+    assert.deepEqual(r.refusees.map(x => x.cleClient), ['lotsubst01', 'lotautre01']);
+    assert.match(r.refusees[0].erreur, /saisie incomplète/, 'contrainte 313 : la vraie raison');
+    assert.equal(r.refusees[1].erreur, 'type pas encore activé (migration 313)', 'type absent : seul cas « migration 313 »');
+    const ecrites = (await db.query(`SELECT cle_client FROM supply.saisies_terrain WHERE cle_client LIKE 'lot%' ORDER BY 1`)).rows.map(x => x.cle_client);
+    assert.deepEqual(ecrites, ['lotfrais01', 'lotprix001']);
+  });
+
   await t.test('rejouables, puis retour arrière propre qui laisse products intact', async () => {
     // Base passée par une version antérieure de 309 (contre-audit N6) et une règle corrigée plus tard par le titulaire.
     await db.query(`UPDATE supply.hypotheses_fiscales SET valeur = 188700, verifiee_le = '2026-12-06', a_confirmer = true WHERE cle = 'micro_plafond_ventes'`);

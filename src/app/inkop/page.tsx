@@ -97,9 +97,21 @@ export default function Inkop() {
     try { localStorage.setItem(CLE_KVITTON, JSON.stringify(k)); } catch { setInfo('Telefonens minne är fullt: skicka kvittona när du har nät.'); }
   };
 
+  /* Jeton refusé (401 : révoqué, expiré ou inconnu) : le téléphone oublie le jeton et la liste
+     (noms, quantités, prix), lisibles sinon hors connexion (contre-audit Conversion du 7/12, écart 3).
+     Les saisies non envoyées restent : un nouveau lien les enverra. */
+  function glomJeton() {
+    localStorage.removeItem(CLE_JETON);
+    localStorage.removeItem('sc_inkop_lista');
+    setJeton(null);
+    setLista(null);
+    setInfo('Länken gäller inte längre. Be butiken om en ny länk. Osända registreringar finns kvar i telefonen.');
+  }
+
   async function hamta() {
     try {
       const r = await fetch('/api/supply/inkop', { headers: { Authorization: 'Inkop ' + jeton }, cache: 'no-store' });
+      if (r.status === 401) { glomJeton(); return; }
       const j = await r.json();
       if (!r.ok) { setInfo(j.error || 'Fel ' + r.status); return; }
       setLista(j);
@@ -116,6 +128,7 @@ export default function Inkop() {
     if (!tok || !f.length) return;
     try {
       const r = await fetch('/api/supply/inkop', { method: 'POST', headers: { Authorization: 'Inkop ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ saisies: f }) });
+      if (r.status === 401) { glomJeton(); return; }
       const j = await r.json();
       if (!r.ok) { setInfo(j.error || 'Fel ' + r.status); return; }
       const refuserade = new Set((j.refusees || []).map((x: any) => x.cleClient));
@@ -133,6 +146,8 @@ export default function Inkop() {
     for (const x of k) {
       try {
         const r = await fetch('/api/supply/inkop/kvitto', { method: 'POST', headers: { Authorization: 'Inkop ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(x) });
+        // Jeton refusé : on garde tous les tickets restants, on oublie le jeton et la liste.
+        if (r.status === 401) { sparaKvitton(k); glomJeton(); return; }
         const j = await r.json().catch(() => ({}));
         if (!r.ok) { kvar.push(x); setInfo(j.error || 'Kvitto: fel ' + r.status); }
       } catch { kvar.push(x); }

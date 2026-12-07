@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { supplyDb } from '@/lib/supply/db';
 import { acheteurDeRequete } from '@/lib/supply/inkop/acces';
+import { depassePlafond, ecrireParLot, PLAFOND_SAISIES_24H, refusAvantEcriture } from '@/lib/supply/inkop/ecriture';
 import { ORDRE_ENVELOPPE } from '@/lib/supply/inkop/file';
-import { fusionner, type Saisie, TYPES_313, validerSaisie } from '@/lib/supply/inkop/jeton';
+import { fusionner, type Saisie, validerSaisie } from '@/lib/supply/inkop/jeton';
 import { SEK_PAR_EUR_ESTIME } from '@/lib/supply/fournisseurs/prix';
+import { logSystemEvent } from '@/lib/system-events';
 
 export const dynamic = 'force-dynamic';
 
@@ -64,6 +66,18 @@ export async function POST(req: NextRequest) {
   const cles = valides.map(s => s.cleClient);
   const { data: deja } = await supplyDb().from('saisies_terrain').select('cle_client').in('cle_client', cles);
   const { nouvelles, doublons } = fusionner(new Set((deja || []).map((d: any) => d.cle_client)), valides);
+  // Plafond par acheteur sur 24 heures glissantes (contre-audit Conversion du 7/12, écart 2) : les renvois
+  // (doublons) ne comptent pas. Au-delà, rien n'est écrit, le téléphone garde sa file.
+  if (nouvelles.length) {
+    const { count, error: eCompte } = await supplyDb().from('saisies_terrain').select('cle_client', { count: 'exact', head: true })
+      .eq('acheteur_id', a.charge.acheteur).gte('recue_le', new Date(Date.now() - 86_400_000).toISOString());
+    if (eCompte) return repondre({ error: eCompte.message }, 500);
+    if (depassePlafond(count || 0, nouvelles.length, PLAFOND_SAISIES_24H)) {
+      await logSystemEvent({ source: 'supply-inkop', level: 'warn', message: 'Plafond quotidien de saisies atteint',
+        context: { acheteur: a.charge.acheteur, recues_24h: count || 0, envoi: nouvelles.length, plafond: PLAFOND_SAISIES_24H } });
+      return repondre({ error: `Dagsgräns nådd (${PLAFOND_SAISIES_24H} registreringar per dygn). Registreringarna sparas i telefonen.` }, 429);
+    }
+  }
   // EAN → produit du catalogue, quand l'EAN est connu.
   const eans = Array.from(new Set(nouvelles.map(s => s.ean).filter(Boolean))) as string[];
   const { data: parEan } = eans.length ? await supabaseAdmin.from('products').select('id, ean').eq('boutique_id', a.boutique).in('ean', eans) : { data: [] as any[] };
@@ -83,19 +97,17 @@ export async function POST(req: NextRequest) {
     product_id: (s.productId && catalogue.has(s.productId) ? s.productId : null) || (s.type !== 'substitution' && s.ean ? produitDe.get(s.ean) || null : null),
     valeur: s.valeur, unite: s.unite, saisie_le: s.saisieLe,
   });
-  const base = nouvelles.filter(s => !TYPES_313.has(s.type));
-  const neufs = nouvelles.filter(s => TYPES_313.has(s.type));
-  if (base.length) {
-    const { error } = await supplyDb().from('saisies_terrain').upsert(base.map(ligne), { onConflict: 'cle_client', ignoreDuplicates: true });
-    if (error) return repondre({ error: error.message }, 500);
+  // Lot empoisonné (contre-audit Conversion du 7/12, écart 1) : une saisie qui ne peut pas passer est refusée
+  // d'emblée ; une contrainte refusée en base fait rejouer le lot saisie par saisie. Les autres passent.
+  const aEcrire = [];
+  for (const s of nouvelles) {
+    const l = ligne(s);
+    const refus = refusAvantEcriture(s, l.product_id);
+    if (refus) refusees.push({ cleClient: s.cleClient, erreur: refus }); else aEcrire.push(l);
   }
-  let neufsRecus = 0;
-  if (neufs.length) {
-    const { error } = await supplyDb().from('saisies_terrain').upsert(neufs.map(ligne), { onConflict: 'cle_client', ignoreDuplicates: true });
-    // 313 pas encore appliquée : ces saisies restent sur le téléphone (refusées, donc non confirmées).
-    if (error && /check|violates/i.test(error.message)) for (const s of neufs) refusees.push({ cleClient: s.cleClient, erreur: 'type pas encore activé (migration 313)' });
-    else if (error) return repondre({ error: error.message }, 500);
-    else neufsRecus = neufs.length;
-  }
-  return repondre({ recues: base.length + neufsRecus, doublons, refusees, cles_acceptees: cles, produits_inconnus: inconnus });
+  const res = await ecrireParLot(aEcrire, lot => supplyDb().from('saisies_terrain').upsert(lot, { onConflict: 'cle_client', ignoreDuplicates: true }) as any);
+  // Base indisponible : rien n'est confirmé, le téléphone renverra tout.
+  if (res.erreur) return repondre({ error: res.erreur }, 500);
+  refusees.push(...res.refusees);
+  return repondre({ recues: res.acceptees.length, doublons, refusees, cles_acceptees: cles, produits_inconnus: inconnus });
 }

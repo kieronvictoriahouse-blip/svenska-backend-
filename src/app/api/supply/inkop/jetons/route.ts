@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { corpsJson, estReponse, garde, reponse } from '@/lib/supply/api';
 import { supplyDb } from '@/lib/supply/db';
 import { secretInkop } from '@/lib/supply/inkop/acces';
+import { DUREE_DEFAUT_JOURS } from '@/lib/supply/inkop/ecriture';
 import { DUREE_MAX_JOURS, emettreJeton, empreinte } from '@/lib/supply/inkop/jeton';
 
 export const dynamic = 'force-dynamic';
@@ -37,7 +38,8 @@ export async function POST(req: NextRequest) {
   const { error: e1 } = await supplyDb().from('acheteurs').upsert({ id: acheteur, boutique_id: g.boutique, prenom, langue, actif: true }, { onConflict: 'id' });
   if (e1) return reponse({ error: e1.message }, 500);
   const maintenant = new Date();
-  const jours = Math.min(DUREE_MAX_JOURS, Math.max(1, Number(c?.jours) || DUREE_MAX_JOURS));
+  // Par défaut une tournée (7 jours) ; 30 jours au plus sur demande (contre-audit Conversion du 7/12).
+  const jours = Math.min(DUREE_MAX_JOURS, Math.max(1, Number(c?.jours) || DUREE_DEFAUT_JOURS));
   const jeton = emettreJeton(secret, acheteur, appareil, maintenant, jours);
   const { error: e2 } = await supplyDb().from('jetons_acheteur').insert({
     empreinte: empreinte(jeton), acheteur_id: acheteur, appareil, emis_le: maintenant.toISOString(),
@@ -51,6 +53,23 @@ export async function POST(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   const g = await garde(req);
   if (estReponse(g)) return g;
+  // « Tout révoquer » pour un acheteur (contre-audit Conversion du 7/12, écart 5), et désactivation au choix.
+  const acheteur = req.nextUrl.searchParams.get('acheteur');
+  if (acheteur !== null) {
+    if (!/^[a-z0-9-]{3,64}$/.test(acheteur)) return reponse({ error: 'acheteur invalide' }, 400);
+    const { data: a, error: ea } = await supplyDb().from('acheteurs').select('id').eq('id', acheteur).eq('boutique_id', g.boutique).maybeSingle();
+    if (ea) return reponse({ error: ea.message }, 500);
+    if (!a) return reponse({ error: 'acheteur inconnu' }, 404);
+    const { data: revoques, error: er } = await supplyDb().from('jetons_acheteur').update({ revoque_le: new Date().toISOString() })
+      .eq('acheteur_id', acheteur).is('revoque_le', null).select('empreinte');
+    if (er) return reponse({ error: er.message }, 500);
+    const desactiver = req.nextUrl.searchParams.get('desactiver') === '1';
+    if (desactiver) {
+      const { error: ed } = await supplyDb().from('acheteurs').update({ actif: false }).eq('id', acheteur).eq('boutique_id', g.boutique);
+      if (ed) return reponse({ error: ed.message, revoques: (revoques || []).length }, 500);
+    }
+    return reponse({ ok: true, revoques: (revoques || []).length, desactive: desactiver });
+  }
   const e = req.nextUrl.searchParams.get('empreinte') || '';
   if (!/^[0-9a-f]{64}$/.test(e)) return reponse({ error: 'empreinte invalide' }, 400);
   const { data, error } = await supplyDb().from('jetons_acheteur').update({ revoque_le: new Date().toISOString() })

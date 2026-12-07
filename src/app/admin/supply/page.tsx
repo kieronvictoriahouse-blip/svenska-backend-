@@ -483,25 +483,35 @@ function Questions() {
 /* ─── Assistant d'achat : jetons ─────────────────────────────── */
 function Assistant({ dire }: { dire: (m: string) => void }) {
   const [etat, setEtat] = useState<any>(null);
-  const [f, setF] = useState({ acheteur_id: 'acheteuse-se', prenom: '', langue: 'sv', appareil: 'telephone-1' });
+  const [f, setF] = useState({ acheteur_id: 'acheteuse-se', prenom: '', langue: 'sv', appareil: 'telephone-1', jours: '7' });
   const [lien, setLien] = useState('');
   async function charger() { try { setEtat(await appel('/api/supply/inkop/jetons')); } catch (e: any) { dire(e.message); } }
   useEffect(() => { charger(); }, []);
   async function emettre() {
-    try { const r = await appel('/api/supply/inkop/jetons', { method: 'POST', body: JSON.stringify(f) }); setLien(window.location.origin + r.lien); charger(); }
+    try { const r = await appel('/api/supply/inkop/jetons', { method: 'POST', body: JSON.stringify({ ...f, jours: Number(f.jours) }) }); setLien(window.location.origin + r.lien); charger(); }
     catch (e: any) { dire(e.message); }
   }
   async function revoquer(e: string) {
     if (!window.confirm('Révoquer ce jeton ? Le téléphone perdra l’accès.')) return;
     try { await appel('/api/supply/inkop/jetons?empreinte=' + e, { method: 'DELETE' }); charger(); } catch (x: any) { dire(x.message); }
   }
+  async function toutRevoquer(acheteur: string, desactiver: boolean) {
+    if (!window.confirm(desactiver ? `Révoquer tous les jetons de ${acheteur} et désactiver cet accès ?` : `Révoquer tous les jetons de ${acheteur} ?`)) return;
+    try {
+      const r = await appel(`/api/supply/inkop/jetons?acheteur=${encodeURIComponent(acheteur)}${desactiver ? '&desactiver=1' : ''}`, { method: 'DELETE' });
+      dire(`${r.revoques} jeton(s) révoqué(s)${r.desactive ? ', accès désactivé' : ''}.`); charger();
+    } catch (x: any) { dire(x.message); }
+  }
+  const acheteurs = Array.from(new Set<string>((etat?.jetons || []).map((j: any) => j.acheteur_id)));
   return (
     <>
       <Carte titre="Accès de la personne qui achète en Suède">
         {etat && !etat.configure && <p style={{ fontSize: 13, color: T.orange }}>Non configuré : variable SUPPLY_INKOP_SECRET absente côté serveur.</p>}
-        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Jeton de 30 jours au plus, limité à la liste d’achat et aux saisies. Il n’est montré qu’une fois.</p>
+        <p style={{ fontSize: 12, color: T.text3, marginTop: 0 }}>Jeton de 7 jours par défaut (une tournée), 30 jours au plus, limité à la liste d’achat et aux saisies. Il n’est montré qu’une fois. Plafond : 2 000 saisies et 60 tickets par 24 heures.</p>
         {(['acheteur_id', 'prenom', 'appareil'] as const).map(k => <input key={k} style={{ ...champ, marginRight: 6 }} placeholder={k} value={(f as any)[k]} onChange={e => setF({ ...f, [k]: e.target.value })} />)}
         <select style={champ} value={f.langue} onChange={e => setF({ ...f, langue: e.target.value })}><option value="sv">sv</option><option value="fr">fr</option><option value="en">en</option></select>{' '}
+        <select style={champ} value={f.jours} onChange={e => setF({ ...f, jours: e.target.value })} aria-label="Durée du jeton">
+          {['3', '7', '14', '30'].map(j => <option key={j} value={j}>{j} jours</option>)}</select>{' '}
         <button style={boutonPlein} onClick={emettre}>Émettre un jeton</button>
         {lien && <p style={{ fontSize: 12.5, wordBreak: 'break-all' }}>Lien à ouvrir sur le téléphone (une seule fois) : <b>{lien}</b></p>}
       </Carte>
@@ -512,6 +522,11 @@ function Assistant({ dire }: { dire: (m: string) => void }) {
               <td style={td}>{jour(j.expire_le)}</td><td style={td}>{j.revoque_le ? jour(j.revoque_le) : '—'}</td>
               <td style={td}>{!j.revoque_le && <button style={bouton} onClick={() => revoquer(j.empreinte_complete)}>Révoquer</button>}</td></tr>
           ))}</tbody></table>
+        {acheteurs.length > 0 && <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {acheteurs.map(a => <span key={a} style={{ display: 'inline-flex', gap: 6 }}>
+            <button style={bouton} onClick={() => toutRevoquer(a, false)}>Tout révoquer · {a}</button>
+            <button style={bouton} onClick={() => toutRevoquer(a, true)}>Révoquer et désactiver · {a}</button></span>)}
+        </div>}
       </Carte>
     </>
   );
