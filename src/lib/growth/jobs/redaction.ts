@@ -223,7 +223,9 @@ const maillage: Tache = async (ctx): Promise<ResultatTache> => {
   }
   const produits = (await chargerProduits(ctx.boutique)).filter(presentable);
   const parChemin = new Map(produits.map(p => [cheminFiche(p), p]));
-  const faibles = fichesPeuLiees(pages, Array.from(parChemin.keys()), min).slice(0, 40);
+  // Toutes comptées ; 40 propositions au plus par passage (les moins liées d'abord).
+  const toutes = fichesPeuLiees(pages, Array.from(parChemin.keys()), min);
+  const faibles = toutes.slice(0, 40);
   const expire = new Date(Date.parse(ajouterJours(jour, 10) + 'T00:00:00Z')).toISOString();
   const lus = new Map(pages.map(p => [p.chemin, new Set(p.liens)]));
   for (const f of faibles) {
@@ -244,8 +246,8 @@ const maillage: Tache = async (ctx): Promise<ResultatTache> => {
     }, r);
   }
   return {
-    statut: 'ok', message: `${pages.length} page(s) lue(s), ${faibles.length} fiche(s) sous ${min} lien(s) entrant(s)`,
-    compteurs: { sitemap: chemins.length, lues: pages.length, illisibles, fiches: parChemin.size, peu_liees: faibles.length },
+    statut: 'ok', message: `${pages.length} page(s) lue(s), ${toutes.length} fiche(s) sous ${min} lien(s) entrant(s) : ${faibles.length} sur ${toutes.length} proposée(s)`,
+    compteurs: { sitemap: chemins.length, lues: pages.length, illisibles, fiches: parChemin.size, peu_liees: toutes.length, proposees: faibles.length },
   };
 };
 

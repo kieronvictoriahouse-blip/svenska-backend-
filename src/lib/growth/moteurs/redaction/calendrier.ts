@@ -10,7 +10,8 @@ import type { Canal, Creneau, EvenementCal, ProduitRed, SujetRecherche, Theme } 
    - sinon une rotation : nouveautés, incontournables, usage, origine,
      et pour le blog les sujets de recherche que la MIE a relevés.
    Seuls les produits actifs, en stock et avec photo sont mis en avant ;
-   un produit ne revient pas avant red.repos_produit_jours. Déterministe.
+   un produit ne revient pas avant red.repos_produit_jours (par famille de
+   canal, cf. planifier). Déterministe.
    ═══════════════════════════════════════════════════════════════ */
 
 export const ajouterJours = (jour: string, n: number) => new Date(Date.parse(jour + 'T00:00:00Z') + n * 86_400_000).toISOString().slice(0, 10);
@@ -95,20 +96,39 @@ export type EntreePlan = {
   reposJours: number;
 };
 
-/** Nouveaux créneaux à poser ; ceux déjà présents (même clé) ne sont jamais réécrits. */
+type Famille = 'blog' | 'reseaux';
+const familleDe = (canal?: string | null): Famille | null =>
+  canal === 'blog' ? 'blog' : canal === 'instagram' || canal === 'facebook' ? 'reseaux' : null;
+const LES_DEUX: Famille[] = ['blog', 'reseaux'];
+
+/** Nouveaux créneaux à poser ; ceux déjà présents (même clé) ne sont jamais réécrits.
+ *  Repos des produits (red.repos_produit_jours) tenu par famille de canal : le blog
+ *  d'un côté, les réseaux (Instagram et Facebook ensemble) de l'autre. Un créneau
+ *  consulte les deux familles, comme avant, sauf l'article de blog d'un temps fort :
+ *  il peut lister des produits montrés sur les réseaux pendant le repos, jamais un
+ *  produit d'un autre article de blog (contre-audit Conversion, 7/12 : le Noël du
+ *  blog restait vide, ses produits étant au repos sur Instagram et Facebook). */
 export function planifier(e: EntreePlan): Creneau[] {
-  const dernier = new Map<string, string>();
+  const dernier: Record<Famille, Map<string, string>> = { blog: new Map(), reseaux: new Map() };
+  const noter = (familles: Famille[], id: string, jour: string) => {
+    for (const f of familles) if (!dernier[f].has(id) || dernier[f].get(id)! < jour) dernier[f].set(id, jour);
+  };
   const sujetsPris = new Set<string>();
   const evParCanal = new Map<string, string>();
   for (const x of e.existants) {
-    for (const id of x.produit_ids || []) if (!dernier.has(id) || dernier.get(id)! < x.jour) dernier.set(id, x.jour);
+    // Canal inconnu : compté dans les deux familles, par prudence.
+    const f = familleDe(x.canal);
+    for (const id of x.produit_ids || []) noter(f ? [f] : LES_DEUX, id, x.jour);
     if (x.sujet_ref) sujetsPris.add(x.sujet_ref);
     if (x.evenement_code && x.canal) evParCanal.set(`${x.canal}:${x.evenement_code}`, x.jour);
   }
   const deja = new Set(e.existants.map(x => x.dedupe_key));
   const vitrine = e.produits.filter(presentable).sort((a, b) => a.id.localeCompare(b.id));
-  const libre = (p: ProduitRed, jour: string) => { const d = dernier.get(p.id); return !d || Math.abs(ecartJours(jour, d)) >= e.reposJours; };
-  const prendre = (cands: ProduitRed[], jour: string, n: number) => cands.filter(p => libre(p, jour)).slice(0, n);
+  const libre = (p: ProduitRed, jour: string, familles: Famille[]) => familles.every(f => {
+    const d = dernier[f].get(p.id); return !d || Math.abs(ecartJours(jour, d)) >= e.reposJours;
+  });
+  const prendre = (cands: ProduitRed[], jour: string, n: number, familles: Famille[] = LES_DEUX) =>
+    cands.filter(p => libre(p, jour, familles)).slice(0, n);
   const out: Creneau[] = [];
   let tour = 0;
 
@@ -123,7 +143,7 @@ export function planifier(e: EntreePlan): Creneau[] {
     if (actif && (!dernierEv || Math.abs(ecartJours(jour, dernierEv)) >= 7)) {
       const tags = new Set(actif.products_tags.map(t => t.toLowerCase()));
       const lies = vitrine.filter(p => Array.from(tagsDe(p)).some(t => tags.has(t)));
-      const choisis = prendre(lies, jour, combien);
+      const choisis = prendre(lies, jour, combien, canal === 'blog' ? ['blog'] : LES_DEUX);
       if (choisis.length || canal === 'blog') { theme = 'evenement'; ev = actif; produits = choisis; }
     }
     const rotation = ROTATION[canal];
@@ -144,7 +164,7 @@ export function planifier(e: EntreePlan): Creneau[] {
     tour++;
     if (!theme) continue;
 
-    for (const p of produits) dernier.set(p.id, jour);
+    for (const p of produits) dernier[familleDe(canal)!].set(p.id, jour);
     if (sujet) sujetsPris.add(sujet.requete);
     if (ev) evParCanal.set(`${canal}:${ev.code}`, jour);
     out.push({

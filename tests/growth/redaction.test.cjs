@@ -71,15 +71,19 @@ test('planifier : événement d’abord, repos des produits, clés stables, rien
   const ig = plan[0];
   assert.equal(ig.theme, 'evenement');
   assert.deepEqual(ig.produit_ids, [id('a')], 'seul produit « noel » vendable (e est épuisé)');
-  // Facebook le 9 : a est au repos, aucun autre produit « noel » → rotation.
+  // Facebook le 9 : a est au repos sur les réseaux, aucun autre produit « noel » → rotation.
   assert.notEqual(plan[1].theme, 'evenement');
   assert.equal(plan[1].produit_ids.includes(id('a')), false);
-  // Blog le 10 : événement sans produit libre, permis pour le blog.
+  // Blog le 10 : l'article du temps fort peut reprendre a, montré sur Instagram le 8.
   assert.equal(plan[2].theme, 'evenement');
-  assert.deepEqual(plan[2].produit_ids, []);
-  // Un produit n'apparaît qu'une fois sur la semaine (repos 21 j).
-  const tous = plan.flatMap(c => c.produit_ids);
-  assert.equal(new Set(tous).size, tous.length);
+  assert.deepEqual(plan[2].produit_ids, [id('a')]);
+  // Par famille, un produit n'apparaît qu'une fois sur la semaine (repos 21 j).
+  for (const fam of [['blog'], ['instagram', 'facebook']]) {
+    const tous = plan.filter(c => fam.includes(c.canal)).flatMap(c => c.produit_ids);
+    assert.equal(new Set(tous).size, tous.length, fam.join('+'));
+  }
+  // Instagram le 11 : a sort du blog et des réseaux, au repos des deux côtés.
+  assert.equal(plan[3].produit_ids.includes(id('a')), false);
   // Ré-exécution avec les créneaux posés : rien de nouveau.
   const deja = plan.map(c => ({ dedupe_key: c.dedupe_key, jour: c.jour, produit_ids: c.produit_ids, sujet_ref: c.sujet_ref, evenement_code: c.evenement_code, canal: c.canal }));
   assert.deepEqual(C.planifier({ ...entree, existants: deja }), []);
@@ -90,7 +94,62 @@ test('planifier : produits du temps fort sans slug figé retenus (cas réel du p
   const plan = C.planifier({ du: '2026-12-07', horizon: 7, rythme: C.RYTHME_DEFAUT, evenements: [EV], produits, recherches: [], existants: [], reposJours: 21 });
   const blog = plan.find(c => c.canal === 'blog');
   assert.equal(blog.theme, 'evenement');
-  assert.equal(blog.produit_ids.length, 2, 'les deux produits « noel » encore libres après Instagram (8) et Facebook (9)');
+  assert.equal(blog.produit_ids.length, 3, 'trois produits « noel », ceux d’Instagram (8) et Facebook (9) compris');
+});
+
+/* Repos par famille (contre-audit Conversion, 7/12) : cas réel du second passage.
+   Les 7 produits « noel » sont posés sur Instagram, Facebook et le blog du 10/12 ;
+   le blog de Noël du 17/12 restait sans produit. */
+const JUL = { code: 'jul', year: 2026, date_debut: '2026-12-24', date_pic: '2026-12-25', name_fr: 'Noël', lead_days: 14, sujets: [], products_tags: ['noel'], content_angles: ['Le julbord'] };
+const noel = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(c => P(c, { tags: ['noel'] }));
+const posesNoel = [
+  { dedupe_key: 'cal:instagram:2026-12-08', jour: '2026-12-08', canal: 'instagram', evenement_code: 'lucia', produit_ids: [id('a')] },
+  { dedupe_key: 'cal:facebook:2026-12-09', jour: '2026-12-09', canal: 'facebook', evenement_code: 'lucia', produit_ids: [id('b')] },
+  { dedupe_key: 'cal:blog:2026-12-10', jour: '2026-12-10', canal: 'blog', evenement_code: 'lucia', produit_ids: [id('c'), id('d'), id('e')] },
+  { dedupe_key: 'cal:instagram:2026-12-15', jour: '2026-12-15', canal: 'instagram', evenement_code: 'jul', produit_ids: [id('f')] },
+  { dedupe_key: 'cal:facebook:2026-12-16', jour: '2026-12-16', canal: 'facebook', evenement_code: 'jul', produit_ids: [id('g')] },
+];
+
+test('planifier : le blog de Noël du 17/12 reprend des produits montrés sur les réseaux, jamais ceux du blog du 10/12', () => {
+  const plan = C.planifier({ du: '2026-12-17', horizon: 8, rythme: { blog: [4] }, evenements: [JUL], produits: noel, recherches: [], existants: posesNoel, reposJours: 21 });
+  assert.deepEqual(plan.map(c => c.dedupe_key), ['cal:blog:2026-12-17', 'cal:blog:2026-12-24']);
+  const [j17, j24] = plan;
+  assert.equal(j17.theme, 'evenement'); assert.equal(j17.evenement_code, 'jul');
+  assert.ok(j17.produit_ids.length >= 1, 'au moins un produit le 17/12');
+  assert.deepEqual(j17.produit_ids, [id('a'), id('b'), id('f')], 'montrés sur les réseaux : permis');
+  assert.deepEqual(j24.produit_ids, [id('g')], 'le dernier produit des réseaux encore absent du blog');
+  for (const c of plan) for (const x of [id('c'), id('d'), id('e')]) assert.ok(!c.produit_ids.includes(x), 'blog du 10/12 au repos');
+});
+
+test('planifier : un produit jamais dans deux articles de blog à moins de 21 jours', () => {
+  const produits = ['a', 'b', 'c', 'd'].map(c => P(c, { tags: ['noel'], is_bestseller: true, is_new: true }));
+  const plan = C.planifier({ du: '2026-12-01', horizon: 56, rythme: C.RYTHME_DEFAUT, evenements: [EV, JUL], produits, recherches: [], existants: [], reposJours: 21 });
+  const blogs = plan.filter(c => c.canal === 'blog');
+  assert.ok(blogs.some(c => c.theme === 'evenement' && c.produit_ids.length), 'au moins un article de temps fort avec produits');
+  for (const a of blogs) for (const b of blogs) {
+    if (a === b) continue;
+    const ecart = Math.abs(Date.parse(a.jour) - Date.parse(b.jour)) / 86_400_000;
+    if (ecart < 21) assert.deepEqual(a.produit_ids.filter(x => b.produit_ids.includes(x)), [], `${a.jour} / ${b.jour}`);
+  }
+});
+
+test('planifier : repos des réseaux inchangé (Instagram et Facebook ensemble, blog compris)', () => {
+  // Sur les réseaux, un produit déjà montré (réseaux ou blog) reste au repos 21 jours.
+  const existants = [
+    { dedupe_key: 'cal:instagram:2026-12-08', jour: '2026-12-08', canal: 'instagram', evenement_code: null, produit_ids: [id('a')] },
+    { dedupe_key: 'cal:blog:2026-12-10', jour: '2026-12-10', canal: 'blog', evenement_code: 'lucia', produit_ids: [id('b')] },
+  ];
+  const produits = ['a', 'b', 'c'].map(c => P(c, { tags: ['noel'], is_bestseller: true, is_new: true }));
+  // 09/12 → 28/12 : a (08/12) et b (10/12) restent dans leurs 21 jours.
+  const plan = C.planifier({ du: '2026-12-09', horizon: 20, rythme: { instagram: [2, 5], facebook: [3] }, evenements: [EV, JUL], produits, recherches: [], existants, reposJours: 21 });
+  const montres = plan.flatMap(c => c.produit_ids);
+  assert.ok(!montres.includes(id('a')), 'a, montré sur Instagram le 8 : au repos sur Facebook et Instagram');
+  assert.ok(!montres.includes(id('b')), 'b, dans le blog du 10 : au repos sur les réseaux');
+  assert.equal(montres.filter(x => x === id('c')).length, 1, 'c une seule fois sur 21 jours');
+  // Un article de blog hors temps fort ne reprend pas non plus un produit des réseaux.
+  const blog = C.planifier({ du: '2027-03-01', horizon: 7, rythme: { blog: [4] }, evenements: [], produits: [P('a', { is_bestseller: true })], recherches: [],
+    existants: [{ dedupe_key: 'cal:instagram:2027-02-27', jour: '2027-02-27', canal: 'instagram', evenement_code: null, produit_ids: [id('a')] }], reposJours: 21 });
+  assert.deepEqual(blog, []);
 });
 
 test('adresse de fiche : slug figé valide, sinon calculée comme le site', () => {

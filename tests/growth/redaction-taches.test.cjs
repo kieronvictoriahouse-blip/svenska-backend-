@@ -135,6 +135,29 @@ test('seo.maillage : fiche sans slug figé reconnue à son adresse calculée, vo
   } finally { global.fetch = avant; }
 });
 
+test('seo.maillage : toutes les fiches peu liées comptées, 40 proposées au plus', async () => {
+  // 45 fiches que seul l'accueil cite : toutes sous le seuil de 2 liens entrants.
+  const huit = (i) => String(i).padStart(8, '0');
+  const produits = Array.from({ length: 45 }, (_, i) => P('a', { id: `${huit(i)}-0000-4000-8000-000000000001`, slug: `fiche-${i}-${huit(i)}` }));
+  const chemins = produits.map(p => `/produit/${p.slug}`);
+  const html = {
+    [`${SITE}/sitemap.xml`]: `<urlset>${['/', ...chemins].map(x => `<url><loc>${SITE}${x}</loc></url>`).join('')}</urlset>`,
+    [`${SITE}/`]: chemins.map(x => `<a href="${x}">x</a>`).join(''),
+    ...Object.fromEntries(chemins.map(x => [`${SITE}${x}`, '<a href="/">accueil</a>'])),
+  };
+  const avant = global.fetch;
+  global.fetch = async (url) => (html[String(url)] !== undefined ? { ok: true, text: async () => html[String(url)] } : { ok: false, text: async () => '' });
+  try {
+    const { T, appels } = charger({ produits });
+    const r = await T['seo.maillage'](ctx());
+    assert.equal(r.statut, 'ok');
+    assert.equal(r.compteurs.peu_liees, 45, 'le compte réel, pas le plafond');
+    assert.equal(r.compteurs.proposees, 40);
+    assert.equal(appels.propositions.length, 40);
+    assert.match(r.message, /45 fiche\(s\) sous 2 lien\(s\) entrant\(s\) : 40 sur 45 proposée\(s\)/);
+  } finally { global.fetch = avant; }
+});
+
 test('seo.fiches : temps épuisé → partiel', async () => {
   const { T, appels } = charger({ produits: [P('a', { image_url: null })] });
   const r = await T['seo.fiches'](ctx(5_000));

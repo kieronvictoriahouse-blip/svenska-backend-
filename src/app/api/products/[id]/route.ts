@@ -57,8 +57,11 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const { composition, disponiblesLots } = await import('@/lib/lots');
   const compo = composition((data as any).bundle_items);
   if (compo) {
+    /* Quantité nette de chaque article (colonnes calculées par la base,
+       20261207200000) : la fiche d'un lot de produits différents liste le
+       contenu article par article, sans total ni prix au kilo. */
     const { data: sachets } = await supabaseAdmin
-      .from('products').select('id, name_fr, name_sv, name_en, image_url, price, weight, is_active')
+      .from('products').select('id, name_fr, name_sv, name_en, image_url, price, weight, is_active, quantite_nette, quantite_unite')
       .in('id', compo.map(c => c.product_id));
     (data as any).lot_contenu = compo.map(c => ({
       ...c, ...((sachets || []).find((s: any) => s.id === c.product_id) || {}),

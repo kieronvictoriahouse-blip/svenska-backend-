@@ -50,3 +50,12 @@ test('veille : la quantité de nos produits vient des colonnes, jamais du texte'
   const src = fs.readFileSync(path.join(racine, 'src/lib/growth/marche/veille/positionnement.ts'), 'utf8');
   assert.doesNotMatch(src, /lireQuantite/, 'le positionnement ne relit plus aucun texte de nos produits');
 });
+
+test('fiche d’un lot : contenu lu côté serveur avec la quantité nette de chaque article, jamais le coût', () => {
+  const src = fs.readFileSync(path.join(racine, 'src/app/api/products/[id]/route.ts'), 'utf8');
+  const sel = src.match(/const \{ data: sachets \} = await supabaseAdmin\s*\.from\('products'\)\.select\('([^']+)'\)/);
+  assert.ok(sel, 'lecture des articles du lot par le rôle serveur');
+  const cols = sel[1].split(',').map(s => s.trim());
+  assert.deepEqual(cols, ['id', 'name_fr', 'name_sv', 'name_en', 'image_url', 'price', 'weight', 'is_active', 'quantite_nette', 'quantite_unite']);
+  assert.ok(!cols.some(c => /cost|reorder|stock_alert/.test(c)));
+});
