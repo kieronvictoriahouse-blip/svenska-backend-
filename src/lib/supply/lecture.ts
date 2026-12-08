@@ -54,7 +54,7 @@ const FAITS_DIRECTION = [
   'tresorerie.disponible_prudent', 'tresorerie.solde_banque', 'tresorerie.solde_stripe', 'cotisations.provision',
   'achats.budget', 'achats.dettes_fournisseurs',
   'charges.achats_marchandises.mois', 'charges.frais_stripe.mois', 'charges.transport_sortant.mois', 'charges.abonnements.mois', 'charges.ia.mois', 'charges.odoo.mois',
-  'stock.ruptures_imminentes', 'stock.dormants_60j', 'stock.valeur_dormante_60j', 'stock.lancements_epuises',
+  'stock.ruptures_imminentes', 'stock.dormants_60j', 'stock.valeur_dormante_60j', 'stock.lancements_epuises', 'stock.demande_en_attente',
 ];
 
 /** Tableau de direction, assemblé des faits du moteur. Une source illisible est listée, jamais comptée 0. */

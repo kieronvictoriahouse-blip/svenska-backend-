@@ -20,6 +20,7 @@ import { evenementsAVenir, type EvenementCalendrier } from './calendrier';
 import { ORDRE_SOURCES_SAISON, detecterSaisons, lundiDe, profilSujet, reglagesSaison, type ProfilSaisonnier, type SerieSource } from './saisons';
 import { articlesSuivis, lireArticle, type FetchWiki } from './sources/wikipedia';
 import { detecterConcurrence, eansDuCatalogue, reglagesConcurrence, type ObservationConnue } from './concurrence';
+import { creerTacheSynthese } from './synthese';
 // Veille concurrentielle (mie.veille, mie.veille_rapport) : TACHES_VEILLE est inscrit au registre
 // dans growth/jobs/index.ts, pas ici. veille/taches importe ce module ; l'inverse recréerait un cycle
 // qui casse au chargement quand veille/taches est lu en premier (route /api/growth/marche/veille).
@@ -37,6 +38,9 @@ import { detecterConcurrence, eansDuCatalogue, reglagesConcurrence, type Observa
      saisonniers et détecteur D3 dans le même passage.
    - mie.calendrier (le 1er du mois) : fêtes des 400 prochains jours.
    - mie.wikipedia (lundi, avant la détection) : pages vues fr.wikipedia.
+   - mie.synthese (lundi, après la détection) : synthèse des propositions
+     ouvertes (synthese.ts) ; texte calculé, réécrit par la passerelle IA
+     seulement si le titulaire l'a activée.
    ═══════════════════════════════════════════════════════════════ */
 
 const LOT = 500;
@@ -387,4 +391,5 @@ export const TACHES_MIE: Record<string, Tache> = {
   'mie.wikipedia': creerTacheWikipedia(),
   'mie.trends_api': creerTacheTrendsApi(),
   'mie.detection': detection,
+  'mie.synthese': creerTacheSynthese(),
 };

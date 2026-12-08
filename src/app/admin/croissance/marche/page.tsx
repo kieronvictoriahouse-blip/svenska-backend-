@@ -162,6 +162,17 @@ export default function MarcheCroissancePage() {
 
       <div style={{ display: 'grid', gap: 12 }}>
         <div className="sc-card" style={{ overflow: 'hidden' }}>
+          {entete(t('synthese'), data?.synthese ? (
+            <span style={{ fontSize: 11.5, color: T.muted }}>
+              {jour(data.synthese.semaine)} · {data.synthese.source === 'ia' ? t('syntheseIA') : t('syntheseCalculee')}
+            </span>
+          ) : undefined)}
+          {loading ? <div className="sc-empty">{tc('loading')}</div> : !data?.synthese ? <div className="sc-empty">{t('syntheseAucune')}</div> : (
+            <div className="mi-note" style={{ whiteSpace: 'pre-wrap', color: T.ink, fontSize: 13, borderBottom: 'none' }}>{data.synthese.texte}</div>
+          )}
+        </div>
+
+        <div className="sc-card" style={{ overflow: 'hidden' }}>
           {entete(t('opportunites'), <span style={{ fontSize: 11.5, color: T.muted }}>{loading ? '…' : opps.length}</span>)}
           {loading ? <div className="sc-empty">{tc('loading')}</div> : !opps.length ? <div className="sc-empty">{t('aucune')}</div> : (
             <div className="sc-scroll-x">

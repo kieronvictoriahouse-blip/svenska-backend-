@@ -186,6 +186,56 @@ test('données personnelles (durcissement du 7/12) : numéros sans indicatif, IB
   }
 });
 
+test('N1 (contre-audit Conversion du 8/12) : adresses e-mail détournées refusées, prose et prix permis', () => {
+  const { donneesPersonnelles: d } = chargerTs('src/lib/ia/confidentialite.ts');
+  const refuses = [
+    'info @ firma . se',
+    'info @ firma.se',
+    'info@ firma .se',
+    'kontakt [at] firma [dot] se',
+    'kontakt(at)firma(dot)se',
+    'kontakt (AT) firma (DOT) se',
+    'kontakt {at} firma {punkt} se',
+    'kundtjanst [snabel-a] firma.se',
+    'contact (arobase) boutique (point) fr',
+    'contact [@] boutique [.] fr',
+    'prenom.nom [at] sous.domaine.example.fr',
+    'Skriv till oss: order  @  butik  .  se',
+  ];
+  for (const t of refuses) assert.deepEqual(d(t), ['email'], t);
+  const permis = [
+    'Pris 25 kr @ butik. Se mer i butiken',   // fin de phrase : point suivi d'un espace, sans espace avant
+    'Följ oss på Instagram @kalleskaviar. Tack!',
+    'Look at firma dot se for details',          // « at » et « dot » sans crochets : non lus
+    '2 st @ 19,90 €',
+    'Bäst före (se förpackningen)',
+    'Ingredienser: socker (at least 30 %), kakao',
+    'info @ firma\n. se',                         // jamais par-dessus un retour à la ligne
+    'info\n@ firma.se',
+    'Följ oss (@kalleskaviar.se)',                // rien avant l'arobase : pas une adresse
+  ];
+  for (const t of permis) assert.deepEqual(d(t), [], t);
+  for (const texte of [' @ '.repeat(50_000), '(at) '.repeat(30_000), 'a [dot] '.repeat(20_000), 'a.'.repeat(75_000) + '@', 'x '.repeat(75_000)]) {
+    const t0 = Date.now();
+    d(texte);
+    assert.ok(Date.now() - t0 < 1500, `${JSON.stringify(texte.slice(0, 6))}… : ${Date.now() - t0} ms`);
+  }
+});
+
+test('formes pleine chasse (contre-audit Conversion du 8/12) : lues aussi sous forme NFKC', () => {
+  const { donneesPersonnelles: d } = chargerTs('src/lib/ia/confidentialite.ts');
+  assert.deepEqual(d('info＠firma.se'), ['email'], '＠ pleine chasse');
+  assert.deepEqual(d('kontakt﹫firma.se'), ['email'], '﹫ petite');
+  assert.deepEqual(d('ring ０７０-１２３ ４５ ６７'), ['telephone'], 'chiffres pleine chasse');
+  assert.deepEqual(d('ＦＲ７６ ３０００ ６０００ ０１１２ ３４５６ ７８９０ １８９'), ['iban'], 'IBAN pleine chasse');
+  // Ce que NFKC change sans rien révéler reste permis.
+  for (const t of ['Kakaopulver¹, 4,90 €', 'ﬁkabröd ½ kg', 'Rainforest Alliance¹ · 100 g']) assert.deepEqual(d(t), [], t);
+  const long = '４'.repeat(75_000);
+  const t0 = Date.now();
+  d(long);
+  assert.ok(Date.now() - t0 < 1500, `pleine chasse longue : ${Date.now() - t0} ms`);
+});
+
 test('réservation refusée en base : le motif remonte tel quel, aucun appel', async () => {
   for (const motif of ['passerelle_inactive', 'opus_non_autorise', 'niveau_insuffisant', 'plafond_atteint', 'budget_insuffisant', 'arret']) {
     const { s, deps } = monter({ reservation: { ok: false, motif, id: 7 } });

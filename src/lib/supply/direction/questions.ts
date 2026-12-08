@@ -63,6 +63,7 @@ const UNITES: Record<string, string> = {
   'stock.lancements_epuises': 'lancement(s)',
   'stock.ruptures_imminentes': 'produit(s)',
   'stock.dormants_60j': 'produit(s)',
+  'stock.demande_en_attente': 'demande(s) « prévenez-moi » en attente sur des produits sans stock',
   'banque.lignes_importees': 'ligne(s)',
 };
 
@@ -99,7 +100,7 @@ export function valeurLisible(f: FaitCite): string {
 export const FAITS_REQUIS: Record<Exclude<Intention, 'inconnue'>, string[]> = {
   gain_reel: ['ventes.ca.mois', 'resultat.contribution.mois', 'compta.resultat_odoo'],
   investir: ['tresorerie.disponible_prudent', 'achats.budget'],
-  achats_gekas: ['achats.budget', 'transport.entrant.taux_port_reel', 'stock.ruptures_imminentes'],
+  achats_gekas: ['achats.budget', 'transport.entrant.taux_port_reel', 'stock.ruptures_imminentes', 'stock.demande_en_attente'],
   tresorerie_baisse: ['tresorerie.disponible_prudent', 'tresorerie.banque_releve', 'tresorerie.solde_stripe', 'cotisations.provision',
     'ventes.ca.mois', 'ventes.ca.mois_precedent'],
   produits_a_arreter: ['rentabilite.produits_sous_rentables', 'rentabilite.couverture_commandes', 'stock.valeur_dormante_60j'],
