@@ -1,4 +1,4 @@
-import { confirmerAction, conversationAutorisee, empreinteLot, lienConfirmation, refusConfirmation, typeAction, vueLecteur } from '../actions';
+import { confirmerAction, conversationAutorisee, empreinteLot, lienConfirmation, refusConfirmation, statutLu, typeAction, vueLecteur } from '../actions';
 import { egalConstant } from '../crypto';
 import { texteSansFinance, voirFinance } from './communs';
 import { S } from '../schema';
@@ -23,11 +23,13 @@ function presenter(ctx: ContexteOutil, a: Action) {
   const t = typeAction(a.type);
   // Filtre selon la portée du LECTEUR (I1), jamais celle de qui a préparé : même vue en liste, détail, confirmation.
   const v = vueLecteur(ctx.acteur, a);
+  // Note n° 4 (8/12) : échéance passée = expirée, même si la base dit encore « en_attente ».
+  const statut = statutLu(a);
   return {
-    action_id: a.id, type: a.type, titre: t?.titre ?? a.type, statut: a.statut, resume: v.resume, consequences: v.consequences,
+    action_id: a.id, type: a.type, titre: t?.titre ?? a.type, statut, resume: v.resume, consequences: v.consequences,
     montant_eur: a.montant_minor === null ? null : a.montant_minor / 100, cree_le: a.cree_le, expire_le: a.expire_le,
-    empreinte: a.statut === 'en_attente' ? a.empreinte : undefined,
-    confirmable_ici: !!t && a.statut === 'en_attente' && conversationAutorisee(ctx.reglages, t, a) && !(t.finance && !voirFinance(ctx)),
+    empreinte: statut === 'en_attente' ? a.empreinte : undefined,
+    confirmable_ici: !!t && statut === 'en_attente' && conversationAutorisee(ctx.reglages, t, a) && !(t.finance && !voirFinance(ctx)),
     lien_back_office: lienConfirmation(ctx.config.origine, a.id),
     resultat: v.resultat, erreur: v.erreur,
   };
@@ -49,7 +51,21 @@ export const outilsActions: Outil[] = [
     description: 'Actions sensibles que vous avez préparées (en attente de confirmation, exécutées, échouées, annulées, expirées), les plus récentes d’abord.',
     entree: S.objet({ statut: S.choix('Statut', ['en_attente', 'en_cours', 'executee', 'echec', 'annulee', 'expiree']), limite: S.entier('Nombre maximum', 1, 50, 20) }),
     async executer(ctx, a) {
-      const l = await ctx.magasin.listerActions({ userId: ctx.acteur.userId, statut: a.statut, limite: a.limite });
+      const limite = Number(a.limite) || 20;
+      const uid = ctx.acteur.userId;
+      let l: Action[];
+      // Note n° 4 (8/12) : le filtre porte sur le statut LU — une action à l'échéance passée est « expiree », plus « en_attente ».
+      if (a.statut === 'en_attente') {
+        l = (await ctx.magasin.listerActions({ userId: uid, statut: 'en_attente', limite: 50 })).filter(x => statutLu(x) === 'en_attente').slice(0, limite);
+      } else if (a.statut === 'expiree') {
+        const [marquees, echues] = await Promise.all([
+          ctx.magasin.listerActions({ userId: uid, statut: 'expiree', limite }),
+          ctx.magasin.listerActions({ userId: uid, statut: 'en_attente', limite: 50 }),
+        ]);
+        l = [...marquees, ...echues.filter(x => statutLu(x) === 'expiree')].sort((x, y) => (x.cree_le < y.cree_le ? 1 : x.cree_le > y.cree_le ? -1 : 0)).slice(0, limite);
+      } else {
+        l = await ctx.magasin.listerActions({ userId: uid, statut: a.statut, limite });
+      }
       return { donnees: l.map(x => presenter(ctx, x)), statut_donnees: 'reel', sources: ['mcp.actions'] };
     },
   },

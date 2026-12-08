@@ -180,6 +180,12 @@ async function executerPrise(magasin: Magasin, t: TypeAction, prise: Action, pon
   }
 }
 
+/** Note n° 4 du titulaire (8/12) : une action en attente dont l'échéance est passée EST expirée, même tant qu'aucune
+ *  tentative de confirmation ne l'a marquée en base. Toute lecture (assistant, back-office) l'affiche « expiree ». */
+export function statutLu(a: Pick<Action, 'statut' | 'expire_le'>, maintenantMs = Date.now()): Action['statut'] {
+  return a.statut === 'en_attente' && Date.parse(a.expire_le) <= maintenantMs ? 'expiree' : a.statut;
+}
+
 export function conversationAutorisee(reglages: Record<string, unknown>, t: TypeAction, a?: Pick<Action, 'params'> | null): boolean {
   return t.conversationPossible && reglages[`actions.${t.type}.conversation`] === true && !backOfficeSeulement(a);
 }

@@ -11,7 +11,7 @@
    Rien ici n'est joignable par un assistant : la route refuse le pont MCP.
    ═══════════════════════════════════════════════════════════════════ */
 import type { User } from '@supabase/supabase-js';
-import { confirmerAction, typeAction, typesActions } from './actions';
+import { confirmerAction, statutLu, typeAction, typesActions } from './actions';
 import { creerJetonPersonnel } from './oauth';
 import { masquerEmail } from './confidentialite';
 import type { ConfigMcp } from './config';
@@ -106,7 +106,8 @@ export async function etatEcran(user: User, d: DepsAdmin) {
     connexions: Array.from(connexions.values()),
     outils: d.outils.map(o => ({ nom: o.nom, titre: o.titre, domaine: o.domaine, niveau: o.niveau, lecture_seule: o.lectureSeule, actif: etatOutils.get(o.nom)?.actif !== false, motif: etatOutils.get(o.nom)?.motif ?? null })),
     types_actions: typesActions().map(t => ({ type: t.type, titre: t.titre, niveau: t.niveau, validite: t.validite ?? 'courte', conversation_possible: t.conversationPossible, conversation: reglages[`actions.${t.type}.conversation`] === true, active: reglages[`actions.${t.type}.active`] !== false })),
-    actions: ((ok(actions, 'actions') as any[]) || []).filter(a => admin || a.user_id === user.id).map(a => ({ ...a, personne: libelle.get(a.user_id) ?? '?', a_moi: a.user_id === user.id, empreinte: a.user_id === user.id && a.statut === 'en_attente' ? a.empreinte : undefined })),
+    // Note n° 4 (8/12) : une action à l'échéance passée s'affiche « expiree » et sort de la liste « à confirmer ».
+    actions: ((ok(actions, 'actions') as any[]) || []).filter(a => admin || a.user_id === user.id).map(a => ({ ...a, statut: statutLu(a), personne: libelle.get(a.user_id) ?? '?', a_moi: a.user_id === user.id, empreinte: a.user_id === user.id && statutLu(a) === 'en_attente' ? a.empreinte : undefined })),
     agent_rapport: rapportAgent.error ? null : (rapportAgent.data || [])[0] ?? null,
     types_delegables: typesActions().filter(t => t.delegation).map(t => ({ type: t.type, titre: t.titre, niveau: t.niveau, canal: t.delegation!.canal, categories: t.delegation!.categories })),
     // Lecture en échec (migration 501 absente) = liste vide, jamais une erreur d'écran.
