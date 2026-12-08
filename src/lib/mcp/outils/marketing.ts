@@ -298,11 +298,18 @@ export async function rejouerOffre(db: any, maintenant: Date, appliquer: Appliqu
   for (const o of web) {
     const brutes = (Array.isArray(o.lines) ? o.lines : []).filter((l: any) => l && typeof l.product_id === 'string' && Number(l.qty) > 0);
     if (!brutes.length) continue;
-    if (brutes.some((l: any) => produits.get(l.product_id.toLowerCase())?.is_active !== true)) { compte.ecartees_hors_vente++; continue; }
-    // Tarif de ligne du checkout (tariferLigneDevis) : variante au prix de la variante ; variante disparue → commande écartée.
-    const tarifees = brutes.map((l: any) => tariferLigneDevis(produits.get(l.product_id.toLowerCase()), { id: l.product_id, quantity: Number(l.qty), variant: l.variant ? String(l.variant) : null }, 'EUR', maintenant));
+    // Ligne OFFERTE (cadeau du seuil ou de relance, prix 0 au checkout) : rejouée à 0, sans tarif ni contrôle « en vente » ;
+    // son coût reste compté par S06 (poste cadeaux). Contre-audit Supply 1f1266b.
+    const offerte = (l: any) => Number(l.price) === 0;
+    const payantes = brutes.filter((l: any) => !offerte(l));
+    if (payantes.some((l: any) => produits.get(l.product_id.toLowerCase())?.is_active !== true)) { compte.ecartees_hors_vente++; continue; }
+    // Tarif de ligne du checkout (tariferLigneDevis) : variante au prix de la variante ; variante disparue → commande ENTIÈRE écartée.
+    const tarifees = payantes.map((l: any) => tariferLigneDevis(produits.get(l.product_id.toLowerCase()), { id: l.product_id, quantity: Number(l.qty), variant: l.variant ? String(l.variant) : null }, 'EUR', maintenant));
     if (tarifees.some((t: unknown) => !t)) { compte.ecartees_non_tarifables++; continue; }
-    const lignes: LigneOffre[] = tarifees.map((t: any) => ({ productId: String(t.product_id).toLowerCase(), quantite: t.quantity, prixUnitaireMinor: t.unitMinor }));
+    const lignes: LigneOffre[] = [
+      ...tarifees.map((t: any) => ({ productId: String(t.product_id).toLowerCase(), quantite: t.quantity, prixUnitaireMinor: t.unitMinor })),
+      ...brutes.filter(offerte).map((l: any) => ({ productId: String(l.product_id).toLowerCase(), quantite: Number(l.qty), prixUnitaireMinor: 0 })),
+    ];
     const sous = lignes.reduce((t, l) => t + l.prixUnitaireMinor * l.quantite, 0);
     if (!(sous > 0)) continue;
     // Seul un mode absent passe au q90 ; un mode renseigné sans coût reste lui-même (→ coûts manquants).

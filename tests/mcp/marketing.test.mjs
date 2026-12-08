@@ -45,7 +45,8 @@ function requete(lignes) {
 
 function commandesPayees(n, { prix = 12, port = 4.9 } = {}) {
   const out = [];
-  for (let i = 0; i < n; i++) out.push({ id: `o${i}`, jour: `2026-12-0${(i % 6) + 1}`, canal: 'web', currency: 'EUR', shipping: port, lines: [{ product_id: P1, qty: 2, price: prix }] });
+  const jourIlYa = (j) => new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() - j * 86_400_000));   // relatif : jamais hors de la fenêtre de 90 jours
+  for (let i = 0; i < n; i++) out.push({ id: `o${i}`, jour: jourIlYa((i % 6) + 1), canal: 'web', currency: 'EUR', shipping: port, lines: [{ product_id: P1, qty: 2, price: prix }] });
   return out;
 }
 
@@ -529,4 +530,28 @@ test('erreur 400 de /api/email (adresses permises) : caviardée dans la conversa
   const vue = await appel(w, acteur(w.m, KIERON, 3), 'action_consulter', { action_id: d.action_id });
   assert.equal(vue.isError, false, vue.content[0].text);
   assert.doesNotMatch(JSON.stringify(vue), /@exemple\.test/);
+});
+
+// ─── Contre-audit Supply de 1f1266b : lignes offertes, commande mixte ─────
+test('V2 : une commande mixte (ligne valide + variante disparue) est écartée EN ENTIER', async () => {
+  const produits = [prodC({ product_variants: [{ label: 'Grand', price: 12 }] })];
+  const payees = commandesPayees(40).map((o, i) => (i === 0 ? { ...o, lines: [...o.lines, { product_id: P1, qty: 1, price: 12, variant: 'Disparu' }] } : o));
+  const r = await jugerC(monde({}, { payees, produits }), {});
+  assert.equal(r.isError, false, r.content[0].text);
+  const g = r.structuredContent.donnees.garde_fou;
+  assert.equal(g.ecartees_non_tarifables, 1);
+  assert.equal(g.simulees, 39, 'la commande entière est écartée, pas seulement sa ligne');
+});
+
+test('lignes offertes (prix 0 au checkout) : rejouées à 0, jamais au prix de la fiche ; un cadeau retiré de la vente n’écarte pas la commande', async () => {
+  const P2 = P2c;
+  const srcCadeau = (plancherMinor) => sources({ plancherMinor, produits: new Map([[P1, { cout: 3, lot: false, categorieId: null, fournisseurId: null }], [P2, { cout: 3, lot: false, categorieId: null, fournisseurId: null }]]) });
+  const avecCadeau = () => commandesPayees(40).map(o => ({ ...o, lines: [...o.lines, { product_id: P2, qty: 1, price: 0 }] }));
+  // Plancher 15 € : avec le cadeau à 0, la commande reste sous le plancher ; tarifé au prix de la fiche (12 €), il passerait.
+  let r = await jugerC(monde({}, { payees: avecCadeau(), src: srcCadeau(1500), produits: [prodC(), prodC({ id: P2 })] }), {});
+  assert.equal(r.isError, true, 'cadeau gonflant le chiffre d’affaires'); assert.match(r.content[0].text, /sous le plancher/);
+  // Cadeau masqué (retiré de la vente) : la commande reste jugée.
+  r = await jugerC(monde({}, { payees: avecCadeau(), src: srcCadeau(400), produits: [prodC(), prodC({ id: P2, is_active: false })] }), {});
+  assert.equal(r.isError, false, r.content[0].text);
+  assert.equal(r.structuredContent.donnees.garde_fou.ecartees_hors_vente, 0);
 });

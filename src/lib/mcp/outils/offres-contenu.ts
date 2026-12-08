@@ -171,7 +171,8 @@ export const outilsOffresContenu: Outil[] = [
       const lignes = a.lignes.map((l: any) => {
         const r = par.get(String(l.produit_id).toLowerCase())!;
         const ancien = Number(r.price), nouveau = Math.round(l.nouveau_prix_eur * 100) / 100;
-        const cout = r.cost_price === null || r.cost_price === undefined ? null : Number(r.cost_price);
+        // Coût ≤ 0 ou illisible = inconnu, comme Supply (S01, S06, finance, PIE) et le garde-fou via S06.
+        const cout = Number(r.cost_price) > 0 ? Number(r.cost_price) : null;
         if (cout !== null && nouveau < cout) throw new ErreurOutil(`${r.name_fr} : prix sous le coût d’achat connu${finance ? ` (${cout.toFixed(2)} €)` : ''}.`, 'refuse');
         // Contre-audit Supply : une baisse sans coût connu n'est jamais jugeable ; une hausse reste possible.
         if (cout === null && nouveau < ancien) throw new ErreurOutil(`${r.name_fr} : coût d’achat inconnu, baisse de prix refusée (hausse possible).`, 'refuse');
@@ -249,7 +250,7 @@ export const outilsOffresContenu: Outil[] = [
       for (const r of rows) {
         if (remiseEnCours(r, jour)) throw new ErreurOutil(`${r.name_fr} : une remise est déjà en cours sur ce produit.`, 'refuse');
         if (catEnPromo.has(r.category_id)) throw new ErreurOutil(`${r.name_fr} : sa catégorie (${catEnPromo.get(r.category_id)}) a déjà une remise en cours.`, 'refuse');
-        if (r.cost_price === null || r.cost_price === undefined) throw new ErreurOutil(`${r.name_fr} : coût d’achat inconnu, promotion refusée.`, 'refuse');
+        if (!(Number(r.cost_price) > 0)) throw new ErreurOutil(`${r.name_fr} : coût d’achat inconnu, promotion refusée.`, 'refuse');
         if (Number(r.price) * (1 - a.pourcentage / 100) < Number(r.cost_price)) throw new ErreurOutil(`${r.name_fr} : le prix remisé passerait sous le coût d’achat.`, 'refuse');
       }
       const promo: Promo = { produits: ids, pourcentage: a.pourcentage, du: a.du, au: a.au };

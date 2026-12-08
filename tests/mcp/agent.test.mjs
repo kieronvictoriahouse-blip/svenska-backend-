@@ -19,15 +19,25 @@ const { configMcp } = charger('src/lib/mcp/config.ts');
 
 const C = configMcp({ MCP_ACTIF: '1', MCP_ORIGINE: 'https://admin.exemple.test' });
 const MAINTENANT = new Date('2026-12-08T06:30:00Z');
+// Horloge du processus calée sur MAINTENANT (puis elle avance) : les actions préparées à MAINTENANT
+// expirent selon la même horloge qu'à la confirmation (Date.now()). Sinon, ce fichier échoue après 06:45Z le 8/12.
+{
+  const Vraie = Date; const ecart = MAINTENANT.getTime() - Vraie.now();
+  globalThis.Date = class extends Vraie {
+    constructor(...a) { if (a.length === 0) super(Vraie.now() + ecart); else super(...a); }
+    static now() { return Vraie.now() + ecart; }
+  };
+}
 const ilYa = (j) => new Date(MAINTENANT.getTime() - j * 86_400_000).toISOString();
 
+const SELECTS = [];   // [table, colonnes] : la base factice renvoie toutes les colonnes, les tests vérifient celles demandées
 function table(fournir) {
   return {
     from(nom) {
       const filtres = []; let lim = 10_000; let maj = null; let mode = 'select';
       const lignes = () => fournir(nom);
       const ch = {
-        select: () => ch, order: () => ch,
+        select: (s) => { SELECTS.push([nom, String(s)]); return ch; }, order: () => ch,
         eq: (k, v) => { filtres.push(r => r[k] === v); return ch; },
         is: (k, v) => { filtres.push(r => (r[k] ?? null) === v); return ch; },
         gt: (k, v) => { filtres.push(r => String(r[k]) > String(v)); return ch; },
@@ -246,6 +256,8 @@ test('retard : précommande comptée depuis sa date d’expédition annoncée ; 
   const w = monde({ simulation: true, commandes });
   const b = await agent.cycleAgent(w.deps);
   assert.deepEqual(b.rapport.initiatives.prevues, ['SD-0033', 'SD-0035']);
+  // R4 : les lignes sont bien demandées à la base (sans elles, une précommande redeviendrait une commande normale).
+  assert.ok(SELECTS.some(([t, s]) => t === 'orders' && /\blines\b/.test(s) && /\bcreated_at\b/.test(s)), 'colonne lines lue');
   assert.equal(agent.departRetard({ created_at: 'x', lines: [pre('2026-12-18'), pre('2026-12-20')] }), '2026-12-20T12:00:00Z');
   assert.equal(agent.departRetard({ created_at: 'x', lines: [pre('2026-12-18'), pre(null)] }), null);
   assert.equal(agent.departRetard({ created_at: 'x' }), 'x');

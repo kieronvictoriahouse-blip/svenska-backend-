@@ -183,3 +183,12 @@ test('proposition d’achat (A6) : une réponse 500 qui porte un identifiant res
     assert.equal(w.appels.length, 1);
   }
 });
+
+test('proposition d’achat : le moteur dit « attendre » à la confirmation → le résultat le dit en clair', async () => {
+  const w = monde({ 'execution.active': true });
+  w.pont.appeler = async (_h, appel) => { w.appels.push(appel); return { statut: 201, json: { ok: true, id: 42, statut: 'attendre', choix: [] } }; };
+  const r = await appel(w, acteur(w.m, 3), { motif: 'Essai' });
+  const ok = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(ok.ok, true, ok.raison);
+  assert.match(ok.action.resultat.note, /attendre/);
+});

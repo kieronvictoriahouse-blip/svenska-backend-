@@ -33,7 +33,11 @@ declarerTypeAction({
     const p = action.params as ParamsProposition;
     const r = await pont.appeler(routeAchatsEnregistrer, { methode: 'POST', chemin: '/api/supply/achats', corps: { ...(p.budget_eur != null ? { budget_eur: p.budget_eur } : {}), ...(p.fournisseur_id ? { fournisseur_id: p.fournisseur_id } : {}) } });
     if (r.statut !== 201 || !r.json?.id) throw new Error(String(r.json?.error || `enregistrement refusé (${r.statut})`).slice(0, 200));
-    return { proposition_id: r.json.id, statut: r.json.statut ?? null, lignes: Array.isArray(r.json.choix) ? r.json.choix.length : null };
+    const statut = r.json.statut ?? null;
+    // Recalculée à la confirmation : le moteur peut dire « attendre » ou « budget inconnu » ; le dire en clair.
+    const note = statut === 'proposee' ? null : statut === 'attendre' ? 'Enregistrée au statut « attendre » : panier sous le minimum de tournée, rien à acheter pour l’instant.'
+      : statut === 'budget_inconnu' ? 'Enregistrée au statut « budget inconnu » : budget du mois (S07) absent ou périmé à la confirmation.' : `Enregistrée au statut « ${String(statut)} ».`;
+    return { proposition_id: r.json.id, statut, lignes: Array.isArray(r.json.choix) ? r.json.choix.length : null, note };
   },
 });
 

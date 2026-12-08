@@ -50,7 +50,7 @@ const sources = (sur = {}) => ({
 function monde(reglages = {}, { src = sources(), brouillon = {} } = {}) {
   const m = magasinMemoire({ reglages }); profils(m);
   const payees = [];
-  for (let i = 0; i < 40; i++) payees.push({ id: `o${i}`, jour: '2026-12-01', canal: 'web', currency: 'EUR', shipping: 4.9, lines: [{ product_id: P1, qty: 2, price: 12 }] });
+  for (let i = 0; i < 40; i++) payees.push({ id: `o${i}`, jour: new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() - 7 * 86_400_000)), canal: 'web', currency: 'EUR', shipping: 4.9, lines: [{ product_id: P1, qty: 2, price: 12 }] });
   const tables = {
     products: [
       { id: P1, name_fr: 'Kanelbulle', price: 12, cost_price: 3, category_id: CAT_A, is_active: true, discount_type: null, discount_value: null, discount_start: null, discount_end: null },
@@ -289,4 +289,17 @@ test('aucun type du lot 5 n’est délégable', () => {
     assert.ok(actions.typeAction(t), t);
     assert.equal(actions.typeAction(t).delegation, undefined, t);
   }
+});
+
+test('coût d’achat à 0 = inconnu (Supply) : baisse groupée refusée, hausse permise ; promotion refusée', async () => {
+  const w = monde();
+  w.tables.products[0].cost_price = 0;
+  let r = await appel(w, acteur(w.m, 3), 'produits_preparer_prix_groupes', { lignes: [{ produit_id: P1, nouveau_prix_eur: 11.9 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], motif: 'Essai' });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /coût d’achat inconnu, baisse/);
+  r = await appel(w, acteur(w.m, 3), 'produits_preparer_prix_groupes', { lignes: [{ produit_id: P1, nouveau_prix_eur: 12.9 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], motif: 'Essai' });
+  assert.equal(r.isError, false, r.content[0].text);
+  const w2 = monde();
+  w2.tables.products[0].cost_price = 0;
+  r = await appel(w2, acteur(w2.m, 3), 'produits_preparer_promotion', { produits: [P1], pourcentage: 10, du: jour(1), au: jour(10), motif: 'Essai' });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /coût d’achat inconnu/);
 });
