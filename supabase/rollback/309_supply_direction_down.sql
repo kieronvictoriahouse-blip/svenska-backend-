@@ -2,8 +2,9 @@
 -- supply.v_decisions_opportunites_v1 : prévenir Growth avant de l'exécuter.
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM supply.decisions_opportunites WHERE decide_par = 'titulaire') THEN
-    RAISE EXCEPTION 'Des décisions du titulaire existent : les exporter avant le retour arrière';
+  -- Toute décision qui ne vient pas du moteur : titulaire, ou demandée par un assistant MCP (« mcp:… », 316).
+  IF EXISTS (SELECT 1 FROM supply.decisions_opportunites WHERE decide_par <> 'moteur') THEN
+    RAISE EXCEPTION 'Des décisions du titulaire ou d''un assistant MCP existent : les exporter avant le retour arrière';
   END IF;
 END $$;
 
