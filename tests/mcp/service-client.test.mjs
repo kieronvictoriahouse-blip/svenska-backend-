@@ -376,6 +376,35 @@ test('E2c/E2e : numéro de carte, identifiants de connexion et BankID refusés, 
   }
 });
 
+test('E5e/E5f : plafond global des exécutions sous autorisation — 20 par défaut, réglage pris seulement entre 1 et 500', async () => {
+  const fenetre = Math.floor(Date.now() / 1000 / 86_400);
+  const cas = [
+    [{}, 20], [{ 'politiques.plafond_jour_global': 501 }, 20], [{ 'politiques.plafond_jour_global': 0 }, 20],
+    [{ 'politiques.plafond_jour_global': 2.5 }, 20], [{ 'politiques.plafond_jour_global': 500 }, 500],
+  ];
+  for (const [reglages, plafond] of cas) {
+    const w = monde({ 'execution.active': true, ...reglages });
+    politique(w, { plafond_jour: 1000 });
+    w.tables.orders.push({ ...w.commande, id: '88888888-8888-4888-8888-888888888888', order_number: 'SD-0241' });
+    const k = acteur(w.m, KIERON, 3);
+    // Déjà plafond − 1 exécutions aujourd'hui : la suivante passe, celle d'après attend une confirmation.
+    w.m.t.compteurs.set('polg:client.email_operationnel|' + fenetre, plafond - 1);
+    assert.equal((await appel(w, k, 'client_preparer_email', MAIL)).structuredContent.donnees.statut, 'executee', JSON.stringify(reglages));
+    assert.equal((await appel(w, k, 'client_preparer_email', { ...MAIL, commande: 'SD-0241' })).structuredContent.donnees.statut, 'en_attente', JSON.stringify(reglages));
+    assert.equal(w.envois.length, 1, JSON.stringify(reglages));
+  }
+});
+
+test('E5g : aucune autorisation applicable → le plafond global n’est pas entamé', async () => {
+  for (const champs of [{ assistants: ['chatgpt'] }, { revoque_le: '2026-12-01T00:00:00Z' }, { categories: ['autre'] }]) {
+    const w = monde({ 'execution.active': true });
+    politique(w, champs);
+    const k = acteur(w.m, KIERON, 3);
+    assert.equal((await appel(w, k, 'client_preparer_email', MAIL)).structuredContent.donnees.statut, 'en_attente', JSON.stringify(champs));
+    assert.deepEqual([...w.m.t.compteurs.keys()].filter(c => c.startsWith('polg:')), [], JSON.stringify(champs));
+  }
+});
+
 test('E4b : plafond global par défaut à 30 e-mails préparés sur 24 h (réglage absent ou hors bornes)', async () => {
   for (const reglages of [{}, { 'service_client.max_jour': 500 }, { 'service_client.max_jour': 0 }]) {
     const w = monde(reglages);

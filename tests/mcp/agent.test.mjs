@@ -126,6 +126,96 @@ test('simulation : rapport enregistré, ce qui aurait été fait, rien d’envoy
   assert.ok(w.mcpT.agent_signaux.length >= 3);
 });
 
+test('A12 (Conversion) : rapport e-mail — tout texte est échappé, champ par champ', () => {
+  const X = (champ) => `<img src=x onerror=alert('${champ}')>&`;
+  const rapport = {
+    jour: X('jour'), mode: 'reel',
+    actions_executees: [{ quand: '2026-12-08T06:00:00Z', quoi: X('quoi'), par: X('par'), statut: X('statut'), detail: X('detail') }],
+    resultats: [{ quoi: X('res_quoi'), detail: X('res_detail') }],
+    anomalies: [{ gravite: 1, libelle: X('anomalie'), nouveau: false, depuis: '2026-12-07T06:00:00Z' }],
+    decisions: [{ quoi: X('decision'), ou: X('ou') }],
+    priorites: [{ gravite: 2, libelle: X('priorite') }],
+    a_venir: [X('a_venir')],
+    initiatives: { autorisees: true, prevues: [X('prevue')], executees: [], en_attente: [], echecs: [], raison: X('raison') },
+    sources_en_echec: [X('source')],
+  };
+  const html = agent.rapportHtml(rapport);
+  assert.doesNotMatch(html, /<img/i);
+  for (const champ of ['jour', 'quoi', 'par', 'statut', 'detail', 'res_quoi', 'res_detail', 'anomalie', 'decision', 'ou', 'priorite', 'a_venir', 'prevue', 'raison', 'source'])
+    assert.ok(html.includes(`&lt;img src=x onerror=alert('${champ}')&gt;&amp;`), `champ ${champ} non échappé`);
+});
+
+test('A2 : profil MCP du titulaire de l’autorisation désactivé → l’agent n’agit plus en son nom (observation par un autre profil actif seulement)', async () => {
+  const w = monde();
+  w.m.t.profils.get(KIERON).actif = false;
+  const b = await agent.cycleAgent(w.deps);
+  assert.notEqual(b.statut, 'erreur', b.message);
+  assert.equal(w.envoisClients.length, 0);
+  assert.equal(w.m.t.actions.size, 0);
+  assert.equal((b.rapport?.initiatives.executees || []).length, 0);
+});
+
+test('A4 : une autorisation donnée à un autre assistant que « serveur » ne sert jamais à l’agent', async () => {
+  const w = monde();
+  for (const p of w.m.t.politiques.values()) p.assistants = ['claude', 'chatgpt'];
+  const b = await agent.cycleAgent(w.deps);
+  assert.notEqual(b.statut, 'erreur', b.message);
+  assert.equal(b.rapport.initiatives.autorisees, false);
+  assert.equal(w.envoisClients.length, 0);
+  assert.equal(w.m.t.actions.size, 0);
+});
+
+test('A13 : e-mail déjà préparé que le filtre préalable n’a pas vu (cycle concurrent) → ni renvoyé, ni compté comme exécuté', async () => {
+  const w = monde();
+  const b1 = await agent.cycleAgent(w.deps);
+  assert.deepEqual([...b1.rapport.initiatives.executees].sort(), ['SD-0301', 'SD-0302']);
+  // Deuxième cycle dont la lecture du journal des actions ne voit encore rien (course entre deux cycles).
+  const from = w.deps.mcp.from;
+  w.deps.mcp = { ...w.deps.mcp, from: (n) => from(n === 'actions' ? 'actions_pas_encore_visibles' : n) };
+  const b2 = await agent.cycleAgent(w.deps);
+  assert.notEqual(b2.statut, 'erreur', b2.message);
+  const i = b2.rapport.initiatives;
+  assert.deepEqual([i.executees, i.en_attente, i.echecs], [[], [], []], JSON.stringify(i));
+  assert.equal(w.envoisClients.length, 2);
+});
+
+test('A15 : une autorisation « serveur » qui ne couvre pas la catégorie retard → aucune initiative', async () => {
+  const w = monde();
+  for (const p of w.m.t.politiques.values()) p.categories = ['suivi'];
+  const b = await agent.cycleAgent(w.deps);
+  assert.equal(b.statut, 'ok', b.message);
+  assert.equal(b.rapport.initiatives.autorisees, false);
+  assert.match(b.rapport.initiatives.raison, /Aucune autorisation/);
+  assert.equal(w.envoisClients.length, 0);
+  assert.equal(w.m.t.actions.size, 0);
+});
+
+test('A16 : au plus 25 e-mails de retard par cycle, même si le réglage demande plus', async () => {
+  const w = monde({ reglages: { 'agent.envois_max_cycle': 100, 'politiques.plafond_jour_global': 500, 'limite.appels_minute': 1000, 'limite.appels_jour': 5000 } });
+  for (const p of w.m.t.politiques.values()) p.plafond_jour = 500;
+  const o1 = w.pub.orders.find(o => o.order_number === 'SD-0301');
+  for (let i = 0; i < 27; i++) w.pub.orders.push({ ...o1, id: `r${i}`, order_number: `SD-1${String(i).padStart(3, '0')}`, customer_email: `r${i}@exemple.test` });
+  const b = await agent.cycleAgent(w.deps);
+  assert.equal(b.statut, 'ok', b.message);
+  const i = b.rapport.initiatives;
+  assert.equal(i.executees.length + i.en_attente.length + i.echecs.length, 25, JSON.stringify(i));
+  assert.ok(w.envoisClients.length <= 25);
+});
+
+test('A8 (Conversion / Supply) : une commande de test n’est jamais prévenue, même en retard', async () => {
+  for (const simulation of [true, false]) {
+    const w = monde({ simulation });
+    const o1 = w.pub.orders.find(o => o.order_number === 'SD-0301');
+    w.pub.orders.push({ ...o1, id: 'o9', order_number: 'SD-0399', is_test: true, customer_email: 'z@exemple.test' });
+    const b = await agent.cycleAgent(w.deps);
+    assert.equal(b.statut, 'ok', b.message);
+    const vues = simulation ? b.rapport.initiatives.prevues : b.rapport.initiatives.executees;
+    assert.deepEqual([...vues].sort(), ['SD-0301', 'SD-0302']);
+    assert.ok(!w.envoisClients.some(e => e.to === 'z@exemple.test'));
+    assert.doesNotMatch(JSON.stringify(b.rapport), /SD-0399/);
+  }
+});
+
 test('réel, sous autorisation « serveur » : clients prévenus une seule fois, rapport envoyé une seule fois', async () => {
   const w = monde();
   const b = await agent.cycleAgent(w.deps);

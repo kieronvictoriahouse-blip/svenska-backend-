@@ -300,6 +300,25 @@ test('garde-fou (lot 4, Supply) : prix d’aujourd’hui, produit retiré, retra
   assert.equal(r.isError, true, 'une seule sous le plancher suffit'); assert.match(r.content[0].text, /1 commande\(s\) sur 40/);
 });
 
+test('garde-fou (Conversion L32) : remises jugées au jour de Paris — produit commencée hier appliquée, catégorie finie hier ignorée', async () => {
+  const jourP = (decalageJours) => new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() + decalageJours * 86_400_000));
+  const base = { code: 'FIKA', type: 'percent', valeur: 10, minimum_eur: 0, du: jourP(0), au: jourP(20) };
+  const prod = (sur = {}) => ({ id: P1, price: 12, is_active: true, discount_type: null, discount_value: null, discount_start: null, discount_end: null, categories: null, ...sur });
+  const juger = async (w) => appel(w, acteur(w.m, KIERON, 3), 'marketing_preparer_code', base);
+  // Remise produit de 60 % commencée hier (jour de Paris), finie dans 20 jours : appliquée → sous le plancher.
+  let r = await juger(monde({}, { produits: [prod({ discount_type: 'percent', discount_value: 60, discount_start: jourP(-1), discount_end: jourP(20) })] }));
+  assert.equal(r.isError, true, 'remise commencée hier : appliquée'); assert.match(r.content[0].text, /sous le plancher/);
+  // Même remise, mais qui ne commence que demain : pas encore appliquée → accepté.
+  r = await juger(monde({}, { produits: [prod({ discount_type: 'percent', discount_value: 60, discount_start: jourP(1), discount_end: jourP(20) })] }));
+  assert.equal(r.isError, false, r.content[0].text);
+  // Remise de catégorie de 60 % finie hier : ignorée → accepté.
+  r = await juger(monde({}, { produits: [prod({ categories: { discount_type: 'percent', discount_value: 60, discount_start: jourP(-30), discount_end: jourP(-1) } })] }));
+  assert.equal(r.isError, false, r.content[0].text);
+  // Contrôle : la même remise de catégorie qui finit aujourd'hui est appliquée.
+  r = await juger(monde({}, { produits: [prod({ categories: { discount_type: 'percent', discount_value: 60, discount_start: jourP(-30), discount_end: jourP(0) } })] }));
+  assert.equal(r.isError, true, 'remise de catégorie finissant aujourd’hui : appliquée'); assert.match(r.content[0].text, /sous le plancher/);
+});
+
 test('garde-fou (Supply, a4d55b0) : variantes au tarif du checkout, mode renseigné sans coût, remise de catégorie, 24–29 jugées sur 30', async () => {
   const auj = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date());
   const fin = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() + 20 * 86_400_000));

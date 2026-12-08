@@ -221,6 +221,15 @@ test('catégorie (Conversion, lot 5) : cible ou source remisée (en cours ou pro
   assert.equal(w.ecritures.length, 0);
 });
 
+test('catégorie (Conversion P28) : catégorie cible inconnue → refus « introuvable », rien n’est préparé', async () => {
+  const w = monde({ 'execution.active': true });
+  const r = await appel(w, acteur(w.m, 3), 'produit_preparer_categorie', { produit_id: P1, categorie_id: 'c9900000-0000-4000-8000-000000000099' });
+  assert.equal(r.isError, true);
+  assert.match(r.content[0].text, /Catégorie introuvable/);
+  assert.equal(w.m.t.actions.size, 0);
+  assert.equal(w.ecritures.length, 0);
+});
+
 test('catégorie (Conversion P33) : fiche déplacée ailleurs entre la préparation et la confirmation → refus, rien n’est écrit', async () => {
   // D a exactement les mêmes champs de remise que A : seule la catégorie courante distingue les deux versions.
   const CAT_D = 'c4400000-0000-4000-8000-000000000004';
