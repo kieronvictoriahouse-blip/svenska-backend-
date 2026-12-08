@@ -32,7 +32,7 @@ const ETIQUETTES: Record<Etape, { label: string; tone: BadgeTone }> = {
   sommeil: { label: 'En sommeil', tone: 'gray' },
   paiement: { label: 'Paiement commencé', tone: 'blue' },
   vide: { label: 'Vidé', tone: 'amber' },
-  converti: { label: 'Converti', tone: 'green' },
+  converti: { label: 'Converti', tone: 'plum' },
 };
 const ORDRE: Etape[] = ['ouvert', 'sommeil', 'paiement', 'vide', 'converti'];
 
@@ -44,7 +44,7 @@ const jourParis = (iso: string) => new Intl.DateTimeFormat('fr-CA', { timeZone: 
 const quand = (iso: string, reference: string) => (jourParis(iso) === jourParis(reference) ? heure(iso) : jourHeure(iso));
 
 const CSS = `
-  .pe-badge { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 14px 16px; margin-bottom: 12px; }
+  .pe-badge { display: flex; align-items: baseline; gap: 8px 28px; flex-wrap: wrap; padding: 14px 16px; margin-bottom: 12px; }
   .pe-badge b { font-size: 26px; color: ${T.ink}; font-variant-numeric: tabular-nums; }
   .pe-badge span { font-size: 14px; color: ${T.text2}; }
   .pe-filtres { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -59,7 +59,9 @@ const CSS = `
   .pe-total { margin-left: auto; text-align: right; }
   .pe-total b { font-size: 20px; color: ${T.ink}; font-variant-numeric: tabular-nums; }
   .pe-total div { font-size: 12px; color: ${T.text3}; }
-  .pe-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+  .pe-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; table-layout: fixed; }
+  .pe-table .c-q { width: 56px; } .pe-table .c-pu { width: 110px; } .pe-table .c-t { width: 90px; }
+  .pe-produit span:last-child { overflow-wrap: anywhere; }
   .pe-table th { text-align: left; font-weight: 600; color: ${T.text3}; font-size: 12px; padding: 4px 6px; border-bottom: 1px solid ${T.borderFaint2}; }
   .pe-table td { padding: 5px 6px; border-bottom: 1px solid ${T.borderFaint2}; vertical-align: middle; }
   .pe-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -115,10 +117,14 @@ export default function PaniersEnCours() {
       )}
 
       <div className="sc-card pe-badge">
-        <b>{r ? r.badge.actifs : '–'}</b>
-        <span>panier{r && r.badge.actifs > 1 ? 's' : ''} actif{r && r.badge.actifs > 1 ? 's' : ''} en ce moment</span>
-        <b style={{ marginLeft: 12 }}>{r ? eur(r.badge.valeur) : '–'}</b>
-        <span>en jeu (activité dans les 30 dernières minutes)</span>
+        <div>
+          <b>{r ? r.badge.actifs : '–'}</b>{' '}
+          <span>panier{r && r.badge.actifs > 1 ? 's' : ''} actif{r && r.badge.actifs > 1 ? 's' : ''} en ce moment</span>
+        </div>
+        <div>
+          <b>{r ? eur(r.badge.valeur) : '–'}</b>{' '}
+          <span>en jeu (activité dans les 30 dernières minutes)</span>
+        </div>
       </div>
 
       <div className="pe-etapes">
@@ -162,7 +168,7 @@ export default function PaniersEnCours() {
               </div>
               {p.articles.length > 0 && (
                 <table className="pe-table">
-                  <thead><tr><th>Produit</th><th className="num">Qté</th><th className="num pu">Prix unitaire</th><th className="num">Total</th></tr></thead>
+                  <thead><tr><th>Produit</th><th className="num c-q">Qté</th><th className="num pu c-pu">Prix unitaire</th><th className="num c-t">Total</th></tr></thead>
                   <tbody>
                     {p.articles.map((a, i) => (
                       <tr key={i}>
