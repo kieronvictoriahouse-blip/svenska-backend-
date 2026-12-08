@@ -142,6 +142,18 @@ test('anonymes : retrait des paniers sous accord récents (ouverts ou au paiemen
   assert.deepEqual(lib.anonymes(resume, brut, 'off', T0), { ouverts: 5, en_sommeil: 9, portee: 'visiteurs' });
   assert.deepEqual(lib.anonymes({ actifs: 1 }, brut, 'accord', T0), { ouverts: 0, en_sommeil: 0, portee: 'sans_accord' });
   assert.equal(lib.anonymes(null, brut, 'accord', T0), null);
+  // Mode « tous » (titulaire, 8/12) : il ne reste que l'écart mesure / détail, jamais « visiteurs sans accord ».
+  assert.deepEqual(lib.anonymes(resume, brut, 'tous', T0), { ouverts: 3, en_sommeil: 9, portee: 'hors_detail' });
+  assert.deepEqual(lib.anonymes({ actifs: 2 }, brut, 'tous', T0), { ouverts: 0, en_sommeil: 0, portee: 'hors_detail' });
+});
+
+test('Paniers Live en mode « tous » : la note ne parle plus de « visiteurs sans accord » vus seulement à « Payer »', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'app', 'admin', 'paniers-live', 'page.tsx'), 'utf8');
+  const blocTous = src.slice(src.indexOf("anonymes.portee === 'hors_detail' && ("), src.indexOf("anonymes.portee !== 'hors_detail' && ("));
+  assert.ok(blocTous.length > 100, 'bloc « tous » présent');
+  assert.match(blocTous, /sauf ceux des visiteurs qui s’opposent à la mesure/);
+  assert.doesNotMatch(blocTous, /sans accord/);
+  assert.doesNotMatch(blocTous, /Leur panier apparaît ici dès/);
 });
 
 /* Route : base simulée qui note chaque appel. */

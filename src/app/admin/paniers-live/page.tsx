@@ -16,12 +16,13 @@ import { etat, resumeMouvements, type PanierLive } from '@/lib/paniers-live';
    Écarts imposés par la loi, et eux seuls : ni appareil ni page consultée
    (jamais collectés), et le numéro d'une commande n'apparaît qu'une fois
    payée, comme avant. Les ajouts et retraits restent lisibles au survol
-   de l'heure. Une ligne sous les chiffres compte, sans détail, les
-   paniers des visiteurs sans accord.
+   de l'heure. Une ligne sous les chiffres dit qui n'est pas vu en détail.
 
-   Panier par panier : les visiteurs qui ont donné leur accord, et tout
-   panier arrivé à « Payer » (sa commande). Les autres visiteurs ne sont
-   vus qu'en nombre, sans détail. Pourquoi : PANIERS_LIVE_BASE_JURIDIQUE.md.
+   Panier par panier : les paniers de la voie opérationnelle (PANIERS_OP_MODE :
+   « accord » = visiteurs qui ont donné leur accord ; « tous » = tous, sauf
+   opposition, décision écrite du titulaire du 8/12), et tout panier arrivé
+   à « Payer » (sa commande). Les autres ne sont vus qu'en nombre, sans
+   détail. Base juridique : PANIERS_LIVE_BASE_JURIDIQUE.md.
 
    Outil de consultation interne : il n'alimente aucun moteur, aucune IA,
    aucune relance.
@@ -31,7 +32,7 @@ type Reponse = {
   heures: number;
   mode: 'off' | 'accord' | 'tous';
   chiffres: { actifs: number; total: number; paiement: number; payes: number; enJeu: number };
-  anonymes: { ouverts: number; en_sommeil: number; portee: 'visiteurs' | 'sans_accord' } | null;
+  anonymes: { ouverts: number; en_sommeil: number; portee: 'visiteurs' | 'sans_accord' | 'hors_detail' } | null;
   erreurs: string[];
   paniers: PanierLive[];
 };
@@ -138,7 +139,15 @@ export default function PaniersLive() {
         ))}
       </div>
 
-      {anonymes && (
+      {anonymes && anonymes.portee === 'hors_detail' && (
+        <div className="pc-note">
+          Tous les paniers sont montrés en détail, sauf ceux des visiteurs qui s’opposent à la mesure : ceux-là n’apparaissent ici qu’au clic sur « Payer ».
+          {anonymes.ouverts ? ` Écart avec la mesure anonyme : ${anonymes.ouverts} panier${anonymes.ouverts > 1 ? 's' : ''} compté${anonymes.ouverts > 1 ? 's' : ''} sans détail en ce moment (page encore en cache, par exemple).` : ''}
+          {anonymes.en_sommeil ? ` Mesure anonyme : ${anonymes.en_sommeil} panier${anonymes.en_sommeil > 1 ? 's' : ''} en sommeil sur 30 jours.` : ''}
+          {' '}Deux clics sur « Payer » pour le même panier ne comptent qu’une fois.
+        </div>
+      )}
+      {anonymes && anonymes.portee !== 'hors_detail' && (
         <div className="pc-note">
           {anonymes.portee === 'visiteurs' ? 'Visiteurs' : 'Visiteurs sans accord'} : {anonymes.ouverts} panier{anonymes.ouverts > 1 ? 's' : ''} ouvert{anonymes.ouverts > 1 ? 's' : ''} en ce moment, comptés sans détail
           {anonymes.en_sommeil ? ` (et ${anonymes.en_sommeil} en sommeil sur 30 jours, tous visiteurs)` : ''}.

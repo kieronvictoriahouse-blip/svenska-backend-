@@ -10,11 +10,12 @@ export const dynamic = 'force-dynamic';
    PANIERS LIVE — lecture pour l'écran /admin/paniers-live
 
    GET ?h=2 | 24 | 168 (7 jours au plus, comme l'ancien écran).
-   - paniers sous accord (paniers_operationnels), seulement pour les bases
-     que PANIERS_OP_MODE autorise — même règle que /api/paniers/live ;
+   - paniers de la voie opérationnelle (paniers_operationnels), seulement
+     pour les bases que PANIERS_OP_MODE autorise (« accord » ; « tous » =
+     aussi sans accord, sauf opposition) — même règle que /api/paniers/live ;
    - paniers arrivés à « Payer » : commandes web de la période, sans nom,
      e-mail ni adresse (colonnes jamais lues ici) ;
-   - visiteurs sans accord : compteurs anonymes de la mesure P1.
+   - le reste en compteurs anonymes de la mesure P1 (voir anonymes()).
    Lecture seule : rien n'est écrit, rien n'est transmis à un moteur.
    Base juridique : PANIERS_LIVE_BASE_JURIDIQUE.md.
    ═══════════════════════════════════════════════════════════════ */

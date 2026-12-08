@@ -225,15 +225,20 @@ export function assembler(accord: PanierLive[], commandes: PanierLive[]): Panier
 }
 
 /** Compteurs anonymes de la mesure P1 (tous les visiteurs, sans détail).
- *  Voie sous accord ouverte : on retire les paniers sous accord vus depuis
+ *  Voie ouverte : on retire les paniers de la voie opérationnelle vus depuis
  *  moins de 35 min (ouverts ou au paiement), déjà montrés en détail.
- *  Voie fermée : rien à retirer, ce sont tous les visiteurs. */
+ *  Portée de ce qui reste :
+ *  - voie fermée : tous les visiteurs ;
+ *  - « accord » : les visiteurs sans accord ;
+ *  - « tous » : seulement l'écart entre la mesure et le détail (page encore
+ *    en cache, décalage de comptage) ; un visiteur qui s'oppose n'est ni
+ *    compté ni vu en détail. */
 export function anonymes(
   resume: { actifs?: unknown; en_sommeil?: unknown } | null,
   accordBrut: Array<{ statut?: string | null; modifie_le?: string | null }>,
   mode: 'off' | 'accord' | 'tous',
   maintenant: number,
-): { ouverts: number; en_sommeil: number; portee: 'visiteurs' | 'sans_accord' } | null {
+): { ouverts: number; en_sommeil: number; portee: 'visiteurs' | 'sans_accord' | 'hors_detail' } | null {
   if (!resume) return null;
   const actifs = Number(resume.actifs) || 0;
   const recents = mode === 'off' ? 0 : accordBrut.filter(o =>
@@ -241,7 +246,7 @@ export function anonymes(
   return {
     ouverts: Math.max(0, actifs - recents),
     en_sommeil: Number(resume.en_sommeil) || 0,
-    portee: mode === 'off' ? 'visiteurs' : 'sans_accord',
+    portee: mode === 'off' ? 'visiteurs' : mode === 'tous' ? 'hors_detail' : 'sans_accord',
   };
 }
 
