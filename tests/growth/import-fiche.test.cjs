@@ -474,11 +474,17 @@ test('suite4 : rapatriement en échec — une adresse refusée n’est plus enre
     let lectures = 0;
     const adresse = { ...A, lirePublique: async () => { lectures++; throw new Error('réseau coupé (test)'); } };
     const R = chargerTs('src/lib/rehost-image.ts', { './supabase': { supabaseAdmin: {} }, './import/adresse': adresse });
-    for (const u of ['https://cdn.exemple.com/a.jpg', 'http://exemple.com/b.png', '//cdn.exemple.com/c.jpg', '/images/d.jpg', 'data:image/png;base64,AAAA']) {
+    for (const u of ['https://cdn.exemple.com/a.jpg', 'http://exemple.com/b.png', '//cdn.exemple.com/c.jpg', '/images/d.jpg', 'images/e.jpg', 'data:image/png;base64,AAAA']) {
       assert.equal(R.adresseSiEchec(u), u, u);
     }
     for (const u of ['http://10.0.0.5/x.jpg', 'https://127.0.0.1/x.jpg', 'http://localhost/x.jpg', 'https://moi:mdp@exemple.com/x.jpg',
-      'https://exemple.com:8443/x.jpg', 'HTTP://192.168.1.2/x.jpg', '//10.0.0.5/x.jpg', 'http://[::1]/x.jpg', 'http://169.254.169.254/latest']) {
+      'https://exemple.com:8443/x.jpg', 'HTTP://192.168.1.2/x.jpg', '//10.0.0.5/x.jpg', 'http://[::1]/x.jpg', 'http://169.254.169.254/latest',
+      // Lues comme absolues par un navigateur (contre-audit de a9b9e8f) :
+      'http:/10.0.0.5/x.jpg', 'http:\\\\10.0.0.5\\x.jpg', '\\\\10.0.0.5\\x.jpg', '/\\10.0.0.5/x.jpg',
+      // Autres schémas :
+      'javascript:alert(1)', 'ftp://exemple.com/x.jpg', 'data:text/html,<b>x</b>',
+      // Illisible :
+      'https://[::1/x.jpg']) {
       assert.equal(R.adresseSiEchec(u), null, u);
     }
     assert.equal(await R.rapatrierOuGarder('http://10.0.0.5/x.jpg'), null);

@@ -32,16 +32,23 @@ export function isSelfHosted(url: string): boolean {
 }
 
 /**
- * Ce que la fiche garde quand le rapatriement échoue. Une adresse web
- * (http, https ou « //hôte ») n'est gardée telle quelle que si elle est
- * publique à l'écriture : pas d'adresse interne, d'identifiant ni de port non
- * standard (contre-audit Conversion du 8/12 : une adresse refusée restait
- * enregistrée). Le reste (chemin relatif…) est gardé comme avant.
+ * Ce que la fiche garde quand le rapatriement échoue. L'adresse est lue comme
+ * un navigateur la lit (« http:/hôte », « \\hôte », « /\hôte » sont absolus) :
+ * - chemin relatif au site : gardé ;
+ * - http ou https : gardée seulement si elle est publique à l'écriture (pas
+ *   d'adresse interne, d'identifiant ni de port non standard) ;
+ * - data:image/… : gardée ; tout autre schéma (javascript:, ftp:…) : refusé.
+ * Contre-audits Conversion du 8/12 : une adresse refusée restait enregistrée.
  */
+const BASE_RELATIVE = 'https://base.invalid/';
 export function adresseSiEchec(url: string): string | null {
   const s = String(url ?? '').trim();
-  if (!/^(https?:)?\/\//i.test(s)) return url;
-  return adressePubliqueEcrite(s.startsWith('//') ? `https:${s}` : s) ? url : null;
+  if (!s) return url;
+  let u: URL;
+  try { u = new URL(s, BASE_RELATIVE); } catch { return null; }
+  if (u.origin === new URL(BASE_RELATIVE).origin) return url;
+  if (u.protocol === 'http:' || u.protocol === 'https:') return adressePubliqueEcrite(u.href) ? url : null;
+  return u.protocol === 'data:' && /^data:image\//i.test(s) ? url : null;
 }
 
 /** Rapatrie l'image ; en cas d'échec, l'adresse d'origine si elle est sûre, sinon null.
