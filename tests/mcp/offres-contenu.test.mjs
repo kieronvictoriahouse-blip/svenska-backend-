@@ -135,14 +135,54 @@ test('prix groupés : sans la portée finance, le coût n’est jamais dit', asy
   assert.ok(!/3\.00/.test(r.content[0].text));
 });
 
-test('catégorie : la remise de la catégorie cible est annoncée ; confirmable en conversation si autorisé', async () => {
+const CAT_C = 'c3300000-0000-4000-8000-000000000003';
+const sansRemise = () => ({ id: CAT_C, name_fr: 'Snacks', is_active: true, discount_type: null, discount_value: null, discount_start: null, discount_end: null });
+
+test('catégorie : sans remise d’un côté ni de l’autre, confirmable en conversation si autorisé', async () => {
   const w = monde({ 'execution.active': true, 'actions.produit.categorie.conversation': true });
-  const r = await appel(w, acteur(w.m, 3), 'produit_preparer_categorie', { produit_id: P1, categorie_id: CAT_B });
+  w.tables.categories.push(sansRemise());
+  const r = await appel(w, acteur(w.m, 3), 'produit_preparer_categorie', { produit_id: P1, categorie_id: CAT_C });
   assert.equal(r.isError, false, r.content[0].text);
-  assert.ok(r.structuredContent.donnees.consequences.some(c => /Remise de catégorie en cours/.test(c)));
   const ok = await confirmer(w, r.structuredContent.donnees, 'conversation');
   assert.equal(ok.ok, true, ok.raison);
-  assert.equal(w.tables.products[0].category_id, CAT_B);
+  assert.equal(w.tables.products[0].category_id, CAT_C);
+});
+
+test('catégorie (Conversion, lot 5) : cible ou source remisée (en cours ou programmée) → refus ; remise ajoutée avant la confirmation → rien ne change', async () => {
+  // Cible remisée (en cours).
+  let w = monde({ 'execution.active': true });
+  let r = await appel(w, acteur(w.m, 3), 'produit_preparer_categorie', { produit_id: P1, categorie_id: CAT_B });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /remise en cours ou programmée/);
+  // Cible remisée plus tard (programmée).
+  w = monde({ 'execution.active': true });
+  w.tables.categories.push({ ...sansRemise(), discount_type: 'percent', discount_value: 20, discount_start: jour(10), discount_end: jour(20) });
+  r = await appel(w, acteur(w.m, 3), 'produit_preparer_categorie', { produit_id: P1, categorie_id: CAT_C });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /programmée/);
+  // Source remisée : quitter la catégorie change aussi le prix payé.
+  w = monde({ 'execution.active': true });
+  w.tables.categories.push(sansRemise());
+  w.tables.products[0].category_id = CAT_B;
+  r = await appel(w, acteur(w.m, 3), 'produit_preparer_categorie', { produit_id: P1, categorie_id: CAT_C });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /Catégorie actuelle/);
+  // Remise posée sur la cible entre la préparation et la confirmation.
+  w = monde({ 'execution.active': true });
+  w.tables.categories.push(sansRemise());
+  r = await appel(w, acteur(w.m, 3), 'produit_preparer_categorie', { produit_id: P1, categorie_id: CAT_C });
+  assert.equal(r.isError, false, r.content[0].text);
+  Object.assign(w.tables.categories[2], { discount_type: 'percent', discount_value: 30, discount_end: jour(5) });
+  const ko = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(ko.ok, false);
+  assert.equal(w.tables.products[0].category_id, CAT_A);
+  assert.equal(w.ecritures.length, 0);
+});
+
+test('prix groupés (Supply) : baisse refusée quand le coût est inconnu ; hausse possible', async () => {
+  const w = monde();
+  w.tables.products[0].cost_price = null;
+  let r = await appel(w, acteur(w.m, 3), 'produits_preparer_prix_groupes', { lignes: [{ produit_id: P1, nouveau_prix_eur: 11.9 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], motif: 'Essai' });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /coût d’achat inconnu, baisse/);
+  r = await appel(w, acteur(w.m, 3), 'produits_preparer_prix_groupes', { lignes: [{ produit_id: P1, nouveau_prix_eur: 12.9 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], motif: 'Essai' });
+  assert.equal(r.isError, false, r.content[0].text);
 });
 
 test('promotion produit : garde-fou rejoué, remise posée, back-office seulement', async () => {

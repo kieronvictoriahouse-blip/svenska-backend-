@@ -64,7 +64,9 @@ export const voirFinance = (ctx: ContexteOutil): boolean => ctx.acteur.domaines.
    remplacés quand la portée finance manque — le filet par nom de clé ne lit pas les textes. */
 const DEVISE = '(?:€|\\$|eur\\b|euros?\\b|kr\\b|sek\\b|kronor\\b|usd\\b|dollars?\\b|:-)';
 const NOMBRE = '[-+−]?\\d(?:[\\d\\u00a0\\u202f.,]|\\s(?=\\d))*';
-const MONTANT_TEXTE = new RegExp(`${NOMBRE}\\s?(?:[km]\\s?)?${DEVISE}|(?:US\\$|\\$|€|\\b(?:usd|eur|sek)\\b)\\s?${NOMBRE}(?:\\s?[km]\\b)?`, 'gi');export function masquerMontants(s: unknown): string | null {
+const MONTANT_TEXTE = new RegExp(`${NOMBRE}\\s?(?:[km]\\s?)?${DEVISE}|(?:US\\$|\\$|€|\\b(?:usd|eur|sek)\\b)\\s?${NOMBRE}(?:\\s?[km]\\b)?`, 'gi');
+
+export function masquerMontants(s: unknown): string | null {
   return typeof s === 'string' ? s.replace(MONTANT_TEXTE, '[montant]') : null;
 }
 

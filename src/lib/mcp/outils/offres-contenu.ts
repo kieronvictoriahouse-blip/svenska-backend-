@@ -44,8 +44,11 @@ async function lireProduits(db: any, ids: string[]): Promise<any[]> {
 const versionPrixGroupe = (rows: any[]) => 'prixg:' + empreinte(rows.map(r => [r.id, Number(r.price).toFixed(2)]).sort());
 const champsRemise = (p: any) => [p.discount_type ?? null, p.discount_value === null || p.discount_value === undefined ? null : Number(p.discount_value), p.discount_start ?? null, p.discount_end ?? null];
 const versionPromo = (rows: any[]) => 'promo:' + empreinte(rows.map(r => [r.id, Number(r.price).toFixed(2), ...champsRemise(r)]).sort());
+/** Remise en cours OU programmée (fin absente ou à venir). */
 const remiseEnCours = (p: { discount_type?: unknown; discount_value?: unknown; discount_end?: unknown }, jour: string) =>
   !!p.discount_type && Number(p.discount_value) > 0 && (!p.discount_end || String(p.discount_end).slice(0, 10) >= jour);
+/** Version d'un changement de catégorie : catégorie actuelle + remises des deux catégories (cible et source). */
+const versionCategorie = (actuelle: unknown, vers: any, depuis: any) => `cat:${actuelle}:${empreinte([vers ? champsRemise(vers) : null, depuis ? champsRemise(depuis) : null])}`;
 
 // ─── Types d'action ─────────────────────────────────────────────────────
 
@@ -70,7 +73,9 @@ declarerTypeAction({
   async executeur({ pont, action, db }) {
     const p = action.params as { product_id: string; category_id: string };
     const [row] = await lireProduits(db, [p.product_id]);
-    if (`cat:${row.category_id}` !== action.version_objet) throw new Error('la catégorie a changé depuis la préparation');
+    const cats = (lu(await db.from('categories').select('id, discount_type, discount_value, discount_start, discount_end').in('id', [p.category_id, row.category_id].filter(Boolean)), 'catégories') as any[]) || [];
+    // La version porte les remises des deux catégories : une remise posée entre-temps change la version (refus).
+    if (versionCategorie(row.category_id, cats.find(c => c.id === p.category_id), cats.find(c => c.id === row.category_id)) !== action.version_objet) throw new Error('la catégorie ou une remise de catégorie a changé depuis la préparation');
     await majProduit(pont, p.product_id, { category_id: p.category_id });
     return { ok: true };
   },
@@ -150,7 +155,7 @@ export const outilsOffresContenu: Outil[] = [
     niveau: 3,
     lectureSeule: false,
     destructif: true,
-    description: 'Prépare jusqu’à 40 nouveaux prix TTC en une seule action (un résumé, une confirmation depuis le back-office). Refusé si un prix passe sous le coût d’achat connu ou varie de plus de 50 %. À la confirmation, rien ne change si un seul prix a bougé entre-temps.',
+    description: 'Prépare jusqu’à 40 nouveaux prix TTC en une seule action (un résumé, une confirmation depuis le back-office). Refusé si un prix passe sous le coût d’achat connu, baisse alors que le coût est inconnu, ou varie de plus de 50 %. À la confirmation, rien ne change si un seul prix a bougé entre-temps.',
     entree: S.objet({
       lignes: S.liste('Prix', S.objet({ produit_id: S.uuid('Produit'), nouveau_prix_eur: S.nombre('Nouveau prix TTC', 0.1, 1000) }, ['produit_id', 'nouveau_prix_eur']), 40, 2),
       motif: S.texte('Motif', 200, { minLength: 3 }),
@@ -168,6 +173,8 @@ export const outilsOffresContenu: Outil[] = [
         const ancien = Number(r.price), nouveau = Math.round(l.nouveau_prix_eur * 100) / 100;
         const cout = r.cost_price === null || r.cost_price === undefined ? null : Number(r.cost_price);
         if (cout !== null && nouveau < cout) throw new ErreurOutil(`${r.name_fr} : prix sous le coût d’achat connu${finance ? ` (${cout.toFixed(2)} €)` : ''}.`, 'refuse');
+        // Contre-audit Supply : une baisse sans coût connu n'est jamais jugeable ; une hausse reste possible.
+        if (cout === null && nouveau < ancien) throw new ErreurOutil(`${r.name_fr} : coût d’achat inconnu, baisse de prix refusée (hausse possible).`, 'refuse');
         const variation = ancien > 0 ? (nouveau - ancien) / ancien : 1;
         if (Math.abs(variation) > VARIATION_MAX) throw new ErreurOutil(`${r.name_fr} : variation de ${(variation * 100).toFixed(0)} %, au-delà de ±50 % (à faire depuis la fiche).`, 'refuse');
         if (Math.abs(variation) > 0.15) fortes++;
@@ -190,23 +197,26 @@ export const outilsOffresContenu: Outil[] = [
     domaine: 'catalogue',
     niveau: 3,
     lectureSeule: false,
-    description: 'Prépare le déplacement d’une fiche vers une autre catégorie (categories_lister pour les identifiants). Attention : une remise de catégorie en cours s’applique alors au produit.',
+    description: 'Prépare le déplacement d’une fiche vers une autre catégorie (categories_lister pour les identifiants). Refusé si la catégorie cible ou actuelle a une remise en cours ou programmée (le prix payé changerait sans garde-fou) : à faire alors depuis la fiche. Remises revérifiées à la confirmation.',
     entree: S.objet({ produit_id: S.uuid('Produit'), categorie_id: S.uuid('Nouvelle catégorie') }, ['produit_id', 'categorie_id']),
     async executer(ctx, a) {
       const [p] = await lireProduits(ctx.db, [a.produit_id]);
       if (p.category_id === a.categorie_id) throw new ErreurOutil('La fiche est déjà dans cette catégorie.', 'conflit');
-      const cats = (lu(await ctx.db.from('categories').select('id, name_fr, is_active, discount_type, discount_value, discount_end').in('id', [a.categorie_id, p.category_id].filter(Boolean)), 'catégories') as any[]) || [];
+      const cats = (lu(await ctx.db.from('categories').select('id, name_fr, is_active, discount_type, discount_value, discount_start, discount_end').in('id', [a.categorie_id, p.category_id].filter(Boolean)), 'catégories') as any[]) || [];
       const vers = cats.find(c => c.id === a.categorie_id), depuis = cats.find(c => c.id === p.category_id);
       if (!vers) throw new ErreurOutil('Catégorie introuvable', 'introuvable');
       const jour = jourParis(ctx.maintenant);
+      // Contre-audit Conversion : entrer dans (ou quitter) une catégorie remisée change le prix payé sans garde-fou → refus, à faire depuis la fiche.
+      if (remiseEnCours(vers, jour)) throw new ErreurOutil(`Catégorie « ${vers.name_fr} » : remise en cours ou programmée, elle s’appliquerait au produit sans garde-fou de rentabilité. Déplacement à faire depuis la fiche (back-office).`, 'refuse');
+      if (depuis && remiseEnCours(depuis, jour)) throw new ErreurOutil(`Catégorie actuelle « ${depuis.name_fr} » : remise en cours ou programmée. Déplacement à faire depuis la fiche (back-office).`, 'refuse');
       const r = await preparerAction(ctx, {
         type: 'produit.categorie', params: { product_id: p.id, category_id: vers.id },
         resume: `Déplacer « ${p.name_fr} » : ${depuis?.name_fr ?? 'sans catégorie'} → ${vers.name_fr}.`,
         consequences: [
           vers.is_active === false ? 'Catégorie cible désactivée : le produit n’y sera pas visible dans la navigation.' : 'Le produit apparaît dans la nouvelle catégorie du site.',
-          remiseEnCours(vers, jour) ? `Remise de catégorie en cours (${vers.discount_value}${vers.discount_type === 'percent' ? ' %' : ' €'}) : elle s’appliquera au produit.` : 'Aucune remise de catégorie en cours.',
+          'Aucune remise de catégorie en cours ou programmée (vérifié de nouveau à la confirmation).',
         ],
-        versionObjet: `cat:${p.category_id}`,
+        versionObjet: versionCategorie(p.category_id, vers, depuis),
         cleIdempotence: `cat:${p.id.slice(0, 8)}:${vers.id.slice(0, 8)}:${String(p.category_id).slice(0, 8)}`,
       });
       return { donnees: r, statut_donnees: 'sans_objet', sources: ['public.products', 'public.categories', 'mcp.actions'] };

@@ -17,26 +17,29 @@ const ap = charger('src/lib/mcp/outils/approvisionnement.ts');
 
 const C = configMcp({ MCP_ACTIF: '1', MCP_ORIGINE: 'https://admin.exemple.test' });
 const GEKAS = '99999999-9999-4999-8999-000000000001';
+const { REGLE_VERSION: REGLE } = charger('src/lib/supply/commun.ts');
 
 function requete(lignes) {
   const filtres = [];
   const ch = {
     select: () => ch, order: () => ch, limit: () => ch,
     eq: (k, v) => { filtres.push(r => r[k] === v); return ch; },
+    maybeSingle: () => Promise.resolve({ data: lignes().filter(x => filtres.every(f => f(x)))[0] ?? null, error: null }),
     ilike: (k, v) => { const p = String(v).replace(/%$/, '').toLowerCase(); filtres.push(r => String(r[k]).toLowerCase().startsWith(p)); return ch; },
     then: (ok, ko) => Promise.resolve({ data: lignes().filter(x => filtres.every(f => f(x))), error: null }).then(ok, ko),
   };
   return ch;
 }
 
-function monde(reglages = {}, { statut = 'proposee', fournisseurs } = {}) {
+function monde(reglages = {}, { statut = 'proposee', fournisseurs, s07 = { montant_minor: 60000, statut: 'ok', maj_le: new Date().toISOString() } } = {}) {
   const m = magasinMemoire({ reglages }); profils(m);
   const tables = { contacts: fournisseurs || [{ id: GEKAS, company: 'Gekås Ullared', type: 'supplier', is_active: true }, { id: 'x', company: 'Willys', type: 'supplier', is_active: true }] };
   const appels = [];
   const simulations = [];
   ap.dependances.simulerAchat = async (_b, entree) => {
     simulations.push(entree);
-    return { prop: { statut, budget: entree.budget_eur, depense: 123.45, choix: [{ id: 'p1', enveloppe: 'reassort', quantite: 6 }, { id: 'p2', enveloppe: 'tests', quantite: 2 }], exclus: [{ id: 'p3' }], enveloppes: {}, motif: 'ok' }, minimum: 575, noms: {} };
+    const budget = entree.budget_eur ?? (s07 && s07.statut !== 'manquant' && Date.now() - Date.parse(s07.maj_le) < 36 * 3_600_000 ? s07.montant_minor / 100 : null);
+    return { prop: { statut: budget == null ? 'budget_inconnu' : statut, budget, depense: 123.45, choix: [{ id: 'p1', enveloppe: 'reassort', quantite: 6 }, { id: 'p2', enveloppe: 'tests', quantite: 2 }], exclus: [{ id: 'p3' }], enveloppes: {}, motif: 'ok' }, minimum: 575, noms: {} };
   };
   const pont = {
     async appeler(_h, appel) {
@@ -45,7 +48,8 @@ function monde(reglages = {}, { statut = 'proposee', fournisseurs } = {}) {
       return { statut: 404, json: {} };
     },
   };
-  const db = { from: (t) => requete(() => tables[t] || []), schema: () => ({ from: () => requete(() => []) }) };
+  const faits = s07 ? [{ boutique_id: 'sc', cle: 'achats.budget', regle_version: REGLE, ...s07 }] : [];
+  const db = { from: (t) => requete(() => tables[t] || []), schema: (s) => ({ from: (t) => requete(() => (s === 'supply' && t === 'faits' ? faits : [])) }) };
   return { m, tables, appels, simulations, db, pont };
 }
 
@@ -110,14 +114,53 @@ test('proposition d’achat : idempotente le même jour, 3 par jour au plus, niv
   assert.equal(t.delegation, undefined);
 });
 
-test('proposition d’achat sans la portée finance : ni budget, ni dépense, ni minimum, même dans le résumé', async () => {
-  const w = monde();
-  const r = await appel(w, acteur(w.m, 3, ['achats', 'stocks', 'commandes']), { budget_eur: 600, motif: 'Essai' });
+const SANS_FINANCE = ['achats', 'stocks', 'commandes'];
+
+test('proposition d’achat sans la portée finance (A2) : budget saisi refusé ; sans budget, S07 ; ni budget, ni dépense, ni minimum, nulle part', async () => {
+  let w = monde();
+  let r = await appel(w, acteur(w.m, 3, SANS_FINANCE), { budget_eur: 600, motif: 'Essai' });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /réservé à la portée finance/);
+  assert.equal(w.simulations.length, 0); assert.equal(w.m.t.actions.size, 0);
+  w = monde({ 'execution.active': true });
+  r = await appel(w, acteur(w.m, 3, SANS_FINANCE), { motif: 'Essai' });
   assert.equal(r.isError, false, r.content[0].text);
+  assert.deepEqual(w.simulations[0], {}, 'le moteur prend S07');
   const d = r.structuredContent.donnees;
-  for (const k of ['budget_eur', 'depense_prevue_eur', 'minimum_tournee_eur']) assert.ok(!(k in d), k);
+  for (const k of ['budget_eur', 'origine_budget', 'avis_budget', 'depense_prevue_eur', 'minimum_tournee_eur']) assert.ok(!(k in d), k);
   const action = Array.from(w.m.t.actions.values())[0];
-  assert.doesNotMatch(action.resume, /€|123|575/);
+  assert.doesNotMatch(JSON.stringify([action.resume, action.consequences, action.params, d, r.content[0].text]), /€|123|575|600/);
+  const ok = await confirmer(w, d);
+  assert.equal(ok.ok, true, ok.raison);
+  assert.deepEqual(w.appels[0].corps, {}, 'la route Supply prend S07 elle aussi');
+});
+
+test('proposition d’achat : S07 inconnu ou périmé et aucun budget saisi → budget inconnu, rien n’est préparé', async () => {
+  for (const s07 of [null, { montant_minor: null, statut: 'manquant', maj_le: new Date().toISOString() }, { montant_minor: 60000, statut: 'ok', maj_le: new Date(Date.now() - 40 * 3_600_000).toISOString() }]) {
+    const w = monde({}, { s07 });
+    const r = await appel(w, acteur(w.m, 3), { motif: 'Essai' });
+    assert.equal(r.isError, true, JSON.stringify(s07)); assert.match(r.content[0].text, /Budget inconnu.*S07/);
+    assert.equal(w.m.t.actions.size, 0);
+  }
+});
+
+test('proposition d’achat avec la portée finance : budget saisi comparé à S07 (dépassement, S07 inconnu, S07 périmé)', async () => {
+  const cas = [
+    [{ montant_minor: 50000, statut: 'ok', maj_le: new Date().toISOString() }, 600, /supérieur au budget du mois \(S07 : 500 €\) : dépassement de 100 €/],
+    [{ montant_minor: 70000, statut: 'ok', maj_le: new Date().toISOString() }, 600, null],
+    [null, 600, /S07\) est inconnu/],
+    [{ montant_minor: 50000, statut: 'ok', maj_le: new Date(Date.now() - 40 * 3_600_000).toISOString() }, 600, /S07\) est périmé/],
+  ];
+  for (const [s07, budget, attendu] of cas) {
+    const w = monde({}, { s07 });
+    const r = await appel(w, acteur(w.m, 3), { budget_eur: budget, motif: 'Essai' });
+    assert.equal(r.isError, false, r.content[0].text);
+    const d = r.structuredContent.donnees;
+    assert.equal(d.origine_budget, 'saisi');
+    const action = Array.from(w.m.t.actions.values())[0];
+    if (attendu) { assert.match(d.avis_budget, attendu); assert.ok(action.consequences.some(c => attendu.test(c))); }
+    else { assert.ok(!('avis_budget' in d)); assert.ok(!action.consequences.some(c => /Budget saisi/.test(c))); }
+    assert.match(action.resume, /\(saisi\)/);
+  }
 });
 
 test('proposition d’achat : refus de la route Supply → échec, rien d’autre écrit', async () => {
@@ -128,4 +171,15 @@ test('proposition d’achat : refus de la route Supply → échec, rien d’autr
   assert.equal(ko.ok, false);
   assert.match(ko.raison, /lignes de proposition/);
   assert.equal(w.appels.length, 1);
+});
+
+test('proposition d’achat (A6) : une réponse 500 qui porte un identifiant reste un échec', async () => {
+  for (const reponse of [{ statut: 500, json: { id: 41, error: 'écriture partielle' } }, { statut: 200, json: { id: 41 } }, { statut: 201, json: { ok: true } }]) {
+    const w = monde({ 'execution.active': true });
+    w.pont.appeler = async (_h, appel) => { w.appels.push(appel); return reponse; };
+    const r = await appel(w, acteur(w.m, 3), { motif: 'Essai' });
+    const ko = await confirmer(w, r.structuredContent.donnees);
+    assert.equal(ko.ok, false, JSON.stringify(reponse));
+    assert.equal(w.appels.length, 1);
+  }
 });

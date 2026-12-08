@@ -79,6 +79,10 @@ const SECRETS = new RegExp([
   '\\bsb_(?:secret|publishable)_[A-Za-z0-9_-]{16,}',
   '\\bsk-(?:ant|proj)-[A-Za-z0-9_-]{16,}',
   '\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}',
+  // Contre-audit Conversion : clés Resend, clés d'API Google, jetons d'accès Google OAuth.
+  '\\bre_[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}',
+  '\\bAIza[0-9A-Za-z_-]{35}',
+  '\\bya29\\.[A-Za-z0-9_-]{20,}',
   // Jetons du MCP : base64url, donc « - » et « _ » partout, y compris en tête (MCP-01 de Conversion).
   '(?<![A-Za-z0-9])sc[aprcs]_[A-Za-z0-9_-]{16,}',
 ].join('|'), 'g');

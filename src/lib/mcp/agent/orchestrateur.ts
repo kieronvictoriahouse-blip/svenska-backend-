@@ -163,6 +163,19 @@ async function memoriser(d: DepsAgent, signaux: Signal[]) {
 
 /* ── 3. Agir (dans les autorisations) ────────────────────────────── */
 
+/**
+ * Point de départ du délai promis (contre-audit Supply) : la commande, ou pour une précommande la date
+ * d'expédition annoncée la plus tardive de ses lignes. Précommande sans date : null (jamais « en retard »).
+ */
+export function departRetard(o: { created_at: string; lines?: unknown }): string | null {
+  const lignes = Array.isArray(o.lines) ? (o.lines as any[]) : [];
+  const pre = lignes.filter(l => l && l.preorder === true);
+  if (!pre.length) return o.created_at;
+  const dates = pre.map(l => String(l.preorder_ship_date || '')).filter(x => /^\d{4}-\d{2}-\d{2}/.test(x)).map(x => x.slice(0, 10));
+  if (dates.length < pre.length) return null;
+  return dates.sort().slice(-1)[0] + 'T12:00:00Z';
+}
+
 async function initiativesRetard(d: DepsAgent, reglages: Record<string, unknown>, politiques: Politique[]): Promise<Rapport['initiatives']> {
   const res: Rapport['initiatives'] = { autorisees: false, prevues: [], executees: [], en_attente: [], echecs: [] };
   const couvrantes = politiques.filter(p => p.categories.length === 0 || p.categories.includes('retard'));
@@ -172,7 +185,7 @@ async function initiativesRetard(d: DepsAgent, reglages: Record<string, unknown>
   const ouvres = Math.min(10, Math.max(1, Math.trunc(Number(reglages['agent.retard_jours_ouvres'])) || 2));
   const max = Math.min(25, Math.max(1, Math.trunc(Number(reglages['agent.envois_max_cycle'])) || 10));
   // Fenêtre large lue en une fois, puis TOUS les filtres avant la limite : une commande écartée ou déjà prévenue ne prend jamais une place (file affamée).
-  const r = await d.db.from('orders').select('id, order_number, status, lang, created_at, backorder_at, delivery_mode, tracking_number, mondial_relay_tracking, mondial_relay_label_url, logspher_tracking, logspher_label_url, logspher_shipment_id')
+  const r = await d.db.from('orders').select('id, order_number, status, lang, created_at, lines, backorder_at, delivery_mode, tracking_number, mondial_relay_tracking, mondial_relay_label_url, logspher_tracking, logspher_label_url, logspher_shipment_id')
     .in('status', ['paid', 'confirmed', 'preparing']).eq('is_test', false)
     .lt('created_at', new Date(d.maintenant.getTime() - 2 * JOUR).toISOString())
     .gte('created_at', new Date(d.maintenant.getTime() - 30 * JOUR).toISOString())
@@ -183,7 +196,7 @@ async function initiativesRetard(d: DepsAgent, reglages: Record<string, unknown>
     && !o.backorder_at                                               // reliquat : circuit propre (rupture, remplacement)
     && !o.tracking_number && !o.mondial_relay_tracking && !o.mondial_relay_label_url   // déjà étiquetée : en route
     && !o.logspher_tracking && !o.logspher_label_url && o.logspher_shipment_id == null
-    && enRetard(o.created_at, d.maintenant, ouvres));
+    && ((depart) => depart !== null && enRetard(depart, d.maintenant, ouvres))(departRetard(o)));   // précommande : depuis la date d'expédition annoncée
   const ids = candidates.map(o => o.id);
   // Remplacement en attente du client : la commande attend SA réponse, ce n'est pas un retard de la boutique.
   const choix = ids.length ? await d.db.from('order_line_choices').select('order_id').in('order_id', ids).in('status', ['pending', 'sent']).limit(1000) : { data: [], error: null };

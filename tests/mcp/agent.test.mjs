@@ -234,6 +234,52 @@ test('retard : une commande déjà prévenue ne prend pas de place, la suivante 
   assert.equal(w.envoisClients[0].to, 'o22@exemple.test');
 });
 
+test('retard : précommande comptée depuis sa date d’expédition annoncée ; sans date, jamais en retard', async () => {
+  const pre = (d) => ({ product_id: 'p', quantity: 1, preorder: true, ...(d ? { preorder_ship_date: d } : {}) });
+  const commandes = [
+    vieille('o31', { lines: [pre('2026-12-18')] }),                                   // expédition dans 10 jours : pas en retard
+    vieille('o32', { lines: [pre(null)] }),                                           // précommande sans date : exclue
+    vieille('o33', { lines: [pre('2026-12-02')] }),                                   // annoncée mercredi 2 : jeu., ven., lun. ouvrés → en retard
+    vieille('o34', { lines: [{ product_id: 'q', quantity: 1 }, pre('2026-12-18')] }), // panier mixte : la date la plus tardive
+    vieille('o35', { lines: [{ product_id: 'q', quantity: 1 }] }),                    // commande normale : inchangée
+  ];
+  const w = monde({ simulation: true, commandes });
+  const b = await agent.cycleAgent(w.deps);
+  assert.deepEqual(b.rapport.initiatives.prevues, ['SD-0033', 'SD-0035']);
+  assert.equal(agent.departRetard({ created_at: 'x', lines: [pre('2026-12-18'), pre('2026-12-20')] }), '2026-12-20T12:00:00Z');
+  assert.equal(agent.departRetard({ created_at: 'x', lines: [pre('2026-12-18'), pre(null)] }), null);
+  assert.equal(agent.departRetard({ created_at: 'x' }), 'x');
+});
+
+test('retard : remplacement « sent » exclu ; seule la catégorie retard compte comme déjà prévenue (R13, R17)', async () => {
+  const commandes = [vieille('o41'), vieille('o42'), vieille('o43'), vieille('o44')];
+  const w = monde({ simulation: true, commandes });
+  w.pub.order_line_choices.push({ order_id: 'o41', status: 'sent' });
+  const act = async (order_id, categorie, statut) => {
+    const a = await w.m.creerAction({ type: 'client.email_operationnel', niveau: 3, params: { order_id, categorie }, empreinte: 'e' + order_id + categorie, resume: 'r', consequences: [], montant_minor: null, devise: null, version_objet: 'paid', user_id: KIERON, client_id: 'c', expire_le: ilYa(-1), cle_idempotence: null });
+    w.m.t.actions.get(a.id).statut = statut;
+  };
+  await act('o42', 'suivi', 'executee');      // un e-mail de suivi n'est pas un avis de retard
+  await act('o43', 'retard', 'annulee');      // un avis annulé n'a pas été envoyé
+  await act('o44', 'retard', 'executee');     // déjà prévenue
+  const b = await agent.cycleAgent(w.deps);
+  assert.deepEqual(b.rapport.initiatives.prevues, ['SD-0042', 'SD-0043']);
+});
+
+const enPanne = () => { const ch = new Proxy({}, { get: (_t, k) => k === 'then' ? (ok, ko) => Promise.resolve({ data: null, error: { message: 'panne' } }).then(ok, ko) : () => ch }); return ch; };
+
+test('retard : remplacements ou journal des actions illisibles → rien n’est envoyé (R19, R20)', async () => {
+  for (const ou of ['order_line_choices', 'actions']) {
+    const w = monde({ commandes: [vieille('o51')] });
+    if (ou === 'order_line_choices') { const f = w.deps.db.from; w.deps.db.from = (n) => n === ou ? enPanne() : f(n); }
+    else { const f = w.deps.mcp.from; w.deps.mcp = { ...w.deps.mcp, from: (n) => n === ou ? enPanne() : f(n) }; }
+    const b = await agent.cycleAgent(w.deps);
+    assert.equal(w.envoisClients.length, 0, ou);
+    assert.deepEqual(b.rapport.initiatives.executees, [], ou);
+    assert.match(String(b.rapport.initiatives.raison), ou === 'actions' ? /Journal des actions illisible/ : /Remplacements illisibles/);
+  }
+});
+
 test('mémoire : un dossier ouvert à l’échéance passée devient un signal du rapport ; les autres non', () => {
   const ag = charger('src/lib/mcp/agent/orchestrateur.ts');
   const s = ag.signauxDeMemoire([

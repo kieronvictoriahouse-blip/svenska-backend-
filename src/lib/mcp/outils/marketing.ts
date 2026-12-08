@@ -4,7 +4,7 @@ import { POST as routeMarketingPost, PUT as routeMarketingPut } from '@/app/api/
 import { destinataires } from '@/lib/campagne-envoi';
 import { chargerSourcesRentabilite } from '@/lib/conversion/garde-fou-sources';
 import { evaluerRentabilite, type SourcesRentabilite } from '@/lib/conversion/garde-fou-rentabilite';
-import { effectiveUnitPrice, resolveDiscount } from '@/lib/product-price';
+import { tariferLigneDevis } from '@/lib/conversion/devis';
 import { declarerTypeAction, preparerAction } from '../actions';
 import { S } from '../schema';
 import type { ContexteOutil, Outil } from '../types';
@@ -229,7 +229,7 @@ export type CodePromo = {
   code: string; type: 'percent' | 'fixed' | 'free_shipping'; valeur: number; minimum_eur: number;
   utilisations_max: number | null; du: string; au: string; une_fois_par_client: boolean;
 };
-type VerdictCode = { accepte: boolean; raison: string; compte: { simulees: number; au_dessus: number; sous_plancher: number; couts_manquants: number; ecartees_hors_vente: number } };
+type VerdictCode = { accepte: boolean; raison: string; compte: { simulees: number; au_dessus: number; sous_plancher: number; couts_manquants: number; ecartees_hors_vente: number; ecartees_non_tarifables: number } };
 
 /* Seuils du garde-fou (contre-audit Supply, repris par Conversion) : 90 jours,
    30 commandes jugées au moins, 80 % des commandes concernées jugeables,
@@ -266,16 +266,15 @@ export function modeQ90(s: SourcesRentabilite): string | null {
 /**
  * Garde-fou de rentabilité Conversion rejoué sur les commandes web payées
  * des 90 derniers jours (200 au plus) que l'offre concerne, AUX PRIX
- * D'AUJOURD'HUI (calcul du panier : effectiveUnitPrice + remise produit ou
+ * D'AUJOURD'HUI (tarif de ligne du checkout : variante, remise produit ou
  * catégorie). Commande contenant un produit retiré de la vente : écartée.
  * Refus par défaut : plancher non fixé, taxe inconnue, moins de 30
  * commandes jugées, moins de 80 % jugeables, une seule sous le plancher.
  */
 export async function rejouerOffre(db: any, maintenant: Date, appliquer: AppliquerOffre): Promise<VerdictCode> {
-  const compte = { simulees: 0, au_dessus: 0, sous_plancher: 0, couts_manquants: 0, ecartees_hors_vente: 0 };
+  const compte = { simulees: 0, au_dessus: 0, sous_plancher: 0, couts_manquants: 0, ecartees_hors_vente: 0, ecartees_non_tarifables: 0 };
   const non = (raison: string): VerdictCode => ({ accepte: false, raison, compte });
   const depuis = new Date(maintenant.getTime() - 90 * 86_400_000).toISOString().slice(0, 10);
-  const aujourdhui = jourParis(maintenant);
   const r = await db.schema('growth').from('v_paid_orders').select('id, lines, shipping, currency, canal').gte('jour', depuis).order('jour', { ascending: false }).limit(200);
   if (r.error) return non('commandes payées illisibles');
   const web = ((r.data || []) as any[]).filter(o => o.canal !== 'caisse' && (o.currency || 'EUR') === 'EUR');
@@ -285,20 +284,13 @@ export async function rejouerOffre(db: any, maintenant: Date, appliquer: Appliqu
     if (m.error) return non('modes de livraison illisibles');
     for (const o of (m.data || []) as any[]) modes.set(String(o.id), o.delivery_mode || '');
   }
-  // Prix d'aujourd'hui : produits et catégories lus une fois.
+  // Prix d'aujourd'hui, lus comme le checkout : produit, variantes, remise de catégorie.
   const ids = Array.from(new Set(web.flatMap(o => (Array.isArray(o.lines) ? o.lines : []).map((l: any) => String(l?.product_id || '').toLowerCase()).filter(Boolean))));
   const produits = new Map<string, any>();
   for (let i = 0; i < ids.length; i += 200) {
-    const p = await db.from('products').select('id, price, is_active, category_id, discount_type, discount_value, discount_start, discount_end').in('id', ids.slice(i, i + 200));
+    const p = await db.from('products').select('id, price, is_active, discount_type, discount_value, discount_start, discount_end, product_variants(label, price), categories(discount_type, discount_value, discount_start, discount_end)').in('id', ids.slice(i, i + 200));
     if (p.error) return non('prix actuels illisibles');
     for (const x of (p.data || []) as any[]) produits.set(String(x.id).toLowerCase(), x);
-  }
-  const catIds = Array.from(new Set(Array.from(produits.values()).map(p => p.category_id).filter(Boolean)));
-  const categories = new Map<string, any>();
-  if (catIds.length) {
-    const c = await db.from('categories').select('id, discount_type, discount_value, discount_start, discount_end').in('id', catIds);
-    if (c.error) return non('remises de catégorie illisibles');
-    for (const x of (c.data || []) as any[]) categories.set(String(x.id), x);
   }
   let s: SourcesRentabilite;
   try { s = await dependances.sourcesRentabilite(maintenant); } catch { return non('sources de coûts illisibles'); }
@@ -307,15 +299,15 @@ export async function rejouerOffre(db: any, maintenant: Date, appliquer: Appliqu
     const brutes = (Array.isArray(o.lines) ? o.lines : []).filter((l: any) => l && typeof l.product_id === 'string' && Number(l.qty) > 0);
     if (!brutes.length) continue;
     if (brutes.some((l: any) => produits.get(l.product_id.toLowerCase())?.is_active !== true)) { compte.ecartees_hors_vente++; continue; }
-    const lignes: LigneOffre[] = brutes.map((l: any) => {
-      const p = produits.get(l.product_id.toLowerCase());
-      const remise = resolveDiscount(p, p.category_id ? categories.get(String(p.category_id)) ?? null : null, aujourdhui);
-      return { productId: l.product_id.toLowerCase(), quantite: Number(l.qty), prixUnitaireMinor: Math.round(effectiveUnitPrice(Number(p.price), remise, aujourdhui) * 100) };
-    });
+    // Tarif de ligne du checkout (tariferLigneDevis) : variante au prix de la variante ; variante disparue → commande écartée.
+    const tarifees = brutes.map((l: any) => tariferLigneDevis(produits.get(l.product_id.toLowerCase()), { id: l.product_id, quantity: Number(l.qty), variant: l.variant ? String(l.variant) : null }, 'EUR', maintenant));
+    if (tarifees.some((t: unknown) => !t)) { compte.ecartees_non_tarifables++; continue; }
+    const lignes: LigneOffre[] = tarifees.map((t: any) => ({ productId: String(t.product_id).toLowerCase(), quantite: t.quantity, prixUnitaireMinor: t.unitMinor }));
     const sous = lignes.reduce((t, l) => t + l.prixUnitaireMinor * l.quantite, 0);
     if (!(sous > 0)) continue;
+    // Seul un mode absent passe au q90 ; un mode renseigné sans coût reste lui-même (→ coûts manquants).
     const connu = modes.get(String(o.id)) || '';
-    const mode = connu && (connu === 'pickup' || (s as any).transport?.[connu]) ? connu : (prudent || 'inconnu');
+    const mode = connu || prudent || 'inconnu';
     const offre = appliquer({ lignes, portMinor: Math.round(Number(o.shipping || 0) * 100), sousTotalMinor: sous, mode });
     if (!offre) continue;
     const total = offre.lignes.reduce((t, l) => t + l.prixUnitaireMinor * l.quantite, 0) + offre.portMinor;
@@ -336,7 +328,7 @@ export async function rejouerOffre(db: any, maintenant: Date, appliquer: Appliqu
 
 /** Verdict présenté sans la portée finance (L4-B) : accepté ou refusé, motif générique, aucun nombre. */
 export function verdictPublic(v: VerdictCode, finance: boolean): { message: string; garde_fou: Record<string, unknown> } {
-  if (finance) return { message: v.accepte ? `Garde-fou : ${v.compte.au_dessus} commandes récentes sur ${v.compte.au_dessus + v.compte.sous_plancher} jugeables resteraient au-dessus du plancher (${v.compte.couts_manquants} sans coût connu, ${v.compte.ecartees_hors_vente} écartées : produit retiré de la vente).` : 'Garde-fou de rentabilité : ' + v.raison, garde_fou: { accepte: v.accepte, ...v.compte } };
+  if (finance) return { message: v.accepte ? `Garde-fou : ${v.compte.au_dessus} commandes récentes sur ${v.compte.au_dessus + v.compte.sous_plancher} jugeables resteraient au-dessus du plancher (${v.compte.couts_manquants} sans coût connu, ${v.compte.ecartees_hors_vente} écartées : produit retiré de la vente ; ${v.compte.ecartees_non_tarifables} : variante ou prix indisponible).` : 'Garde-fou de rentabilité : ' + v.raison, garde_fou: { accepte: v.accepte, ...v.compte } };
   return { message: v.accepte ? 'Garde-fou de rentabilité : accepté sur les commandes récentes (détail avec la portée finance).' : 'Garde-fou de rentabilité : refusé (détail avec la portée finance ou dans le back-office).', garde_fou: { accepte: v.accepte } };
 }
 // ─── Outils ────────────────────────────────────────────────────────────

@@ -55,6 +55,20 @@ test('garde de sortie (N1 de Supply) : valeurs Supply intactes, vrais secrets, t
   for (const [v, temoin] of Object.entries(caches)) assert.ok(!conf.caviarder(v).includes(temoin), `${v} → ${conf.caviarder(v)}`);
 });
 
+test('secrets (Conversion) : clés Resend, clés d’API Google, jetons Google OAuth masqués ; valeurs factices construites à l’exécution', () => {
+  // Construites ici pour qu'aucune valeur ressemblant à une clé ne figure telle quelle dans le dépôt public.
+  const faux = (n) => Array.from({ length: n }, (_, i) => 'Xy9'[i % 3]).join('');
+  const resend = ['re', faux(8), faux(24)].join('_');
+  const google = 'AI' + 'za' + faux(35);
+  const oauth = 'ya' + '29.' + faux(40);
+  for (const v of [resend, google, oauth]) {
+    const t = conf.caviarder(`clé : ${v} (fin)`);
+    assert.equal(t, 'clé : [secret] (fin)', v.slice(0, 4));
+  }
+  // Pas de faux positif : mots et références ordinaires.
+  for (const v of ['re_assort', 'pre_commande_2026', 'AIzaBC', 'ya29', 'Le ya29 du rayon']) assert.equal(conf.caviarder(v), v, v);
+});
+
 test('garde de sortie (MCP-01) : tout jeton du MCP est masqué en entier, tirets et tirets bas compris', () => {
   const crypto = charger('src/lib/mcp/crypto.ts');
   const jetons = ['sca_-_-abcdefghijklmnopqrstuvwxyz0123456789AB', 'scr__-Zz09-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_', 'scp_client_' + 'a-b_c-d_e-f_'];

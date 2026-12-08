@@ -15,6 +15,7 @@
    ═══════════════════════════════════════════════════════════════════ */
 import { LIBELLES_NIVEAU, VERSION_CONTRAT, VERSION_SERVEUR, VERSIONS_PROTOCOLE } from './config';
 import { caviarder, protegerSortie, retirerFinance } from './confidentialite';
+import { masquerMontants } from './outils/communs';
 import { avecDefauts, type Schema, valider } from './schema';
 import { type Acteur, type ContexteOutil, ErreurOutil, type Outil, type ResultatOutil } from './types';
 
@@ -161,7 +162,11 @@ async function appelerOutil(id: unknown, params: any, env: EnvironnementProtocol
     await fin('invalide', 0, 'outil inconnu');
     return erreur(id, CODES.params, `Outil inconnu : ${nom.slice(0, 64)}`);
   }
-  const outilErreur = async (texte: string, statut: 'refuse' | 'erreur' | 'invalide') => {
+  const outilErreur = async (brutTexte: string, statut: 'refuse' | 'erreur' | 'invalide') => {
+    // Garde de sortie aussi sur les erreurs (contre-audit Conversion) : un message de route (adresses permises,
+    // montants d'une écriture refusée…) remonte dans l'erreur d'une action. Caviardé ; sans finance, montants masqués.
+    const c = caviarder(String(brutTexte));
+    const texte = env.acteur.domaines.has('finance') ? c : (masquerMontants(c) ?? c);
     await fin(statut, texte.length, texte);
     return succes(id, { content: [{ type: 'text', text: texte }], isError: true });
   };
