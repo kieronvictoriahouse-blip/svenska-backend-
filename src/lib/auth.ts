@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import type { User } from '@supabase/supabase-js';
 import { supabaseAdmin } from './supabase';
+import { acteurInterne } from './mcp/pont-contexte';
 
 /* Un compte Supabase n'est pas forcément un compte admin : le projet
    contient aussi des comptes clients (connexion Google de mai 2026).
@@ -29,6 +30,12 @@ function cookieRecevable(req: NextRequest): boolean {
 }
 
 export async function requireAuth(req: NextRequest) {
+  /* 0. Requête du pont MCP (lib/mcp/pont-contexte.ts) : reconnue par
+     l'objet lui-même, jamais par un en-tête — l'acteur a déjà passé les
+     contrôles du serveur MCP (jeton, profil, niveau, outil). */
+  const interne = acteurInterne(req);
+  if (interne) return interne;
+
   // 1. Bearer token (localStorage via adminFetch)
   const authHeader = req.headers.get('Authorization') || req.headers.get('authorization');
   const token = authHeader?.startsWith('Bearer ')

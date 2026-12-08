@@ -28,10 +28,11 @@ const nextConfig = {
   },
   // Les routes Conversion posent leur propre CORS, dont l’origine stricte de
   // l’enregistrement et de la reprise. Next concatène les en-têtes en double.
+  // Le serveur MCP (/api/mcp/…) pose aussi le sien : aucune origine par défaut.
   async headers() {
     return [
       {
-        source: '/api/:path((?!(?:checkout|panier/(?:devis|enregistrement|reprise|recommandations(?:/pilote)?)|orders/[^/]+/public)/?$).+)',
+        source: '/api/:path((?!(?:checkout|panier/(?:devis|enregistrement|reprise|recommandations(?:/pilote)?)|orders/[^/]+/public|mcp(?:/.*)?)/?$).+)',
         headers: [
           { key: 'Access-Control-Allow-Origin',  value: '*' },
           { key: 'Access-Control-Allow-Methods', value: 'GET,POST,PUT,DELETE,OPTIONS' },

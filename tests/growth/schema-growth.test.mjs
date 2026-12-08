@@ -40,8 +40,11 @@ test('socle growth : schéma privé, garanties et données initiales', async t =
 
   await t.test('démarrage prudent : niveau 1, simulation, budgets à zéro, aucune politique active', async () => {
     const m = await valeur(db, `SELECT count(*)::int AS n, max(level)::int AS niveau, bool_and(simulation) AS sim FROM growth.engines WHERE boutique_id = 'sc'`);
-    // 10 moteurs du socle + SUP (106), ce dernier coupé jusqu'à la validation du titulaire.
-    assert.deepEqual(m, { n: 11, niveau: 1, sim: true });
+    // 10 moteurs du socle + SUP (106) + AGT (502, agent MCP), ces deux derniers
+    // coupés jusqu'à la validation du titulaire.
+    assert.deepEqual(m, { n: 12, niveau: 1, sim: true });
+    const agt = await valeur(db, `SELECT enabled, (SELECT count(*)::int FROM growth.jobs WHERE engine = 'AGT' AND enabled) AS actives FROM growth.engines WHERE code = 'AGT'`);
+    assert.deepEqual(agt, { enabled: false, actives: 0 });
     const sup = await valeur(db, `SELECT enabled, (SELECT count(*)::int FROM growth.jobs WHERE engine = 'SUP' AND enabled) AS actives FROM growth.engines WHERE code = 'SUP'`);
     assert.deepEqual(sup, { enabled: false, actives: 0 });
     const b = await valeur(db, `SELECT coalesce(sum(cap_eur), 0)::float AS total FROM growth.budgets`);
@@ -103,7 +106,7 @@ test('socle growth : schéma privé, garanties et données initiales', async t =
   await t.test('la migration se rejoue sans erreur', async () => {
     await fichier(db, resolve(migrations, '100_growth_socle.sql'));
     const m = await valeur(db, `SELECT count(*)::int AS n FROM growth.engines`);
-    assert.equal(m.n, 11);
+    assert.equal(m.n, 12);
     await fichier(db, resolve(migrations, '106_growth_jobs_supply.sql'));
     assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE engine = 'SUP'`)).n, 10);
     assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM growth.jobs WHERE engine = 'SUP' AND enabled`)).n, 0);

@@ -237,6 +237,9 @@ export const NAV: NavGroup[] = [
       { href: '/admin/apps', icon: 'tune',
         label: { fr: 'Paramètres', en: 'Settings', sv: 'Inställningar' },
         desc: { fr: 'Boutique, livraison, TVA, emails', en: 'Shop, shipping, VAT, emails', sv: 'Butik, frakt, moms, e-post' } },
+      { href: '/admin/mcp', icon: 'smart_toy',
+        label: { fr: 'Assistants IA / MCP', en: 'AI assistants / MCP', sv: 'AI-assistenter / MCP' },
+        desc: { fr: 'ChatGPT, Claude : accès, actions à confirmer, arrêt', en: 'ChatGPT, Claude: access, actions to confirm, stop', sv: 'ChatGPT, Claude: åtkomst, åtgärder att bekräfta, stopp' } },
     ],
   },
 ];
