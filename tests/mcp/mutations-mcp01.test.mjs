@@ -7,7 +7,7 @@ import { NextRequest } from 'next/server.js';
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp';
-import { magasinMemoire, profils, KIERON, VICTORIA } from './magasin-memoire.mjs';
+import { magasinMemoire, profils, KIERON, VICTORIA, balayable } from './magasin-memoire.mjs';
 import { fichier, migrations } from '../growth/base-pglite.mjs';
 
 /* Contre-audit MCP-01 (Conversion) : une garde par mutation restée
@@ -478,7 +478,7 @@ test('F10 : sans finance, les lignes de proposition ne portent ni coût, ni marg
   const l = r.donnees[0].lignes[0];
   for (const k of ['cout_eur', 'marge_attendue_eur', 'prix_max_sek']) assert.ok(!(k in l), k);
   assert.ok(!('budget_eur' in r.donnees[0]));
-  assert.doesNotMatch(JSON.stringify(r.donnees), /600|750/);
+  assert.doesNotMatch(balayable(r.donnees), /600|750/);
 });
 
 test('F12 (M8) : sans finance, un montant écrit dans une alerte est masqué', async () => {
@@ -487,7 +487,7 @@ test('F12 (M8) : sans finance, un montant écrit dans une alerte est masqué', a
   const r = await outil('direction_priorites').executer(ctx, { limite: 15 });
   const txt = JSON.stringify(r.donnees);
   assert.match(txt, /Dépense inhabituelle/);
-  assert.doesNotMatch(txt, /845/);
+  assert.doesNotMatch(balayable(txt), /845/);
 });
 
 test('F13 : la liste Gekås sans finance ne cite ni prix, ni budget, ni somme, même si une ligne porte un prix', () => {

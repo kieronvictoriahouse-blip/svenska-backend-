@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { magasinMemoire, profils, KIERON, VICTORIA } from './magasin-memoire.mjs';
+import { magasinMemoire, profils, KIERON, VICTORIA, balayable } from './magasin-memoire.mjs';
 
 /* Mémoire opérationnelle : écrire, relire, clore ; refus des données
    personnelles et des secrets ; montants masqués sans la portée finance ;
@@ -95,7 +95,7 @@ test('sans la portée finance : montants masqués à la lecture ; avec : visible
   const w = await monde();
   await appel(w, acteur(w.m, KIERON, 2), 'memoire_noter', { nature: 'objectif', sujet: 'Trajectoire', contenu: 'Viser 10 000 € de CA en mars, budget Gekås 750 € par tournée.' });
   const sans = await appel(w, acteur(w.m, VICTORIA, 1), 'memoire_lire', {});
-  assert.doesNotMatch(JSON.stringify(sans.structuredContent.donnees), /10 000|750/);
+  assert.doesNotMatch(balayable(sans.structuredContent.donnees), /10 000|750/);
   const avec = await appel(w, acteur(w.m, KIERON, 1), 'memoire_lire', {});
   assert.match(JSON.stringify(avec.structuredContent.donnees), /750 €/);
 });

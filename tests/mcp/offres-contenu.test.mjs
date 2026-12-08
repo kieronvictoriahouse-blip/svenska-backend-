@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { magasinMemoire, profils, KIERON } from './magasin-memoire.mjs';
+import { magasinMemoire, profils, KIERON, balayable } from './magasin-memoire.mjs';
 
 /* Lot 5 : prix groupés, catégorie, promotions produit (garde-fou de
    rentabilité) et publication d'un article validé comme page du site.
@@ -143,7 +143,7 @@ test('prix groupés sans la portée finance (L5-B) : aucun contrôle de coût à
   r = await appel(w, sansFinance(w.m), 'produits_preparer_prix_groupes', { lignes, motif: 'Essai' });
   assert.equal(r.isError, false, r.content[0].text);
   const d = r.structuredContent.donnees;
-  assert.doesNotMatch(JSON.stringify(r), /8\.00|coût d’achat connu|sous le coût/);
+  assert.doesNotMatch(balayable(r), /8\.00|coût d’achat connu|sous le coût/);
   assert.match(d.confirmation.conversation, /Non autorisée pour cette action/);
   // Indiscernable d'un prix au-dessus du coût (coût 4) : mêmes résumé et conséquences.
   const w4 = monde({ 'execution.active': true });
@@ -383,7 +383,7 @@ test('promotion sans la portée finance (L5-B) : prix remisé sous le coût non 
   const sansFinance = acteur(w.m, 3, ['catalogue', 'croissance', 'commandes']);
   const r = await appel(w, sansFinance, 'produits_preparer_promotion', args);
   assert.equal(r.isError, false, r.content[0].text);
-  assert.doesNotMatch(JSON.stringify(r), /sous le coût|coût d’achat inconnu|11[.,]00|11 €/);
+  assert.doesNotMatch(balayable(r), /sous le coût|coût d’achat inconnu|11[.,]00|11 €/);
   const d = r.structuredContent.donnees;
   assert.equal(w.m.t.actions.get(d.action_id).params.back_office_seulement, true);
   const ko = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: sansFinance, canal: 'back_office', pontPour: () => w.pont, db: w.db });

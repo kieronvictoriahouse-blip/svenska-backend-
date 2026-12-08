@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { magasinMemoire, profils, KIERON, VICTORIA } from './magasin-memoire.mjs';
+import { magasinMemoire, profils, KIERON, VICTORIA, balayable } from './magasin-memoire.mjs';
 
 /* Actions sensibles en deux étapes : préparation (rien ne change),
    confirmation par la même personne, une fois, avant expiration, sur
@@ -81,7 +81,7 @@ test('prix sans la portée finance (L5-B) : rien sur le coût à la préparation
   const dessus = await appel(w, sansFinance, 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: 5.5, motif: 'test' });
   for (const r of [sous, dessus]) {
     assert.equal(r.isError, false, r.content[0].text);
-    assert.doesNotMatch(JSON.stringify(r), /2\.10|coût d’achat connu|marge catalogue ttc/i);
+    assert.doesNotMatch(balayable(r), /2\.10|coût d’achat connu|marge catalogue ttc/i);
     assert.equal(r.structuredContent.statut_donnees, 'reel');
     assert.match(r.structuredContent.donnees.confirmation.conversation, /Non autorisée pour cette action/);
   }
@@ -104,6 +104,36 @@ test('prix sans la portée finance (L5-B) : rien sur le coût à la préparation
   assert.equal(inconnu.isError, false, inconnu.content[0].text);
   assert.equal(inconnu.structuredContent.statut_donnees, 'reel');
   assert.equal((await appel(w, acteur(w.m, KIERON, 3), 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: 6.9, motif: 'test 4' })).structuredContent.statut_donnees, 'mixte');
+  // N29 : coût inconnu ET baisse, sans la portée finance → préparation acceptée (aucun oracle « coût inconnu »),
+  // back-office seulement, refusée à la confirmation ; avec la portée finance, refusée dès la préparation.
+  const baisse = Math.round((Number(w.produit.price) - 0.4) * 100) / 100;
+  const n29 = await appel(w, sansFinance, 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: baisse, motif: 'test 5' });
+  assert.equal(n29.isError, false, n29.content[0].text);
+  assert.doesNotMatch(balayable(n29), /inconnu|coût d’achat connu/i);
+  assert.equal(n29.structuredContent.statut_donnees, 'reel');
+  const a29 = w.m.t.actions.get(n29.structuredContent.donnees.action_id);
+  assert.equal(a29.params.back_office_seulement, true);
+  const ko29 = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: a29.id, empreinte: a29.empreinte, par: sansFinance, canal: 'back_office', pontPour: () => w.pont, db: w.db });
+  assert.equal(ko29.ok, false);
+  assert.match(ko29.raison, /contrôle du coût d’achat à la confirmation/);
+  const avec29 = await appel(w, acteur(w.m, KIERON, 3), 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: baisse, motif: 'test 6' });
+  assert.equal(avec29.isError, true);
+  assert.equal(w.ecritures.length, 0);
+  // C3 (Supply) : coût 0 = inconnu aussi à la confirmation — une baisse préparée sans finance est refusée, prix inchangé.
+  w.produit.cost_price = 0;
+  const prixAvant = w.produit.price;
+  const c3 = (await appel(w, sansFinance, 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: baisse, motif: 'test 7' })).structuredContent.donnees;
+  const ko3 = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: c3.action_id, empreinte: c3.empreinte, par: sansFinance, canal: 'back_office', pontPour: () => w.pont, db: w.db });
+  assert.equal(ko3.ok, false);
+  assert.match(ko3.raison, /coût inconnu, baisse refusée/);
+  assert.equal(w.produit.price, prixAvant);
+  assert.equal(w.ecritures.length, 0);
+  // C4 (Supply) : coût inconnu, HAUSSE confirmée au back-office → passe (la promesse « hausse possible » tient).
+  const hausse = Math.round((Number(prixAvant) + 0.5) * 100) / 100;
+  const c4 = (await appel(w, sansFinance, 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: hausse, motif: 'test 8' })).structuredContent.donnees;
+  const ok4 = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: c4.action_id, empreinte: c4.empreinte, par: sansFinance, canal: 'back_office', pontPour: () => w.pont, db: w.db });
+  assert.equal(ok4.ok, true, ok4.raison);
+  assert.equal(w.ecritures.length, 1);
 });
 
 test('idempotence : même clé → même action, pas de doublon', async () => {

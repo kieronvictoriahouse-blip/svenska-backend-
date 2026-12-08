@@ -66,14 +66,18 @@ export async function preparerAction(ctx: ContexteOutil, p: Preparation) {
   if (ctx.acteur.niveau < t.niveau) throw new ErreurOutil(`Préparer « ${t.titre} » demande le niveau ${t.niveau}.`, 'refuse');
   if (p.cleIdempotence) {
     const existante = await ctx.magasin.actionParCle(`${ctx.acteur.userId}:${p.cleIdempotence}`);
+    // Reprise par un assistant sans la portée finance d'une action préparée avec : présentation réduite (contre-audit Supply I1).
     if (existante) return presenter(ctx, existante, true);
   }
   const minutes = Math.min(60, Math.max(2, Number(ctx.reglages['actions.validite_minutes']) || 15));
   const montant = p.montantMinor ?? null;
   const version = p.versionObjet ?? null;
+  // Portée finance vue à la préparation : figée dans les paramètres (donc dans l'empreinte). Un assistant
+  // sans cette portée ne lit alors ni le résumé, ni les conséquences, ni le résultat de l'action (I1/I2).
+  const params = ctx.acteur.domaines.has('finance') ? { ...p.params, [PORTEE_FINANCE]: true } : p.params;
   let a = await ctx.magasin.creerAction({
-    type: t.type, niveau: t.niveau, params: p.params,
-    empreinte: empreinteAction({ type: t.type, params: p.params, userId: ctx.acteur.userId, montantMinor: montant, versionObjet: version }),
+    type: t.type, niveau: t.niveau, params,
+    empreinte: empreinteAction({ type: t.type, params, userId: ctx.acteur.userId, montantMinor: montant, versionObjet: version }),
     resume: p.resume.slice(0, 1000), consequences: p.consequences.slice(0, 12).map(c => c.slice(0, 300)),
     montant_minor: montant, devise: p.devise ?? (montant !== null ? 'EUR' : null), version_objet: version,
     user_id: ctx.acteur.userId, client_id: ctx.acteur.clientId,
@@ -147,8 +151,27 @@ export function backOfficeSeulement(a?: Pick<Action, 'params'> | null): boolean 
   return (a?.params as Record<string, unknown> | undefined)?.[BACK_OFFICE_SEULEMENT] === true;
 }
 
+/** Marque posée à la préparation quand l'assistant avait la portée finance (dans l'empreinte). */
+export const PORTEE_FINANCE = 'portee_finance';
+export function financeVue(a?: Pick<Action, 'params'> | null): boolean {
+  return (a?.params as Record<string, unknown> | undefined)?.[PORTEE_FINANCE] === true;
+}
+/** Cette personne-ci, par cet assistant-ci, ne doit rien lire du contenu de l'action (préparée avec la finance, appelant sans). */
+export function contenuMasque(acteur: Pick<Acteur, 'domaines'>, a: Pick<Action, 'params'>): boolean {
+  return financeVue(a) && !acteur.domaines.has('finance');
+}
+export const MOTIF_MASQUE = 'Action préparée avec la portée finance : détail, confirmation et suivi depuis le back-office.';
+
 function presenter(ctx: ContexteOutil, a: Action, existante: boolean) {
   const t = typeAction(a.type)!;
+  if (contenuMasque(ctx.acteur, a)) {
+    // Ni résumé, ni conséquences, ni montant, ni empreinte : rien de ce que la finance a fait écrire.
+    return {
+      action_id: a.id, type: a.type, titre: t.titre, statut: a.statut, expire_le: a.expire_le, deja_preparee: existante,
+      contenu_masque: true,
+      confirmation: { back_office: lienConfirmation(ctx.config.origine, a.id), conversation: MOTIF_MASQUE },
+    };
+  }
   return {
     action_id: a.id,
     empreinte: a.empreinte,
@@ -181,6 +204,8 @@ export async function confirmerAction(p: {
   if (!a) return { ok: false, raison: 'Action introuvable', code: 'introuvable' };
   const t = typeAction(a.type);
   if (!t) return { ok: false, raison: 'Type d’action retiré du serveur', code: 'refuse' };
+  // Préparée avec la finance, confirmée en conversation par un assistant sans : refus (même si l'empreinte était connue).
+  if (p.canal === 'conversation' && contenuMasque(p.par, a)) return { ok: false, raison: MOTIF_MASQUE, code: 'refuse' };
   if (a.statut !== 'en_attente') return { ok: false, raison: `Action déjà ${a.statut}`, code: 'conflit' };
   if (Date.parse(a.expire_le) <= Date.now()) {
     await p.magasin.terminerAction(a.id, 'expiree', null, 'expirée avant confirmation');

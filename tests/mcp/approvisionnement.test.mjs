@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { magasinMemoire, profils, KIERON } from './magasin-memoire.mjs';
+import { magasinMemoire, profils, KIERON, balayable } from './magasin-memoire.mjs';
 
 /* Lot 6 : enregistrer une proposition d'achat du moteur Supply. Moteur,
    base et pont factices : on vérifie ce qui serait transmis à
@@ -135,7 +135,7 @@ test('proposition d’achat sans la portée finance (A2) : budget saisi refusé 
   const d = r.structuredContent.donnees;
   for (const k of ['budget_eur', 'origine_budget', 'avis_budget', 'depense_prevue_eur', 'minimum_tournee_eur']) assert.ok(!(k in d), k);
   const action = Array.from(w.m.t.actions.values())[0];
-  assert.doesNotMatch(JSON.stringify([action.resume, action.consequences, action.params, d, r.content[0].text]), /€|123|575|600/);
+  assert.doesNotMatch(balayable([action.resume, action.consequences, action.params, d, r.content[0].text]), /€|123|575|600/);
   const ok = await confirmer(w, d);
   assert.equal(ok.ok, true, ok.raison);
   assert.deepEqual(w.appels[0].corps, {}, 'la route Supply prend S07 elle aussi');

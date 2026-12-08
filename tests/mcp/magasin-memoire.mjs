@@ -84,3 +84,14 @@ export function profils(m) {
   m.t.profils.set(KIERON, { user_id: KIERON, libelle: 'Kieron', email_masque: 'k***@e***.fr', niveau_max: 4, domaines: DOMAINES, outils_interdits: [], actif: true });
   m.t.profils.set(VICTORIA, { user_id: VICTORIA, libelle: 'Victoria', email_masque: 'v***@e***.fr', niveau_max: 2, domaines: ['commandes', 'catalogue', 'stocks', 'croissance', 'actions'], outils_interdits: [], actif: true });
 }
+
+/* Texte à balayer pour y chercher des montants : horodatages, dates, UUID et
+   empreintes hexadécimales retirés. Ce ne sont pas des montants, et ils
+   dépendent de l'heure ou du hasard (« .750Z », « 600 » dans une empreinte). */
+export function balayable(v) {
+  const s = typeof v === 'string' ? v : JSON.stringify(v);
+  return s
+    .replace(/\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?/g, '[date]')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '[id]')
+    .replace(/[0-9a-f]{16,}/gi, '[hex]');
+}

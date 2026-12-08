@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { NextRequest } from 'next/server.js';
-import { magasinMemoire, profils, KIERON } from './magasin-memoire.mjs';
+import { magasinMemoire, profils, KIERON, balayable } from './magasin-memoire.mjs';
 
 /* Données personnelles et texte de tiers : masquage, caviardage,
    étiquetage ; balayage de TOUS les outils sur une base et un pont
@@ -233,8 +233,8 @@ test('sans portée finance : outils financiers refusés et aucun champ financier
   try {
     for (const o of OUTILS.filter(x => x.nom !== 'action_confirmer')) {
       const r = (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: o.nom, arguments: argsValides(o.entree) } }, env)).result;
-      // Horodatages ISO et identifiants retirés avant le balayage des valeurs (ce ne sont pas des montants).
-      const texte = r.content.map(c => c.text).join('\n').replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/g, '[date]').replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '[id]');
+      // Dates, identifiants et empreintes retirés avant le balayage des valeurs (ce ne sont pas des montants).
+      const texte = balayable(r.content.map(c => c.text).join('\n'));
       if (financiers.includes(o.nom)) { assert.ok(r.isError && /financ/i.test(texte), `${o.nom} non refusé`); continue; }
       if (!r.isError) { executes++; cles(r.structuredContent?.donnees, 'donnees', o.nom); }
       for (const s of ['2.17', '913.37', '91337', '77341', '6543.21', '4321.09', '555.11',

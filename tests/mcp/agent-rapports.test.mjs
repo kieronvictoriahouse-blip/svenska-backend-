@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { magasinMemoire, profils, KIERON } from './magasin-memoire.mjs';
+import { magasinMemoire, profils, KIERON, balayable } from './magasin-memoire.mjs';
 
 /* Contre-audit Conversion L3-A : les rapports de l'agent et les libellés
    des signaux sont lus au niveau 1 ; sans la portée finance, aucun montant
@@ -43,7 +43,7 @@ test('agent_rapports sans la portée finance : montants masqués dans le rapport
   const r = await appel(w, acteur(w.m, ['direction']));
   assert.equal(r.isError, false, r.content[0].text);
   const json = JSON.stringify(r.structuredContent);
-  assert.doesNotMatch(json, /1 250|750|320|500 €/, json);
+  assert.doesNotMatch(balayable(json), /1 250|750|320|500 €/, json);
   const rap = r.structuredContent.donnees.rapports[0].contenu;
   assert.match(rap.resume, /Ventes de la veille : \[montant\] sur 14 commandes/);
   assert.equal(rap.priorites[0], 'Relancer 3 commandes en retard');

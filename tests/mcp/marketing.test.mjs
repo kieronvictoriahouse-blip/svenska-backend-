@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { magasinMemoire, profils, KIERON } from './magasin-memoire.mjs';
+import { magasinMemoire, profils, KIERON, balayable } from './magasin-memoire.mjs';
 
 /* Lot 4 : campagnes e-mail et codes promo. Base, pont et envois
    factices : on compte ce qui serait réellement transmis aux routes
@@ -568,7 +568,7 @@ test('erreur de route avec un montant (Conversion) : masqué sans la portée fin
     assert.equal(conf.isError, true);
     assert.match(conf.content[0].text, /Envoi refusé/);
     if (finance) assert.match(conf.content[0].text, /1 250,00 €/, conf.content[0].text);
-    else { assert.doesNotMatch(JSON.stringify(conf), /1 250/, conf.content[0].text); assert.match(conf.content[0].text, /\[montant\]/); }
+    else { assert.doesNotMatch(balayable(conf), /1 250/, conf.content[0].text); assert.match(conf.content[0].text, /\[montant\]/); }
   }
 });
 
