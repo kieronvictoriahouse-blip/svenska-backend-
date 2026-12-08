@@ -245,3 +245,96 @@ test('route /api/scrape : plus aucun appel direct à Anthropic ; seul lib/ia cr�
   parcourir(path.join(racine, 'src'));
   assert.deepEqual(fichiers, ['src/lib/ia/index.ts']);
 });
+
+/* ─── Contre-audit Conversion du 8/12 : N2 (avis HTML), N3 (adresses internes), coupe ─── */
+
+const A = chargerTs('src/lib/import/adresse.ts');
+
+test('N2 : avis du HTML retirés (microdonnées, classes, id), contenu imbriqué compris ; la fiche reste', () => {
+  const page = `<main class="produit"><h1>Kalles Kaviar</h1><p>Ingredienser: torskrom</p>
+<section id="reviews"><h2>Omdömen</h2><div class="review"><div><b>Anna Svensson</b>, Göteborg</div><p>Fantastisk smak!</p></div></section>
+<div itemprop="review" itemscope><span itemprop="author">Per Olsson</span><span itemprop="reviewBody">Bästa kaviaren</span></div>
+<ul class='kundomdomen'><li>Lisa: gott</li></ul>
+<div class="avis-clients"><p>Marie D. : délicieux</p></div>
+<div data-x="1" class="product-testimonial"><p>Erik: toppen</p></div>
+<p>Förvaring: kylvara</p></main>`;
+  const r = F.texteDePage(page);
+  for (const nom of ['Anna Svensson', 'Göteborg', 'Fantastisk', 'Per Olsson', 'Bästa', 'Lisa', 'Marie D.', 'Erik']) {
+    assert.ok(!r.texte.includes(nom), `${nom} retiré`);
+  }
+  for (const garde of ['Kalles Kaviar', 'Ingredienser: torskrom', 'Förvaring: kylvara']) assert.ok(r.texte.includes(garde), garde);
+  // Un conteneur marqué « with-reviews » qui porte toute la fiche n'est pas retiré en bloc ; ses avis le sont.
+  const enveloppe = `<div class="product has-reviews"><h1>Daim</h1><p>Mjölkchoklad med knäck</p><p>Vikt 28 g</p><div class="review">Olle: gott</div></div>`;
+  const e = F.texteDePage(enveloppe);
+  assert.ok(e.texte.includes('Daim') && e.texte.includes('Mjölkchoklad med knäck'), e.texte);
+  assert.ok(!e.texte.includes('Olle'));
+  // Jamais fermé : la fin part (sens sûr), le début reste.
+  assert.ok(F.texteDePage('<h1>Bubs</h1><div class="review">Nils: bra').texte === 'Bubs');
+  // « preview » n'est pas un avis : la description qu'il porte reste.
+  const apercu = F.texteDePage('<h1>Marabou</h1><div class="product-preview"><p>Mjölkchoklad 200 g</p></div><div class="productPreview">Kakao 30 %</div><div class="reviews">Ida: gott</div>');
+  assert.ok(apercu.texte.includes('Mjölkchoklad 200 g') && apercu.texte.includes('Kakao 30 %'), apercu.texte);
+  assert.ok(!apercu.texte.includes('Ida'));
+});
+
+test('N1 (import) : &commat; et &period; décodés, donc vus par le contrôle', () => {
+  assert.equal(F.decoderEntites('anna&commat;example&period;se'), 'anna@example.se');
+  assert.equal(F.texteDePage('<p>Kalles</p><p>Mejla anna&commat;example&period;se</p>').texte, 'Kalles');
+});
+
+test('coupe : une ligne qui ne tient plus est sautée, la suivante peut entrer ; un bloc géant est coupé puis contrôlé', () => {
+  assert.equal(F.lignesSures('aaaa\n' + 'b'.repeat(20) + '\ncccc', 10).texte, 'aaaa\ncccc');
+  const geant = ('ord '.repeat(10000)).trim();
+  const r = F.lignesSures(geant, 1000);
+  assert.ok(r.texte.length > 900 && r.texte.length <= 999, String(r.texte.length));
+  assert.ok(!r.texte.endsWith(' '));
+  const sale = 'ord '.repeat(100) + 'info@example.com ' + 'ord '.repeat(400);
+  assert.equal(F.lignesSures(sale, 1000).texte, '', 'coupé puis contrôlé : la ligne coupée contient l’adresse, retirée');
+});
+
+test('N3 : adresses internes, noms locaux, ports et identifiants refusés ; adresses publiques acceptées', async () => {
+  const motif = (u) => A.motifAdresse(new URL(u));
+  for (const u of ['http://localhost/x', 'http://127.0.0.1/', 'http://2130706433/', 'http://10.1.2.3/', 'http://169.254.169.254/latest/meta-data',
+    'http://172.16.0.1/', 'http://192.168.1.1/', 'http://[::1]/', 'http://[fd00::1]/', 'http://[::ffff:127.0.0.1]/', 'http://intranet/',
+    'http://srv.internal/', 'http://imprimante.local/', 'ftp://example.com/', 'http://user:pw@example.com/', 'http://example.com:8080/', 'http://0.0.0.0/']) {
+    assert.ok(motif(u), `${u} refusée`);
+  }
+  for (const u of ['https://www.ica.se/handla/produkt/kalles-kaviar', 'http://example.com/', 'https://example.com:443/x', 'http://192.0.78.9/']) {
+    assert.equal(motif(u), null, `${u} acceptée`);
+  }
+  assert.equal(A.ipNonPublique('192.0.2.10'), true);
+  assert.equal(A.ipNonPublique('100.64.0.1'), true);
+  assert.equal(A.ipNonPublique('8.8.8.8'), false);
+  assert.equal(A.ipNonPublique('2a00:1450:4001::1'), false);
+  // Un nom public qui se résout vers une adresse interne est refusé (toutes les adresses sont lues).
+  assert.equal(await A.motifAdresseResolue(new URL('https://piege.example.com/'), async () => ['93.184.216.34', '10.0.0.5']), 'adresse interne');
+  assert.equal(await A.motifAdresseResolue(new URL('https://ok.example.com/'), async () => ['93.184.216.34']), null);
+  assert.equal(await A.motifAdresseResolue(new URL('https://absent.example.com/'), async () => { throw new Error('ENOTFOUND'); }), 'nom d’hôte introuvable');
+});
+
+test('N3 : redirections suivies à la main, chaque étape contrôlée, 3 au plus', async () => {
+  const appels = [];
+  const reponse = (statut, location, corps = '') => ({
+    status: statut, ok: statut >= 200 && statut < 300,
+    headers: { get: (k) => (k.toLowerCase() === 'location' ? location : null) }, text: async () => corps,
+  });
+  const publique = async () => ['93.184.216.34'];
+  const d = (suite) => ({ resoudre: publique, entetes: {}, delaiMs: 1000, fetch: async (u, o) => { appels.push([u, o.redirect]); return suite(u); } });
+
+  let r = await A.lirePagePublique(new URL('https://a.example.com/p'), d(u => (u.endsWith('/p') ? reponse(301, '/q') : reponse(200, null, '<h1>ok</h1>'))));
+  assert.equal(r.html, '<h1>ok</h1>');
+  assert.equal(r.adresse.toString(), 'https://a.example.com/q');
+  assert.ok(appels.every(([, red]) => red === 'manual'), 'jamais de redirection automatique');
+
+  await assert.rejects(A.lirePagePublique(new URL('https://a.example.com/p'), d(() => reponse(302, 'http://169.254.169.254/latest'))), /adresse refusée \(adresse interne\)/);
+  await assert.rejects(A.lirePagePublique(new URL('https://a.example.com/p'), d(() => reponse(302, 'http://localhost:3000/'))), /adresse refusée/);
+  await assert.rejects(A.lirePagePublique(new URL('https://a.example.com/0'), d(u => reponse(302, u.replace(/\d+$/, n => String(Number(n) + 1))))), /plus de 3 redirections/);
+  await assert.rejects(A.lirePagePublique(new URL('https://a.example.com/p'), d(() => reponse(404, null))), /HTTP 404/);
+});
+
+test('route /api/scrape : lit la page par lirePagePublique (DNS contrôlé), plus de fetch direct de l’URL saisie', () => {
+  const route = fs.readFileSync(path.join(racine, 'src/app/api/scrape/route.ts'), 'utf8');
+  assert.ok(/lirePagePublique\(depart/.test(route));
+  assert.ok(/motifAdresse\(depart\)/.test(route));
+  assert.ok(/lookup\(hote, \{ all: true/.test(route));
+  assert.ok(!/await fetch\(/.test(route), 'aucun fetch direct');
+});

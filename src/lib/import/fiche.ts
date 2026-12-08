@@ -14,8 +14,12 @@ import type { DemandeIA, MotifNonGenere, SchemaJson } from '@/lib/ia/types';
    produit des données structurées (JSON-LD) et le texte de la page,
    ligne par ligne. Une ligne qui contient une donnée personnelle
    (e-mail, téléphone, IBAN, carte, numéro d'identité ; en pratique les
-   coordonnées du pied de page) est retirée avant l'envoi. Les avis, leurs
-   auteurs et les coordonnées des vendeurs du JSON-LD ne sont jamais lus.
+   coordonnées du pied de page) est retirée avant l'envoi. Les avis et
+   leurs auteurs sont retirés aussi : dans le JSON-LD (avis, auteurs,
+   vendeurs et coordonnées jamais lus) et dans le HTML (éléments marqués
+   itemprop review / author / comment, ou dont la classe ou l'id parle
+   d'avis : review, recension, omdöme, betyg, avis, testimonial,
+   comment, kommentar). Contre-audit Conversion du 8/12, N2.
 
    Aucun prix de vente n'est inventé : l'ancienne consigne (« marge x2.5
    sur prix import estimé ») contredisait la règle de prix du titulaire.
@@ -99,11 +103,13 @@ export const SYSTEME_IMPORT = [
 /* ─── Texte de la page ───────────────────────────────────────── */
 
 const ENTITES: Record<string, string> = {
-  nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'',
+  nbsp: '\u00A0', amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'',
   aring: 'å', Aring: 'Å', auml: 'ä', Auml: 'Ä', ouml: 'ö', Ouml: 'Ö', uuml: 'ü', Uuml: 'Ü', oslash: 'ø', Oslash: 'Ø', aelig: 'æ', AElig: 'Æ',
   eacute: 'é', Eacute: 'É', egrave: 'è', Egrave: 'È', ecirc: 'ê', agrave: 'à', acirc: 'â', icirc: 'î', iuml: 'ï', ocirc: 'ô', ucirc: 'û', ugrave: 'ù',
   ccedil: 'ç', Ccedil: 'Ç', oelig: 'œ', szlig: 'ß', euro: '€', pound: '£', deg: '°', times: '×', middot: '·', frac12: '½',
   ndash: '–', mdash: '—', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»', hellip: '…', bull: '•', shy: '',
+  // Écritures d'adresse détournées (N1) : décodées pour que le contrôle les voie.
+  commat: '@', period: '.', lowbar: '_', hyphen: '-', dash: '-',
 };
 
 /** Entités HTML courantes et numériques. Une seule passe : « &amp;lt; » donne « &lt; ». */
@@ -118,14 +124,17 @@ export function decoderEntites(s: string): string {
 }
 
 /* Caractères invisibles retirés : glissés entre deux chiffres, ils cacheraient un numéro au contrôle. */
-const INVISIBLES = /[­​-‍⁠﻿]/g;
+const INVISIBLES = /[\u00AD\u200B-\u200D\u2060\uFEFF]/g;
 
 /**
  * Garde les lignes sans donnée personnelle. Chaque ligne est normalisée
  * (espaces ramenés à un), contrôlée telle qu'elle partira, puis gardée ou
  * retirée entière. Les détecteurs ne franchissent jamais un retour à la
  * ligne : le texte réuni est aussi propre que chacune de ses lignes.
- * Lignes vides et doublons retirés ; coupe à `max` caractères, entre deux lignes.
+ * Lignes vides et doublons retirés ; `max` caractères au plus. Une ligne
+ * qui ne tient plus est sautée, les suivantes peuvent encore entrer ; une
+ * ligne plus longue que `max` à elle seule (page en un bloc) est coupée à
+ * un espace, puis contrôlée telle que coupée.
  */
 export function lignesSures(brut: string, max = TEXTE_MAX): { texte: string; retirees: number } {
   const gardees: string[] = [];
@@ -133,26 +142,71 @@ export function lignesSures(brut: string, max = TEXTE_MAX): { texte: string; ret
   let retirees = 0;
   let longueur = 0;
   for (const source of String(brut || '').split(/\r\n|\r|\n/)) {
-    const l = source.replace(INVISIBLES, '').replace(/\s+/g, ' ').replace(/^[\s|]+|[\s|]+$/g, '');
+    let l = source.replace(INVISIBLES, '').replace(/\s+/g, ' ').replace(/^[\s|]+|[\s|]+$/g, '');
     if (l.length < 2 || vues.has(l)) continue;
-    if (donneesPersonnelles(l).length) { retirees++; continue; }
-    if (longueur + l.length + 1 > max) break;
     vues.add(l);
+    if (l.length + 1 > max) l = l.slice(0, Math.max(0, max - 1)).replace(/\s+\S*$/, '');
+    if (l.length < 2) continue;
+    if (donneesPersonnelles(l).length) { retirees++; continue; }
+    if (longueur + l.length + 1 > max) continue;
     gardees.push(l);
     longueur += l.length + 1;
   }
   return { texte: gardees.join('\n'), retirees };
 }
 
-/** Texte lisible d'une page HTML : sans script, style, navigation ni pied de page ; un bloc par ligne. */
+/* Éléments d'avis client : microdonnées (itemprop) ou classe / id qui en parle.
+   « preview » n'est pas un avis : un bloc « product-preview » porte souvent la description. */
+const ATTR_AVIS = /(?:\bitemprop\s*=\s*["']?[^"'>]*\b(?:review|reviews|reviewBody|author|comment)\b|\b(?:class|id)\s*=\s*(?:"[^"]*|'[^']*|[^\s>]*)(?:(?<!p)review|recension|omd[öo]me|betyg|avis|testimonial|kommentar|comment))/i;
+const BALISES_VIDES = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+
+/* Conteneurs jamais retirés en bloc (une classe « has-reviews » sur body ne vide pas la page). */
+const CONTENEURS = new Set(['html', 'body', 'main', 'form']);
+
+/**
+ * Retire du HTML chaque élément d'avis, avec tout son contenu (imbrication
+ * suivie). Un élément jamais fermé emporte la fin de la page : sens sûr.
+ * Un élément qui ferait plus de 40 % de la page (conteneur de la fiche
+ * marqué « with-reviews ») n'est pas retiré en bloc : on cherche les avis
+ * à l'intérieur.
+ */
+export function retirerAvis(html: string): string {
+  const source = String(html || '');
+  const ouverture = /<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*)>/g;
+  let sortie = '';
+  let reprise = 0;
+  let m: RegExpExecArray | null;
+  while ((m = ouverture.exec(source)) !== null) {
+    const nom = m[1].toLowerCase();
+    if (!ATTR_AVIS.test(m[2]) || BALISES_VIDES.has(nom) || CONTENEURS.has(nom) || /\/\s*$/.test(m[2])) continue;
+    const meme = new RegExp(`<(/?)${nom}\\b[^>]*>`, 'gi');
+    meme.lastIndex = ouverture.lastIndex;
+    let profondeur = 1;
+    let fin = -1;
+    let n: RegExpExecArray | null;
+    while ((n = meme.exec(source)) !== null) {
+      if (n[1]) { if (--profondeur === 0) { fin = meme.lastIndex; break; } }
+      else if (!/\/\s*>$/.test(n[0])) profondeur++;
+    }
+    if (fin < 0) fin = source.length; // jamais fermé : la fin part
+    else if (fin - m.index > source.length * 0.4) continue; // conteneur de la fiche : on cherche dedans
+    sortie += source.slice(reprise, m.index) + '\n';
+    reprise = fin;
+    ouverture.lastIndex = fin;
+  }
+  return sortie + source.slice(reprise);
+}
+
+/** Texte lisible d'une page HTML : sans script, style, avis, navigation ni pied de page ; un bloc par ligne. */
 export function texteDePage(html: string, max = TEXTE_MAX): { texte: string; retirees: number } {
-  const brut = String(html || '')
+  const sansCode = String(html || '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '\n')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '\n')
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '\n')
     .replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, '\n')
     .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ');
+  const brut = retirerAvis(sansCode)
     .replace(/<(footer|nav)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:td|th)\s*>/gi, ' | ')

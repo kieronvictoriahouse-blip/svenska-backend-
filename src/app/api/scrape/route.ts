@@ -1,5 +1,7 @@
+import { lookup } from 'node:dns/promises';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
+import { lirePagePublique, motifAdresse } from '@/lib/import/adresse';
 import { boutiqueDeRequete } from '@/lib/boutique';
 import { demander } from '@/lib/ia';
 import {
@@ -14,30 +16,33 @@ export const maxDuration = 300;
 
 /* Page Import : analyse d'une page produit par la passerelle IA commune
    (lib/import/fiche.ts), dans l'enveloppe Growth et le plafond de 10 $.
-   Plus aucun appel direct à l'API Anthropic. */
+   Plus aucun appel direct à l'API Anthropic. Node.js : résolution DNS. */
+export const runtime = 'nodejs';
 
 export async function POST(req: NextRequest) {
   if (!await requireAuth(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
   const { url } = await req.json().catch(() => ({}));
   if (!url || typeof url !== 'string') return NextResponse.json({ error: 'URL manquante' }, { status: 400 });
-  let adresse: URL;
-  try { adresse = new URL(url.trim()); } catch { return NextResponse.json({ error: 'URL invalide' }, { status: 400 }); }
-  if (!/^https?:$/.test(adresse.protocol) || adresse.username || adresse.password) {
-    return NextResponse.json({ error: 'URL invalide : http ou https, sans identifiant' }, { status: 400 });
-  }
+  let depart: URL;
+  try { depart = new URL(url.trim()); } catch { return NextResponse.json({ error: 'URL invalide' }, { status: 400 }); }
+  const motif = motifAdresse(depart);
+  if (motif) return NextResponse.json({ error: `URL refusée : ${motif}` }, { status: 400 });
 
+  /* Page publique seulement : chaque adresse (départ, redirections) est
+     résolue et contrôlée avant d'être lue (lib/import/adresse.ts). */
   let html: string;
+  let adresse: URL;
   try {
-    const res = await fetch(adresse.toString(), {
-      headers: {
+    ({ html, adresse } = await lirePagePublique(depart, {
+      resoudre: async (hote) => (await lookup(hote, { all: true, verbatim: true })).map(a => a.address),
+      fetch,
+      entetes: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
         'Accept-Language': 'sv-SE,sv;q=0.9,fr;q=0.8,en;q=0.7',
       },
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    html = await res.text();
+      delaiMs: 12000,
+    }));
   } catch (err: any) {
     return NextResponse.json({ error: `Page inaccessible : ${err.message}` }, { status: 400 });
   }
