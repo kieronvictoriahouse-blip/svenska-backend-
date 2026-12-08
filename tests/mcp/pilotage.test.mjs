@@ -316,6 +316,21 @@ test('interrupteur commercial : éteindre par la route Conversion ; allumer seul
   }
 });
 
+test('interrupteur (exigence Conversion A) : allumer une fonction de vitrine n’est jamais annoncé comme une mise en service', async () => {
+  const w = monde();
+  const r = await appel(w, acteur(w.m, SANS), 'conversion_preparer_interrupteur', { code: 'achat_direct', actif: true, motif: 'Recette 6/6 validée par le titulaire' });
+  assert.equal(r.isError, false, r.content[0].text);
+  const d = r.structuredContent.donnees;
+  assert.match(d.resume, /^Allumer l’interrupteur commercial de .*sans effet visible sur le site tant que la vitrine n’a pas SD_SITE\.conversionDirectPurchase$/);
+  assert.ok(d.consequences.some(x => /Ce n’est pas une mise en service/.test(x)));
+  assert.ok(d.consequences.some(x => /SD_SITE\.conversionDirectPurchase, posé par un déploiement de la vitrine \(Growth\)/.test(x)));
+  assert.doesNotMatch(JSON.stringify(d), /devient active|fonction activée/);
+  // Éteindre : pas d'avertissement de vitrine.
+  const w2 = monde({ interrupteurs: [{ boutique_id: 'sc', code: 'achat_direct', actif: true, decision: 'go_conditions', modifie_le: '2026-12-07T10:00:00Z' }] });
+  const e = (await appel(w2, acteur(w2.m, SANS), 'conversion_preparer_interrupteur', { code: 'achat_direct', actif: false, motif: 'Pause' })).structuredContent.donnees;
+  assert.doesNotMatch(e.resume + e.consequences.join(' '), /SD_SITE/);
+});
+
 test('interrupteur : changé entre la préparation et la confirmation → rien fait', async () => {
   const code = CODES_INTERRUPTEUR[0];
   const w = monde({ interrupteurs: [{ boutique_id: 'sc', code, actif: true, decision: 'go', modifie_le: '2026-12-07T10:00:00Z' }] });

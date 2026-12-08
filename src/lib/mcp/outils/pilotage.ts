@@ -336,11 +336,15 @@ export const outilsPilotage: Outil[] = [
       }
       const courant = await indisponible(() => lireInterrupteur(ctx.db, a.code));
       if ((courant?.actif === true) === a.actif) throw new ErreurOutil(`Déjà ${a.actif ? 'allumé' : 'éteint'} : rien à préparer.`, 'refuse');
+      // Conversion : la vitrine ne lit pas l'interrupteur ; une fonction de vitrine n'apparaît qu'avec son drapeau SD_SITE,
+      // posé par un déploiement de la vitrine (Growth). Allumer n'est donc jamais annoncé comme « fonction activée ».
+      const vitrine = d.vitrine.length ? d.vitrine.map(x => `SD_SITE.${x}`).join(', ') : null;
       const r = await preparerAction(ctx, {
         type: 'conversion.interrupteur', params: { code: a.code, actif: a.actif, motif: String(a.motif).trim() },
-        resume: `${a.actif ? 'Allumer' : 'Éteindre'} « ${d.fonction.slice(0, 120)} » (${a.code})`,
+        resume: `${a.actif ? 'Allumer l’interrupteur commercial de' : 'Éteindre l’interrupteur commercial de'} « ${d.fonction.slice(0, 120)} » (${a.code})${a.actif && vitrine ? ` — sans effet visible sur le site tant que la vitrine n’a pas ${vitrine}` : ''}`,
         consequences: [
-          a.actif ? 'La fonction devient active pour les clients dès la confirmation (décision GO et clé technique vérifiées par la route).' : 'La fonction cesse d’être servie dès la confirmation.',
+          a.actif ? 'Interrupteur commercial allumé dès la confirmation (décision GO et clé technique vérifiées par la route). Ce n’est pas une mise en service : l’effet pour les clients dépend aussi de la vitrine.' : 'Interrupteur commercial éteint dès la confirmation : la double clé cesse de servir la fonction côté serveur.',
+          ...(a.actif && vitrine ? [`Affichage sur le site : il faut aussi ${vitrine}, posé par un déploiement de la vitrine (Growth). Tant qu’il ne l’est pas, rien ne change pour les clients.`] : []),
           'Journalisé dans Conversion → Drapeaux. Refusé à la confirmation si l’interrupteur a changé depuis cette préparation.',
           String(a.motif).slice(0, 200),
         ],
