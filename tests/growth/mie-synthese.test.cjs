@@ -251,7 +251,11 @@ test('tâche : lundi de la semaine de Paris, ligne écrite sans montant ni ident
   assert.equal(l.motif, 'passerelle_inactive');
   assert.equal(l.faits.elements[0].opportunity_id, 'id-a');
   assert.ok(!('id' in l.faits.elements[0]));
-  assert.deepEqual(sansFinance(JSON.stringify(l)), []);
+  // genere_le est l'heure réelle d'écriture : ses chiffres (…098 ms) ne sont pas un montant
+  // (2 à 3 % des passages échouaient, relevé Growth du 8/12). Contrôlé à part.
+  const { genere_le, ...reste } = l;
+  assert.match(genere_le, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.deepEqual(sansFinance(JSON.stringify(reste)), []);
   assert.ok(!JSON.stringify(l).includes('example.com'));
 });
 
