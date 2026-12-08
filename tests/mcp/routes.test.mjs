@@ -84,6 +84,7 @@ test('routes importées par le MCP : liste et méthodes figées', () => {
     'GET supply/prix',
     'GET supply/rentabilite',
     'GET supply/transport',
+    'GET supply/transport',             // point 3, Supply F3 : date de début de tournée d'un voyage (lecture seule)
     'PATCH growth/redaction/[id]',
     'PATCH growth/redaction/[id]',
     'POST admin/conversion-drapeaux',   // point 3 (8/12) : interrupteur commercial, double clé entière

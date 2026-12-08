@@ -49,9 +49,12 @@ function monde({ parametres = [], interrupteurs = [], reglages = {} } = {}) {
     conversion_interrupteurs: interrupteurs,
   };
   const supply = { parametres: parametres.map(p => ({ boutique_id: 'sc', modifie_par: 'admin:x', modifie_le: '2026-12-07T10:00:00Z', ...p })) };
-  const appels = [];
+  const appels = []; const lectures = [];
+  // Lecture transport (GET, lecture seule) : tournées commençant hier et avant-hier ; jamais comptée dans les écritures.
+  const tournees = [{ du: HIER, au: HIER, bons: ['PO-1'], magasins: ['GEKAS'] }, { du: AVANT_HIER, au: AVANT_HIER, bons: ['PO-0'], magasins: ['Willys'] }];
   const pont = {
     async appeler(_h, appel) {
+      if (appel.chemin === '/api/supply/transport') { lectures.push(appel); return { statut: 200, json: { entrant: { tournees } } }; }
       appels.push(structuredClone(appel));
       if (appel.chemin === '/api/supply/parametres') return { statut: 200, json: { ok: true, cle: appel.corps.cle, valeur: appel.corps.valeur } };
       if (appel.chemin.startsWith('/api/contacts/')) return { statut: 200, json: { contact: { id: appel.params.id, email: 'achat@exemple.test', min_order_sek: 999 } } };
@@ -60,7 +63,7 @@ function monde({ parametres = [], interrupteurs = [], reglages = {} } = {}) {
     },
   };
   const db = { from: (t) => requete(() => tables[t] || [], t), schema: (s) => ({ from: (t) => requete(() => (s === 'supply' ? supply[t] || [] : []), `${s}.${t}`) }) };
-  return { m, tables, supply, appels, db, pont };
+  return { m, tables, supply, appels, lectures, tournees, db, pont };
 }
 
 function acteur(m, domaines, niveau = 3) {
@@ -179,6 +182,72 @@ test('voyage : date future refusée, retrait d’un jour absent refusé, ajout c
   w.supply.parametres.push({ boutique_id: 'sc', cle: 'transport.voyages', valeur: { [AVANT_HIER]: { type: 'personnel', transport: 'vehicule' } } });
   assert.equal((await confirmer(w, d)).ok, false, 'un voyage ajouté entre-temps ne serait pas écrasé');
   assert.equal(w.appels.length, 0);
+});
+
+test('voyage (Supply F3) : rattaché à la date de DÉBUT de tournée ; un jour de trajet hors tournée est refusé avec les dates possibles ; retirer reste permis', async () => {
+  const w = monde({ parametres: [{ cle: 'transport.voyages', valeur: { '2026-11-01': { type: 'professionnel', transport: 'vehicule' } } }] });
+  w.tournees.splice(1, 1);   // une seule tournée connue : celle qui commence hier
+  const jourTrajet = new Date(Date.now() - 4 * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+  const ko = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: jourTrajet, type: 'professionnel', transport: 'vehicule', motif: 'Trajet Gekås' });
+  assert.equal(ko.isError, true);
+  assert.match(ko.content[0].text, new RegExp(`Aucune tournée ne commence le ${jourTrajet}.*Dates possibles : ${HIER} \\(GEKAS\\)`));
+  assert.equal(w.m.t.actions.size, 0);
+  const ok = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: HIER, type: 'professionnel', transport: 'vehicule', motif: 'Trajet Gekås' });
+  assert.equal(ok.isError, false, ok.content[0].text);
+  assert.equal(w.lectures.length, 2, 'la lecture transport passe par la route (GET), sans écriture');
+  // Un voyage ancien, hors des tournées lues, se retire quand même (sans relire les tournées).
+  const r = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: '2026-11-01', retirer: true, motif: 'Saisi par erreur' });
+  assert.equal(r.isError, false, r.content[0].text);
+  assert.equal(w.lectures.length, 2);
+  // Tournées illisibles : rien de préparé.
+  w.tournees.length = 0;
+  const vide = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: AVANT_HIER, type: 'personnel', transport: 'colis', motif: 'Essai' });
+  assert.match(vide.content[0].text, /aucune tournée enregistrée/);
+  w.pont.appeler = async () => ({ statut: 200, json: {} });
+  const illisible = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: AVANT_HIER, type: 'personnel', transport: 'colis', motif: 'Essai' });
+  assert.match(illisible.content[0].text, /Tournées illisibles/);
+  assert.equal(w.appels.length, 0);
+});
+
+/* Sondes Supply A et C (contre-audit métier du point 3) : fiche « GEKAS » sans accent, comme en production. */
+function mondeProd(notes = null) {
+  const w = monde();
+  w.tables.contacts = [{ id: GEKAS, type: 'supplier', company: 'GEKAS', email: 'achat@exemple.test', is_active: true, lang: 'sv', updated_at: '2026-12-01T10:00:00Z', website: null, city: 'Ullared', country: 'Suède', lead_time_days: 3, notes, min_order_sek: 1000, free_shipping_sek: 2000 },
+    { id: CLIENT, type: 'client', company: 'Kundtjänst AB', email: 'client@exemple.test', is_active: true, updated_at: '2026-12-01T10:00:00Z' }];
+  return w;
+}
+
+test('fournisseur (Supply F1, sonde A) : « Gekås » et « gekas » trouvent la fiche « GEKAS » ; un client du même nom n’est jamais pris', async () => {
+  for (const nom of ['Gekås', 'gekas', 'GEKÅS']) {
+    const w = mondeProd();
+    const r = await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { nom, lead_time_days: 4, motif: 'Délai constaté' });
+    assert.equal(r.isError, false, nom + ' : ' + r.content[0].text);
+    assert.equal(r.structuredContent.donnees.fournisseur, 'GEKAS');
+  }
+  const w = mondeProd();
+  w.tables.contacts.push({ ...w.tables.contacts[0], id: '99999999-9999-4999-8999-000000000003', company: 'Gekås Falkenberg' });
+  // Nom exact (sans accents ni casse) : choisi seul ; début de nom commun à deux fiches : ambigu, jamais de choix silencieux.
+  const exact = await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { nom: 'Gekås', lead_time_days: 4, motif: 'Délai constaté' });
+  assert.equal(exact.structuredContent.donnees.fournisseur, 'GEKAS');
+  const deux = await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { nom: 'gek', lead_time_days: 4, motif: 'Délai constaté' });
+  assert.match(deux.content[0].text, /Plusieurs fournisseurs correspondent/);
+  const aucun = await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { nom: 'Ikea', lead_time_days: 4, motif: 'Délai constaté' });
+  assert.match(aucun.content[0].text, /introuvable/);
+  // Les contacts non fournisseurs ne sont même pas candidats à la recherche par nom.
+  const client = await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { nom: 'Kundtjänst', lead_time_days: 4, motif: 'Délai constaté' });
+  assert.match(client.content[0].text, /Fournisseur introuvable/);
+});
+
+test('fournisseur (Supply F2, sonde C) : sans finance, ancienne et nouvelle notes rendues sans montant ; avec la finance, telles quelles', async () => {
+  const w = mondeProd('Franco 2 000 kr, minimum 1 000 kr');
+  const r = await appel(w, acteur(w.m, SANS), 'fournisseur_preparer_modification', { nom: 'gekas', notes: 'Livraison le mardi, port 450 kr', motif: 'Note de livraison' });
+  assert.equal(r.isError, false, r.content[0].text);
+  const texte = JSON.stringify(r.structuredContent) + r.content.map(c => c.text).join('');
+  assert.ok(!/2 000 kr|1 000 kr|450 kr/.test(texte), texte.slice(0, 400));
+  assert.match(r.structuredContent.donnees.avant.notes, /^Franco .+, minimum .+$/, 'le texte reste, seuls les montants sont masqués');
+  const f = await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { nom: 'gekas', notes: 'Livraison le mardi, port 450 kr', motif: 'Note de livraison' });
+  assert.equal(f.structuredContent.donnees.avant.notes, 'Franco 2 000 kr, minimum 1 000 kr');
+  assert.equal(f.structuredContent.donnees.apres.notes, 'Livraison le mardi, port 450 kr');
 });
 
 test('fournisseur : liste blanche, type vérifié, PUT avec les seuls champs changés, résultat sans valeur', async () => {

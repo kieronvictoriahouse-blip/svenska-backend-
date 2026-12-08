@@ -428,6 +428,7 @@ test('point 3 (contre-audit Conversion) : réglages et voyages préparés AVEC l
   ];
   const ecritures = [];
   const pont = { async appeler(_h, a) {
+    if (a.chemin === '/api/supply/transport') return { statut: 200, json: { entrant: { tournees: [{ du: hier, magasins: ['GEKAS'] }, { du: avantHier, magasins: ['Willys'] }] } } };
     ecritures.push(a);
     // Une écriture refusée par Supply avec la valeur dans son message : le détail d'erreur ne doit pas la porter.
     if (a.corps?.cle === 'tresorerie.dettes_fournisseurs') return { statut: 400, json: { error: 'dettes 7531,19 € au-dessus du plafond 9876,54 €' } };

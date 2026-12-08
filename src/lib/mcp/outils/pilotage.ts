@@ -4,13 +4,15 @@ import { POST as routeParametres } from '@/app/api/supply/parametres/route';
 import { BOUTIQUE_DEFAUT } from '@/lib/boutique';
 import { DRAPEAUX } from '@/lib/conversion/drapeaux';
 import { CODES_INTERRUPTEUR, DECISIONS_ACTIVABLES, MOTIF_MIN, cleTechnique } from '@/lib/conversion/interrupteurs';
+import { GET as routeTransport } from '@/app/api/supply/transport/route';
+import { choisirFournisseurs } from '@/lib/supply/fournisseurs/nom';
 import { validerParametre } from '@/lib/supply/parametres';
 import { declarerTypeAction, preparerAction } from '../actions';
 import { canonique, empreinte } from '../crypto';
 import { S, type Schema } from '../schema';
 import type { Outil } from '../types';
 import { ErreurOutil } from '../types';
-import { jourParis, lu, voirFinance } from './communs';
+import { jourParis, lu, texteSansFinance, viaRoute, voirFinance } from './communs';
 
 /* ═══════════════════════════════════════════════════════════════════
    Pilotage du back-office depuis l'assistant (point 3 du titulaire, 8/12)
@@ -216,9 +218,9 @@ export const outilsPilotage: Outil[] = [
     domaine: 'finance',
     niveau: 3,
     lectureSeule: false,
-    description: 'Prépare l’ajout, la modification ou le retrait d’un voyage passé dans transport.voyages (Supply) : type professionnel, personnel ou mixte, transport véhicule ou colis, part professionnelle (mixte seulement, entre 0 et 1 ; absente = coût du trajet « manquant », jamais supposé). Les autres voyages sont conservés tels quels. Relu à la confirmation. Portée finance requise.',
+    description: 'Prépare l’ajout, la modification ou le retrait d’un voyage dans transport.voyages (Supply) : type professionnel, personnel ou mixte, transport véhicule ou colis, part professionnelle (mixte seulement, entre 0 et 1 ; absente = coût du trajet « manquant », jamais supposé). Le voyage se rattache à une TOURNÉE par sa date de début (date du premier bon d’achat de la tournée, champ « du » des tournées de finance_transport), pas au jour du trajet : une date qui n’ouvre aucune tournée connue est refusée, avec la liste des dates possibles. Les autres voyages sont conservés tels quels. Relu à la confirmation. Portée finance requise.',
     entree: S.objet({
-      jour: S.date('Jour du voyage (passé)'),
+      jour: S.date('Date de début de la tournée (champ « du » des tournées de la lecture transport), pas le jour du trajet'),
       retirer: S.booleen('Retirer ce voyage', false),
       type: S.choix('Type de voyage', ['professionnel', 'personnel', 'mixte']),
       transport: S.choix('Transport', ['vehicule', 'colis']),
@@ -234,6 +236,17 @@ export const outilsPilotage: Outil[] = [
       if (!voyage && !existe) throw new ErreurOutil(`Aucun voyage enregistré le ${a.jour} : rien à retirer.`, 'introuvable');
       const v = validerParametre(VOYAGES, fusionVoyages(courant, a.jour, voyage), jourParis(ctx.maintenant));
       if (!v.ok) throw new ErreurOutil(`Voyage refusé par Supply : ${v.erreur}`);
+      // Supply F3 : lireTransport rattache un voyage à la tournée par sa date de DÉBUT (premier bon d'achat). Un jour
+      // de trajet qui n'ouvre aucune tournée serait enregistré sans jamais apparaître. Retirer reste permis pour toute clé.
+      if (voyage) {
+        const t = await viaRoute(ctx, routeTransport, { chemin: '/api/supply/transport' });
+        const tournees = Array.isArray(t?.entrant?.tournees) ? (t.entrant.tournees as Array<{ du?: string; magasins?: string[] }>) : null;
+        if (!tournees) throw new ErreurOutil('Tournées illisibles (lecture transport) : rien à préparer.', 'indisponible');
+        if (!tournees.some(x => x.du === a.jour)) {
+          const dates = tournees.slice(0, 12).map(x => `${x.du} (${(x.magasins || []).join(', ').slice(0, 60) || '—'})`).join(' ; ');
+          throw new ErreurOutil(`Aucune tournée ne commence le ${a.jour} : un voyage se rattache à la date de début de tournée (premier bon d’achat), pas au jour du trajet. Dates possibles : ${dates || 'aucune tournée enregistrée'}.`, 'introuvable');
+        }
+      }
       const r = await preparerAction(ctx, {
         type: 'logistique.voyage', params: { jour: a.jour, voyage },
         resume: voyage ? `Voyage du ${a.jour} : ${voyage.type}, ${voyage.transport}${a.part_pro != null ? `, part professionnelle ${a.part_pro}` : ''}${existe ? ' (remplace l’existant)' : ''}` : `Voyage du ${a.jour} retiré`,
@@ -277,8 +290,9 @@ export const outilsPilotage: Outil[] = [
       if (a.fournisseur_id) {
         f = lu(await ctx.db.from('contacts').select(colonnes).eq('id', a.fournisseur_id).maybeSingle(), 'fournisseur');
       } else if (a.nom) {
-        const motif = String(a.nom).replace(/[%_,()]/g, '').trim();
-        const fs = (lu(await ctx.db.from('contacts').select(colonnes).eq('type', 'supplier').ilike('company', `${motif}%`).limit(5), 'fournisseurs') as any[]) || [];
+        // Comparaison sans accents ni casse (« Gekås » trouve « GEKAS »), comme les autres outils achats (point 5, Supply F1).
+        const tous = (lu(await ctx.db.from('contacts').select(colonnes).eq('type', 'supplier').limit(500), 'fournisseurs') as any[]) || [];
+        const fs = choisirFournisseurs(tous, a.nom);
         if (fs.length > 1) throw new ErreurOutil(`Plusieurs fournisseurs correspondent : ${fs.map(x => x.company).join(', ')}. Préciser le nom ou l’identifiant.`);
         f = fs[0];
       } else throw new ErreurOutil('fournisseur_id ou nom requis.');
@@ -294,7 +308,10 @@ export const outilsPilotage: Outil[] = [
         consequences: ['Enregistré par la route du back-office (Contacts). Aucun envoi au fournisseur, aucune suppression.', 'Refusé à la confirmation si la fiche a changé depuis cette préparation.', String(a.motif).slice(0, 200)],
         versionObjet: String(f.updated_at ?? ''),
       });
-      return { donnees: { ...r, fournisseur: f.company, avant: Object.fromEntries(changes.map(k => [k, f[k] ?? null])), apres: retenus }, statut_donnees: 'reel', sources: ['public.contacts', 'mcp.actions'] };
+      // Sans la finance, les textes (notes…) passent par le masque : « franco 2 000 kr » ne sort pas indirectement (Supply F2).
+      const lisible = (v: unknown) => (!fin && typeof v === 'string' ? texteSansFinance(v) : v);
+      const vue = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, lisible(v)]));
+      return { donnees: { ...r, fournisseur: f.company, avant: vue(Object.fromEntries(changes.map(k => [k, f[k] ?? null]))), apres: vue(retenus) }, statut_donnees: 'reel', sources: ['public.contacts', 'mcp.actions'] };
     },
   },
   {
