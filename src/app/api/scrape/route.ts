@@ -4,7 +4,7 @@ import { adressePubliqueEcrite, lirePagePublique, motifAdresse, resoudreDns } fr
 import { boutiqueDeRequete } from '@/lib/boutique';
 import { demander } from '@/lib/ia';
 import {
-  blocsJsonLd, demandeImport, ficheDepuisSortie, lignesJsonLd, messageRefus, prixJsonLd, produitsJsonLd, texteDePage,
+  AVERTISSEMENT_GROS_BLOC, blocsJsonLd, demandeImport, ficheDepuisSortie, lignesJsonLd, messageRefus, prixJsonLd, produitsJsonLd, texteDePage,
 } from '@/lib/import/fiche';
 import { supabaseAdmin } from '@/lib/supabase';
 
@@ -156,6 +156,9 @@ export async function POST(req: NextRequest) {
     ia: {
       modele: r.modele, cout_usd: r.cout_usd, depuis_cache: r.depuis_cache, usage_id: r.usage_id,
       lignes_retirees: donnees.retirees + page.retirees,
+      // Un bloc de plus de 40 % marqué « avis », sans le titre de la fiche, est
+      // parti en entier : si la fiche sort vide, l'admin sait pourquoi.
+      avertissement: page.grosBlocAvisRetire ? AVERTISSEMENT_GROS_BLOC : null,
     },
   });
 }

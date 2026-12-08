@@ -162,6 +162,10 @@ export function lignesSures(brut: string, max = TEXTE_MAX): { texte: string; ret
    « review » suit un « p ») ; « shopreview » en est un, nommé à part. « rating »
    compte en début de mot (star-rating), pas dans « decorating ». */
 const ATTR_AVIS = /(?:\bitemprop\s*=\s*["']?[^"'>]*\b(?:review|reviews|reviewBody|author|comment)\b|\b(?:class|id|data-[\w-]+)\s*=\s*(?:"[^"]*|'[^']*|[^\s>]*)(?:(?<!p)review|shopreview|(?<![a-z])rating|recension|omd[öo]me|betyg|avis|testimonial|kommentar|comment))/i;
+/* camelCase (starRating, averageRating) : sensible à la casse, sinon le « r »
+   de « star » empêche la borne de « rating » ; « decoratingTips » ne compte pas. */
+const ATTR_AVIS_CAMEL = /\b(?:[Cc]lass|[Ii]d|[Dd]ata-[\w-]+)\s*=\s*(?:"[^"]*|'[^']*|[^\s>]*)[a-z]Rating/;
+const estAttrAvis = (attrs: string) => ATTR_AVIS.test(attrs) || ATTR_AVIS_CAMEL.test(attrs);
 const BALISES_VIDES = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 
 /* Conteneurs jamais retirés en bloc (une classe « has-reviews » sur body ne vide pas la page). */
@@ -171,19 +175,23 @@ const CONTENEURS = new Set(['html', 'body', 'main', 'form']);
  * Retire du HTML chaque élément d'avis, avec tout son contenu (imbrication
  * suivie). Un élément jamais fermé emporte la fin de la page : sens sûr.
  * Seul le conteneur de la fiche est gardé (on cherche les avis dedans) :
- * plus de 40 % de la page ET porteur du titre <h1>. Un gros bloc d'avis
- * sans <h1> (40 avis, noms dans des <span class="name">) part en entier
- * (contre-audit Conversion du 8/12).
+ * plus de 40 % de la page ET porteur du PREMIER <h1> de la page, le titre
+ * de la fiche. Un gros bloc d'avis sans ce titre part en entier, même s'il a
+ * son propre <h1>Omdömen</h1> (contre-audits Conversion du 8/12).
+ * `grosBlocRetire` signale qu'un bloc de plus de 40 % est parti : la fiche
+ * était peut-être dedans, l'admin en est averti.
  */
-export function retirerAvis(html: string): string {
+export function retirerAvisDetail(html: string): { html: string; grosBlocRetire: boolean } {
   const source = String(html || '');
+  const premierH1 = source.search(/<h1\b/i);
   const ouverture = /<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*)>/g;
   let sortie = '';
   let reprise = 0;
+  let grosBlocRetire = false;
   let m: RegExpExecArray | null;
   while ((m = ouverture.exec(source)) !== null) {
     const nom = m[1].toLowerCase();
-    if (!ATTR_AVIS.test(m[2]) || BALISES_VIDES.has(nom) || CONTENEURS.has(nom) || /\/\s*$/.test(m[2])) continue;
+    if (!estAttrAvis(m[2]) || BALISES_VIDES.has(nom) || CONTENEURS.has(nom) || /\/\s*$/.test(m[2])) continue;
     const meme = new RegExp(`<(/?)${nom}\\b[^>]*>`, 'gi');
     meme.lastIndex = ouverture.lastIndex;
     let profondeur = 1;
@@ -193,17 +201,27 @@ export function retirerAvis(html: string): string {
       if (n[1]) { if (--profondeur === 0) { fin = meme.lastIndex; break; } }
       else if (!/\/\s*>$/.test(n[0])) profondeur++;
     }
+    const gros = (fin < 0 ? source.length : fin) - m.index > source.length * 0.4;
     if (fin < 0) fin = source.length; // jamais fermé : la fin part
-    else if (fin - m.index > source.length * 0.4 && /<h1\b/i.test(source.slice(m.index, fin))) continue; // conteneur de la fiche : on cherche dedans
+    else if (gros && premierH1 >= m.index && premierH1 < fin) continue; // conteneur de la fiche : on cherche dedans
+    if (gros) grosBlocRetire = true;
     sortie += source.slice(reprise, m.index) + '\n';
     reprise = fin;
     ouverture.lastIndex = fin;
   }
-  return sortie + source.slice(reprise);
+  return { html: sortie + source.slice(reprise), grosBlocRetire };
 }
 
+export function retirerAvis(html: string): string {
+  return retirerAvisDetail(html).html;
+}
+
+/** Affiché sous l'analyse quand un bloc de plus de 40 % marqué « avis » est parti en entier. */
+export const AVERTISSEMENT_GROS_BLOC =
+  'Un grand bloc marqué « avis » a été retiré de la page. Si la fiche est vide ou incomplète, la page range peut-être la fiche dans ce bloc : complétez-la à la main.';
+
 /** Texte lisible d'une page HTML : sans script, style, avis, navigation ni pied de page ; un bloc par ligne. */
-export function texteDePage(html: string, max = TEXTE_MAX): { texte: string; retirees: number } {
+export function texteDePage(html: string, max = TEXTE_MAX): { texte: string; retirees: number; grosBlocAvisRetire: boolean } {
   const sansCode = String(html || '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '\n')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '\n')
@@ -211,14 +229,15 @@ export function texteDePage(html: string, max = TEXTE_MAX): { texte: string; ret
     .replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, '\n')
     .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ');
-  const brut = retirerAvis(sansCode)
+  const avis = retirerAvisDetail(sansCode);
+  const brut = avis.html
     .replace(/<(footer|nav)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:td|th)\s*>/gi, ' | ')
     .replace(/<(?:td|th)\b[^>]*>/gi, ' ')
     .replace(/<\/?(?:p|div|li|ul|ol|dl|dt|dd|tr|table|thead|tbody|tfoot|caption|h[1-6]|section|article|header|main|aside|figure|figcaption|blockquote|details|summary|label|option|form|fieldset|legend|address|pre|hr)\b[^>]*>/gi, '\n')
     .replace(/<[^>]*>/g, ' ');
-  return lignesSures(decoderEntites(brut), max);
+  return { ...lignesSures(decoderEntites(brut), max), grosBlocAvisRetire: avis.grosBlocRetire };
 }
 
 /* ─── Données structurées (JSON-LD) ──────────────────────────── */

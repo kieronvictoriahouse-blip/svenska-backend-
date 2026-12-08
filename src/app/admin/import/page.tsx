@@ -29,7 +29,7 @@ export default function ImportPage() {
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
   // Coût et modèle de l'analyse (passerelle IA commune, plafond mensuel).
-  const [ia, setIa] = useState<{ modele: string; cout_usd: number; depuis_cache: boolean } | null>(null);
+  const [ia, setIa] = useState<{ modele: string; cout_usd: number; depuis_cache: boolean; avertissement?: string | null } | null>(null);
   const mobile = useIsMobile();
 
   function showToast(msg: string) { setToast(msg); setTimeout(() => setToast(''), 3500); }
@@ -458,6 +458,9 @@ export default function ImportPage() {
                         ? 'Analyse relue du cache : sans coût.'
                         : `Analyse IA : ${Number(ia.cout_usd).toLocaleString('fr-FR', { maximumFractionDigits: 4 })} $ (${ia.modele}), comptée dans le plafond IA du mois.`}
                     </div>
+                  )}
+                  {ia?.avertissement && (
+                    <div className="im-hint" role="note" style={{ color: 'var(--warning, #b45309)' }}>{ia.avertissement}</div>
                   )}
                 </div>
               </div>

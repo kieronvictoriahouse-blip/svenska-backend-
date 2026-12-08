@@ -1,4 +1,4 @@
-import { lirePublique, resoudreDns } from './import/adresse';
+import { adressePubliqueEcrite, lirePublique, resoudreDns } from './import/adresse';
 import { supabaseAdmin } from './supabase';
 
 const BUCKET       = process.env.NEXT_PUBLIC_SUPABASE_STORAGE_BUCKET || 'svenska-media';
@@ -10,10 +10,25 @@ const EXT_BY_MIME: Record<string, string> = {
   'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif',
 };
 
-/** True si l'URL pointe déjà sur notre propre Supabase Storage (rien à rapatrier). */
+/**
+ * True si l'URL pointe déjà sur un stockage Supabase public (rien à rapatrier) :
+ * notre projet, ou un autre projet Supabase en https sur *.supabase.co.
+ * Avant, toute adresse contenant « /storage/v1/object/public/ » passait, même
+ * http://10.0.0.5/storage/v1/object/public/x.jpg, enregistrée telle quelle en
+ * image_url (contre-audit Conversion du 8/12, point 5). Le 8/12, les 90 produits
+ * actifs ont tous leur image sur notre projet.
+ */
 export function isSelfHosted(url: string): boolean {
   if (!url || !SUPABASE_URL) return false;
-  return url.startsWith(SUPABASE_URL) || url.includes('/storage/v1/object/public/');
+  let u: URL;
+  try { u = new URL(url); } catch { return false; }
+  // Même origine que notre projet (un simple startsWith laissait passer
+  // https://<projet>.supabase.co.exemple.com/…).
+  try { if (u.origin === new URL(SUPABASE_URL).origin) return true; } catch { /* SUPABASE_URL illisible */ }
+  return u.protocol === 'https:'
+    && /^[a-z0-9-]+\.supabase\.co$/i.test(u.hostname)
+    && u.pathname.startsWith('/storage/v1/object/public/')
+    && adressePubliqueEcrite(url);
 }
 
 /**

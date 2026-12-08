@@ -397,6 +397,63 @@ test('lecture bornée : flux coupé à octetsMax, signalé tronqué ; jamais lu 
   assert.equal(A.PAGE_OCTETS_MAX, 5 * 1024 * 1024);
 });
 
+test('restes 34f48aa (1) : seul le bloc porteur du PREMIER <h1> est fouillé ; un bloc d’avis avec son propre <h1> part en entier', () => {
+  const avis = Array.from({ length: 40 }, (_, i) => `<div class="item"><span class="name">Kund${i} Berg</span><p>Gott ${i}</p></div>`).join('');
+  const page = `<h1>Kexchoklad</h1><p>Rån med choklad, 60 g</p><section class="reviews"><h1>Omdömen</h1>${avis}</section><p>Förvaring: torrt</p>`;
+  const r = F.texteDePage(page);
+  assert.ok(!/Kund\d+/.test(r.texte) && !r.texte.includes('Omdömen'), r.texte);
+  assert.ok(r.texte.includes('Rån med choklad, 60 g') && r.texte.includes('Förvaring: torrt'), r.texte);
+  assert.equal(r.grosBlocAvisRetire, true);
+  // Le conteneur de la fiche porte le premier <h1> : gardé, fouillé, pas d'avertissement.
+  const fiche = F.texteDePage(`<div class="product with-reviews"><h1>Daim</h1><p>Mjölkchoklad med knäck</p><div class="review">Olle: gott</div></div>`);
+  assert.ok(fiche.texte.includes('Mjölkchoklad med knäck') && !fiche.texte.includes('Olle'), fiche.texte);
+  assert.equal(fiche.grosBlocAvisRetire, false);
+});
+
+test('restes 34f48aa (2) : conteneur « with-reviews » sans le titre (dans <header>) → retiré, et l’admin est averti', () => {
+  const corps = 'Mjölkchoklad med knäck. '.repeat(40);
+  const page = `<header><h1>Daim</h1></header><div class="product with-reviews"><p>${corps}</p></div>`;
+  const r = F.texteDePage(page);
+  assert.ok(!r.texte.includes('Mjölkchoklad'), 'sens sûr : le bloc marqué avis part');
+  assert.equal(r.grosBlocAvisRetire, true);
+  const normale = `<h1>Bubs</h1><p>${'Skumgodis 90 g, sur och söt. '.repeat(10)}</p><div class="review">Sara: bra</div>`;
+  assert.equal(F.texteDePage(normale).grosBlocAvisRetire, false, 'petit bloc : pas d’avertissement');
+  assert.match(F.AVERTISSEMENT_GROS_BLOC, /bloc marqué « avis »/);
+  const route = fs.readFileSync(path.join(racine, 'src/app/api/scrape/route.ts'), 'utf8');
+  assert.match(route, /avertissement: page\.grosBlocAvisRetire \? AVERTISSEMENT_GROS_BLOC : null/);
+  const ecran = fs.readFileSync(path.join(racine, 'src/app/admin/import/page.tsx'), 'utf8');
+  assert.match(ecran, /ia\?\.avertissement &&/);
+});
+
+test('restes 34f48aa (3) : classes camelCase starRating / averageRating retirées ; decoratingTips gardé', () => {
+  const r = F.texteDePage('<h1>Plopp</h1><p>Mjölkchoklad 40 g</p><div class="starRating">Nils: 5</div><span id="averageRating">Eva: 4,8</span><div data-widget="userRating">Ola: 3</div><div class="decoratingTips">Tips: kyl ner</div><div class="ratingList">Per: 2</div>');
+  for (const nom of ['Nils', 'Eva', 'Ola', 'Per']) assert.ok(!r.texte.includes(nom), nom);
+  assert.ok(r.texte.includes('Mjölkchoklad 40 g') && r.texte.includes('Tips: kyl ner'), r.texte);
+});
+
+test('restes 34f48aa (5) : isSelfHosted — notre origine ou un stockage public https sur *.supabase.co, rien d’autre', () => {
+  const avant = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projet.supabase.co';
+  try {
+    const { isSelfHosted } = chargerTs('src/lib/rehost-image.ts', { './supabase': { supabaseAdmin: {} } });
+    assert.equal(isSelfHosted('https://projet.supabase.co/storage/v1/object/public/svenska-media/a.jpg'), true);
+    assert.equal(isSelfHosted('https://autre.supabase.co/storage/v1/object/public/b/x.jpg'), true);
+    for (const u of [
+      'http://10.0.0.5/storage/v1/object/public/x.jpg',
+      'https://10.0.0.5/storage/v1/object/public/x.jpg',
+      'http://autre.supabase.co/storage/v1/object/public/x.jpg',
+      'https://projet.supabase.co.exemple.com/storage/v1/object/public/x.jpg',
+      'https://exemple.com/storage/v1/object/public/x.jpg',
+      'https://autre.supabase.co/rest/v1/produits',
+      'https://moi@autre.supabase.co/storage/v1/object/public/x.jpg',
+      'https://autre.supabase.co:8443/storage/v1/object/public/x.jpg',
+      'pas une adresse', '',
+    ]) assert.equal(isSelfHosted(u), false, u);
+  } finally {
+    if (avant === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL; else process.env.NEXT_PUBLIC_SUPABASE_URL = avant;
+  }
+});
+
 test('rehostImage : plus de fetch direct ; adresse publique résolue, redirections contrôlées, 8 Mo au plus', () => {
   const src = fs.readFileSync(path.join(racine, 'src/lib/rehost-image.ts'), 'utf8');
   assert.ok(/lirePublique\(new URL\(srcUrl\)/.test(src));
