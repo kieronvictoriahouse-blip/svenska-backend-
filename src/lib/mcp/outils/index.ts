@@ -15,6 +15,7 @@ import { outilsMarche } from './marche';
 import { outilsMarketing } from './marketing';
 import { outilsMemoire } from './memoire';
 import { outilsOffresContenu } from './offres-contenu';
+import { outilsPilotage } from './pilotage';
 import { outilsServiceClient } from './service-client';
 import { outilsSocial } from './social';
 import { outilsStocks } from './stocks';
@@ -26,7 +27,7 @@ import { outilsStocks } from './stocks';
 
 export const OUTILS: readonly Outil[] = [
   ...outilsDirection, ...outilsCommandes, ...outilsServiceClient, ...outilsCatalogue, ...outilsOffresContenu, ...outilsStocks, ...outilsAchats, ...outilsApprovisionnement,
-  ...outilsFinance, ...outilsCroissance, ...outilsMarketing, ...outilsMarche, ...outilsConversion, ...outilsInfra, ...outilsActions, ...outilsAgent, ...outilsMemoire, ...outilsSocial,
+  ...outilsFinance, ...outilsCroissance, ...outilsMarketing, ...outilsMarche, ...outilsConversion, ...outilsInfra, ...outilsActions, ...outilsAgent, ...outilsMemoire, ...outilsSocial, ...outilsPilotage,
 ];
 
 export function verifierRegistre(outils: readonly Outil[] = OUTILS): string[] {

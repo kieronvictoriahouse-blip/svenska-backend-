@@ -86,6 +86,7 @@ test('routes importées par le MCP : liste et méthodes figées', () => {
     'GET supply/transport',
     'PATCH growth/redaction/[id]',
     'PATCH growth/redaction/[id]',
+    'POST admin/conversion-drapeaux',   // point 3 (8/12) : interrupteur commercial, double clé entière
     'POST email',
     'POST growth/actions/[id]',
     'POST inbox/send',
@@ -96,6 +97,8 @@ test('routes importées par le MCP : liste et méthodes figées', () => {
     'POST stock/movement',
     'POST supply/achats',
     'POST supply/opportunites',
+    'POST supply/parametres',           // point 3 (8/12) : réglages Supply, liste fermée, portée finance
+    'PUT contacts/[id]',                // point 3 (8/12) : fiche fournisseur, liste blanche de champs
     'PUT marketing',
     'PUT products/[id]',
     'PUT products/[id]',
@@ -133,7 +136,7 @@ test('une route d’écriture n’est appelée que dans l’exécuteur d’une a
       ecritures++;
     }
   }
-  assert.equal(ecritures, 15);
+  assert.equal(ecritures, 18);
 });
 
 test('anomalies Supply : jamais la colonne preuve, jamais de lignes bancaires brutes', () => {

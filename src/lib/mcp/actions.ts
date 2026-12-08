@@ -37,6 +37,9 @@ export type TypeAction = {
    *  confirmation (état, version, contenu, date, stocks, garde-fous) et qui ne dépensent rien, n'envoient
    *  rien à un client et ne publient rien. Absent = courte (actions.validite_minutes) : actions sensibles. */
   validite?: 'courte' | 'longue';
+  /** Action sur un réglage financier (pilotage du 8/12) : préparée et confirmée seulement avec la portée finance ;
+   *  un lecteur sans elle n'en voit que le titre (ses valeurs ne sont pas toutes des montants que le masque reconnaît). */
+  finance?: boolean;
   executeur: Executeur;
 };
 
@@ -79,6 +82,7 @@ export async function preparerAction(ctx: ContexteOutil, p: Preparation) {
   const t = typeAction(p.type);
   if (!t) throw new ErreurOutil('Type d’action inconnu : ' + p.type);
   if (ctx.acteur.niveau < t.niveau) throw new ErreurOutil(`Préparer « ${t.titre} » demande le niveau ${t.niveau}.`, 'refuse');
+  if (t.finance && !ctx.acteur.domaines.has('finance')) throw new ErreurOutil(`Préparer « ${t.titre} » demande la portée finance.`, 'refuse');
   // Clé d'idempotence PAR PERSONNE (jamais par assistant) : la même clé, d'où qu'elle vienne, rend la même action.
   // La présentation est filtrée selon la portée du LECTEUR (contre-audit Supply I1/I2), jamais celle du préparateur.
   // Une action de même clé expirée, annulée ou échouée ne bloque pas une nouvelle préparation (sinon : coincé jusqu'au
@@ -193,8 +197,11 @@ export function backOfficeSeulement(a?: Pick<Action, 'params'> | null): boolean 
    toute lecture (reprise, liste, détail, confirmation) passe par le même filtre qu'une réponse neuve :
    montants et taux financiers masqués dans les textes, clés financières retirées du résultat (en
    profondeur), textes du résultat masqués aussi. Rien d'autre ne change : mêmes outils, mêmes droits. */
-export function vueLecteur(acteur: Pick<Acteur, 'domaines'>, a: Pick<Action, 'resume' | 'consequences' | 'resultat' | 'erreur'>) {
+export function vueLecteur(acteur: Pick<Acteur, 'domaines'>, a: Pick<Action, 'resume' | 'consequences' | 'resultat' | 'erreur'> & { type?: string }) {
   if (acteur.domaines.has('finance')) return { resume: a.resume, consequences: a.consequences, resultat: a.resultat ?? null, erreur: a.erreur ?? null };
+  // Type financier : rien que le titre, ni valeurs, ni conséquences, ni résultat, ni texte d'erreur.
+  const t = a.type ? typeAction(a.type) : undefined;
+  if (t?.finance) return { resume: `${t.titre} (détail visible avec la portée finance)`, consequences: [], resultat: null, erreur: a.erreur ? 'échec (détail visible avec la portée finance)' : null };
   const profond = (v: unknown, n = 0): unknown =>
     typeof v === 'string' ? texteSansFinance(v)
     : n > 12 || v === null || typeof v !== 'object' ? v
@@ -256,6 +263,7 @@ export async function confirmerAction(p: {
   if (p.reglages[`actions.${a.type}.active`] === false) return { ok: false, raison: 'Ce type d’action est désactivé', code: 'coupee' };
   if (p.par.userId !== a.user_id) return { ok: false, raison: 'Seule la personne qui a préparé l’action peut la confirmer', code: 'refuse' };
   if (p.par.niveau < t.niveau) return { ok: false, raison: `Niveau ${t.niveau} requis pour confirmer`, code: 'refuse' };
+  if (t.finance && !p.par.domaines.has('finance')) return { ok: false, raison: 'Portée finance requise pour confirmer cette action', code: 'refuse' };
   if (p.canal === 'conversation' && !conversationAutorisee(p.reglages, t, a)) return { ok: false, raison: 'Confirmation dans la conversation non autorisée pour cette action : confirmer depuis le back-office', code: 'refuse' };
 
   const prise = await p.magasin.prendreAction(a.id, p.empreinte, p.par.userId, p.canal);

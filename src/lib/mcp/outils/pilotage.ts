@@ -1,0 +1,335 @@
+import { POST as routeDrapeaux } from '@/app/api/admin/conversion-drapeaux/route';
+import { PUT as routeContact } from '@/app/api/contacts/[id]/route';
+import { POST as routeParametres } from '@/app/api/supply/parametres/route';
+import { BOUTIQUE_DEFAUT } from '@/lib/boutique';
+import { DRAPEAUX } from '@/lib/conversion/drapeaux';
+import { CODES_INTERRUPTEUR, DECISIONS_ACTIVABLES, MOTIF_MIN, cleTechnique } from '@/lib/conversion/interrupteurs';
+import { validerParametre } from '@/lib/supply/parametres';
+import { declarerTypeAction, preparerAction } from '../actions';
+import { canonique, empreinte } from '../crypto';
+import { S, type Schema } from '../schema';
+import type { Outil } from '../types';
+import { ErreurOutil } from '../types';
+import { jourParis, lu, voirFinance } from './communs';
+
+/* ═══════════════════════════════════════════════════════════════════
+   Pilotage du back-office depuis l'assistant (point 3 du titulaire, 8/12)
+
+   Aucune logique métier ici : chaque écriture passe par une route
+   EXISTANTE du back-office, qui garde sa propre validation, et toujours
+   en deux temps (préparer → confirmer). La valeur courante est relue à la
+   confirmation : si elle a changé depuis la préparation, rien n'est écrit.
+     - réglages Supply (POST /api/supply/parametres, liste fermée et
+       validerParametre de Supply) : trésorerie, emballages, moteurs,
+       logistique, rentabilité, objectifs. Portée finance obligatoire.
+     - voyages (transport.voyages) : un jour ajouté, modifié ou retiré ;
+       l'objet entier est relu puis renvoyé (la route le remplace).
+     - fournisseurs (PUT /api/contacts/[id]) : liste blanche de champs,
+       type « supplier » vérifié, minimum de commande et franco réservés
+       à la portée finance (exigences Conversion du 8/12).
+     - interrupteurs commerciaux (POST /api/admin/conversion-drapeaux) :
+       la double clé reste entière (décision GO + clé technique).
+   Rien n'est supprimé, rien n'est envoyé à un fournisseur ni à un client.
+   ═══════════════════════════════════════════════════════════════════ */
+
+/** Réglages Supply modifiables depuis l'assistant (sous-ensemble fermé de validerParametre, listé par Supply le 8/12).
+ *  transport.voyages a son propre outil (lecture, fusion, renvoi de l'objet entier). */
+export const CLES_PARAMETRES = [
+  'tresorerie.banque_releve', 'tresorerie.dettes_fournisseurs', 'tresorerie.reserve_eur', 'tresorerie.cout_envoi_commande_eur',
+  'cotisations.urssaf_payees', 'fiscal.franchise_tva', 'compta.comptes',
+  'achats.repartition', 'achats.minimum_tournee_eur',
+  'economie.couts_par_commande', 'economie.hypotheses', 'economie.comptes_emballages',
+  'conversion.garde_fou_rentabilite', 'transport.parametres', 'direction.paliers_eur',
+] as const;
+
+const VOYAGES = 'transport.voyages';
+const TAILLE_JSON = 8_000;
+
+type Lecteur = any;
+const versionDe = (v: unknown) => (v === undefined ? 'absent' : 'v:' + empreinte(canonique(v)).slice(0, 32));
+
+/** Valeur enregistrée d'un réglage Supply (undefined : jamais saisi). Lecture directe de la table, comme le moteur. */
+async function lireParametre(db: Lecteur, cle: string): Promise<unknown> {
+  const r = await db.schema('supply').from('parametres').select('valeur').eq('boutique_id', BOUTIQUE_DEFAUT).eq('cle', cle).maybeSingle();
+  if (r?.error) throw new Error('lecture du réglage impossible');
+  return r?.data ? r.data.valeur : undefined;
+}
+
+/** Écriture par la route Supply ; jamais de message brut de la base dans le retour. */
+async function ecrireParametre(pont: any, cle: string, valeur: unknown) {
+  const r = await pont.appeler(routeParametres, { methode: 'POST', chemin: '/api/supply/parametres', corps: { cle, valeur } });
+  if (r.statut === 400) throw new Error(('refusé par Supply : ' + String(r.json?.error || 'valeur invalide')).slice(0, 200));
+  if (r.statut !== 200 || r.json?.ok !== true) throw new Error(`écriture refusée (${r.statut})`);
+}
+
+function lireJson(texte: string): unknown {
+  try { return JSON.parse(texte); } catch { throw new ErreurOutil('valeur_json : JSON invalide.'); }
+}
+
+declarerTypeAction({
+  type: 'supply.parametre',
+  niveau: 3,
+  titre: 'Modifier un réglage Supply (trésorerie, coûts, moteurs, objectifs)',
+  conversationPossible: true,
+  finance: true,
+  async executeur({ pont, action, db }) {
+    const p = action.params as { cle: string; valeur: unknown };
+    if (!(CLES_PARAMETRES as readonly string[]).includes(p.cle)) throw new Error('réglage hors liste');
+    if (versionDe(await lireParametre(db, p.cle)) !== action.version_objet) throw new Error('le réglage a changé depuis la préparation : rien écrit, préparer de nouveau');
+    await ecrireParametre(pont, p.cle, p.valeur);
+    return { cle: p.cle, enregistre: true };
+  },
+});
+
+declarerTypeAction({
+  type: 'logistique.voyage',
+  niveau: 3,
+  titre: 'Qualifier un voyage d’approvisionnement (type, transport, part professionnelle)',
+  conversationPossible: true,
+  finance: true,
+  async executeur({ pont, action, db }) {
+    const p = action.params as { jour: string; voyage: Record<string, unknown> | null };
+    const courant = await lireParametre(db, VOYAGES);
+    if (versionDe(courant) !== action.version_objet) throw new Error('les voyages ont changé depuis la préparation : rien écrit, préparer de nouveau');
+    await ecrireParametre(pont, VOYAGES, fusionVoyages(courant, p.jour, p.voyage));
+    return { jour: p.jour, retire: p.voyage === null, enregistre: true };
+  },
+});
+
+/** Objet entier des voyages avec ce jour ajouté, remplacé ou retiré (la route remplace l'objet). */
+export function fusionVoyages(courant: unknown, jour: string, voyage: Record<string, unknown> | null): Record<string, unknown> {
+  const base = courant && typeof courant === 'object' && !Array.isArray(courant) ? { ...(courant as Record<string, unknown>) } : {};
+  if (voyage === null) delete base[jour];
+  else base[jour] = voyage;
+  return base;
+}
+
+/* Fournisseurs : liste blanche (Conversion 8/12) ; jamais id, type, email, is_active, created_at, lang, ni consentement. */
+const CHAMPS_FOURNISSEUR = ['company', 'website', 'city', 'country', 'lead_time_days', 'notes', 'min_order_sek', 'free_shipping_sek'] as const;
+const CHAMPS_FOURNISSEUR_FINANCE = ['min_order_sek', 'free_shipping_sek'];
+type ChampsFournisseur = Partial<Record<(typeof CHAMPS_FOURNISSEUR)[number], unknown>>;
+
+declarerTypeAction({
+  type: 'fournisseur.parametres',
+  niveau: 3,
+  titre: 'Modifier la fiche d’un fournisseur (délai, minimum, franco, notes…)',
+  conversationPossible: true,
+  async executeur({ pont, action, db }) {
+    const p = action.params as { id: string; champs: ChampsFournisseur };
+    const champs = Object.fromEntries(Object.entries(p.champs || {}).filter(([k]) => (CHAMPS_FOURNISSEUR as readonly string[]).includes(k)));
+    if (!Object.keys(champs).length) throw new Error('aucun champ modifiable');
+    const r = await db.from('contacts').select('id, type, updated_at').eq('id', p.id).maybeSingle();
+    if (r?.error || !r?.data) throw new Error('fournisseur introuvable');
+    if (r.data.type !== 'supplier') throw new Error('ce contact n’est pas un fournisseur');
+    if (String(r.data.updated_at ?? '') !== action.version_objet) throw new Error('la fiche a changé depuis la préparation : rien écrit, préparer de nouveau');
+    const w = await pont.appeler(routeContact, { methode: 'PUT', chemin: `/api/contacts/${p.id}`, params: { id: p.id }, corps: champs });
+    if (w.statut !== 200) throw new Error(`mise à jour refusée (${w.statut})`);
+    // Rien que les noms des champs : le résultat est relu par tous les assistants de la personne, avec ou sans finance.
+    return { fournisseur_id: p.id, champs_modifies: Object.keys(champs).sort() };
+  },
+});
+
+declarerTypeAction({
+  type: 'conversion.interrupteur',
+  niveau: 3,
+  titre: 'Allumer ou éteindre un interrupteur commercial (double clé)',
+  conversationPossible: true,
+  async executeur({ pont, action, db }) {
+    const p = action.params as { code: string; actif: boolean; motif: string };
+    if (versionDe(await lireInterrupteur(db, p.code)) !== action.version_objet) throw new Error('l’interrupteur a changé depuis la préparation : rien fait, préparer de nouveau');
+    const r = await pont.appeler(routeDrapeaux, { methode: 'POST', chemin: '/api/admin/conversion-drapeaux', corps: { code: p.code, actif: p.actif, motif: p.motif } });
+    if (r.statut !== 200 || r.json?.ok !== true) throw new Error(('refusé : ' + String(r.json?.erreur || r.json?.error || r.statut)).slice(0, 200));
+    return { code: p.code, actif: r.json.interrupteur?.actif === true };
+  },
+});
+
+async function lireInterrupteur(db: Lecteur, code: string): Promise<{ actif: boolean; decision: string | null; modifie_le: string | null } | undefined> {
+  const r = await db.from('conversion_interrupteurs').select('actif, decision, modifie_le').eq('boutique_id', BOUTIQUE_DEFAUT).eq('code', code).maybeSingle();
+  if (r?.error) throw new Error('lecture de l’interrupteur impossible');
+  return r?.data ? { actif: r.data.actif === true, decision: r.data.decision ?? null, modifie_le: r.data.modifie_le ?? null } : undefined;
+}
+
+const indisponible = async <T>(f: () => Promise<T>): Promise<T> => {
+  try { return await f(); } catch { throw new ErreurOutil('Lecture du réglage indisponible : rien préparé.', 'indisponible'); }
+};
+
+const texteOuNul = (description: string, max: number): Schema => ({ type: ['string', 'null'], description, maxLength: max });
+const nombreOuNul = (description: string, min: number, max: number): Schema => ({ type: ['number', 'null'], description, minimum: min, maximum: max });
+
+export const outilsPilotage: Outil[] = [
+  {
+    nom: 'parametres_lire',
+    finance: true,
+    titre: 'Réglages Supply du titulaire',
+    domaine: 'finance',
+    niveau: 1,
+    lectureSeule: true,
+    description: 'Valeurs enregistrées des réglages Supply modifiables depuis l’assistant (trésorerie saisie, coûts d’envoi et d’emballage, répartition et minimum de tournée, plancher de rentabilité, paramètres de transport, voyages, objectifs de chiffre d’affaires, comptes, TVA, URSSAF), avec qui et quand. Un réglage jamais saisi est « absent » : le moteur prend alors sa valeur par défaut ou dit « manquant ». Portée finance requise.',
+    entree: S.objet({}),
+    async executer(ctx) {
+      const cles = [...CLES_PARAMETRES, VOYAGES];
+      const rows = (lu(await ctx.db.schema('supply').from('parametres').select('cle, valeur, modifie_par, modifie_le').eq('boutique_id', BOUTIQUE_DEFAUT).in('cle', cles), 'réglages') as any[]) || [];
+      const parCle = new Map(rows.map(r => [r.cle, r]));
+      return {
+        donnees: cles.map(cle => { const r = parCle.get(cle); return r ? { cle, valeur: r.valeur, modifie_par: r.modifie_par ?? null, modifie_le: r.modifie_le ?? null } : { cle, valeur: null, absent: true }; }),
+        statut_donnees: 'reel',
+        sources: ['supply.parametres'],
+      };
+    },
+  },
+  {
+    nom: 'parametres_preparer',
+    finance: true,
+    titre: 'Préparer la modification d’un réglage Supply',
+    domaine: 'finance',
+    niveau: 3,
+    lectureSeule: false,
+    description: 'Prépare la modification d’un réglage Supply, confirmée ensuite par le titulaire. Écrit par la route du back-office (Supply → Paramètres), qui valide la valeur ; relu à la confirmation (refusé s’il a changé entre-temps). valeur_json : la valeur en JSON, au format de Supply, par ex. tresorerie.banque_releve {"eur":1234.5,"au":"2026-12-07"} ; achats.repartition {"reassort":0.6,"croissance":0.3,"tests":0.1} ; conversion.garde_fou_rentabilite {"plancher_contribution_eur":3.5} ; economie.couts_par_commande {"emballage_web_eur":0.8} ; direction.paliers_eur [3500,5000,10000]. Une donnée inconnue ne se saisit pas : ne jamais inventer un coût. Portée finance requise.',
+    entree: S.objet({
+      cle: S.choix('Réglage', [...CLES_PARAMETRES]),
+      valeur_json: S.texte('Nouvelle valeur, en JSON', TAILLE_JSON, { minLength: 1 }),
+      motif: S.texte('Pourquoi (une phrase)', 200, { minLength: 3 }),
+    }, ['cle', 'valeur_json', 'motif']),
+    async executer(ctx, a) {
+      const valeur = lireJson(a.valeur_json);
+      const v = validerParametre(a.cle, valeur, jourParis(ctx.maintenant));
+      if (!v.ok) throw new ErreurOutil(`Valeur refusée par Supply : ${v.erreur}`);
+      const avant = await indisponible(() => lireParametre(ctx.db, a.cle));
+      if (avant !== undefined && canonique(avant) === canonique(v.valeur)) throw new ErreurOutil('Ce réglage a déjà cette valeur : rien à préparer.', 'refuse');
+      const r = await preparerAction(ctx, {
+        type: 'supply.parametre', params: { cle: a.cle, valeur },
+        resume: `Réglage « ${a.cle} » : ${avant === undefined ? 'jamais saisi' : canonique(avant).slice(0, 300)} → ${canonique(v.valeur).slice(0, 300)}`,
+        consequences: [
+          'Enregistré dans Supply → Paramètres par la route du back-office, qui revalide la valeur. Les moteurs le prennent à leur prochain calcul.',
+          'Refusé à la confirmation si le réglage a changé depuis cette préparation.',
+          String(a.motif).slice(0, 200),
+        ],
+        versionObjet: versionDe(avant),
+      });
+      return { donnees: { ...r, cle: a.cle, avant: avant ?? null, apres: v.valeur }, statut_donnees: 'reel', sources: ['supply.parametres', 'validerParametre (Supply)', 'mcp.actions'] };
+    },
+  },
+  {
+    nom: 'logistique_preparer_voyage',
+    finance: true,
+    titre: 'Préparer la qualification d’un voyage d’approvisionnement',
+    domaine: 'finance',
+    niveau: 3,
+    lectureSeule: false,
+    description: 'Prépare l’ajout, la modification ou le retrait d’un voyage passé dans transport.voyages (Supply) : type professionnel, personnel ou mixte, transport véhicule ou colis, part professionnelle (mixte seulement, entre 0 et 1 ; absente = coût du trajet « manquant », jamais supposé). Les autres voyages sont conservés tels quels. Relu à la confirmation. Portée finance requise.',
+    entree: S.objet({
+      jour: S.date('Jour du voyage (passé)'),
+      retirer: S.booleen('Retirer ce voyage', false),
+      type: S.choix('Type de voyage', ['professionnel', 'personnel', 'mixte']),
+      transport: S.choix('Transport', ['vehicule', 'colis']),
+      part_pro: S.nombre('Part professionnelle (voyage mixte), entre 0 et 1', 0, 1),
+      note: S.texte('Note', 200),
+      motif: S.texte('Pourquoi (une phrase)', 200, { minLength: 3 }),
+    }, ['jour', 'motif']),
+    async executer(ctx, a) {
+      const voyage = a.retirer ? null : { type: a.type, transport: a.transport, ...(a.part_pro != null ? { part_pro: a.part_pro } : {}), ...(a.note ? { note: a.note } : {}) };
+      if (voyage && (!a.type || !a.transport)) throw new ErreurOutil('type et transport sont obligatoires (sauf pour retirer un voyage).');
+      const courant = await indisponible(() => lireParametre(ctx.db, VOYAGES));
+      const existe = !!courant && typeof courant === 'object' && a.jour in (courant as object);
+      if (!voyage && !existe) throw new ErreurOutil(`Aucun voyage enregistré le ${a.jour} : rien à retirer.`, 'introuvable');
+      const v = validerParametre(VOYAGES, fusionVoyages(courant, a.jour, voyage), jourParis(ctx.maintenant));
+      if (!v.ok) throw new ErreurOutil(`Voyage refusé par Supply : ${v.erreur}`);
+      const r = await preparerAction(ctx, {
+        type: 'logistique.voyage', params: { jour: a.jour, voyage },
+        resume: voyage ? `Voyage du ${a.jour} : ${voyage.type}, ${voyage.transport}${a.part_pro != null ? `, part professionnelle ${a.part_pro}` : ''}${existe ? ' (remplace l’existant)' : ''}` : `Voyage du ${a.jour} retiré`,
+        consequences: ['Les autres voyages enregistrés sont conservés tels quels.', 'Refusé à la confirmation si les voyages ont changé depuis cette préparation.', String(a.motif).slice(0, 200)],
+        versionObjet: versionDe(courant),
+      });
+      return { donnees: { ...r, jour: a.jour, voyage, remplace: existe }, statut_donnees: 'reel', sources: ['supply.parametres (transport.voyages)', 'mcp.actions'] };
+    },
+  },
+  {
+    nom: 'fournisseur_preparer_modification',
+    titre: 'Préparer la modification d’une fiche fournisseur',
+    domaine: 'achats',
+    niveau: 3,
+    lectureSeule: false,
+    description: 'Prépare la modification d’un fournisseur (contact de type fournisseur seulement) : nom, site, ville, pays, délai de livraison en jours, notes ; minimum de commande et franco en couronnes avec la portée finance seulement. Aucun autre champ (ni e-mail, ni statut, ni langue, ni consentement), aucune suppression, rien n’est envoyé au fournisseur. Relu à la confirmation (refusé si la fiche a changé). null efface un champ (sauf le nom).',
+    entree: S.objet({
+      fournisseur_id: S.uuid('Identifiant du fournisseur'),
+      nom: S.texte('Sinon : début du nom du fournisseur', 40, { minLength: 3 }),
+      company: S.texte('Nouveau nom', 120, { minLength: 1 }),
+      website: texteOuNul('Site (https://…)', 200),
+      city: texteOuNul('Ville', 80),
+      country: texteOuNul('Pays', 60),
+      lead_time_days: { type: ['integer', 'null'], description: 'Délai de livraison en jours', minimum: 0, maximum: 120 },
+      notes: texteOuNul('Notes', 1000),
+      min_order_sek: nombreOuNul('Minimum de commande en couronnes (portée finance)', 0, 1_000_000),
+      free_shipping_sek: nombreOuNul('Franco de port en couronnes (portée finance)', 0, 1_000_000),
+      motif: S.texte('Pourquoi (une phrase)', 200, { minLength: 3 }),
+    }, ['motif']),
+    async executer(ctx, a) {
+      const fin = voirFinance(ctx);
+      const champs: ChampsFournisseur = {};
+      for (const k of CHAMPS_FOURNISSEUR) if (a[k] !== undefined) champs[k] = typeof a[k] === 'string' ? (a[k] as string).trim() : a[k];
+      if (!Object.keys(champs).length) throw new ErreurOutil('Aucun champ à modifier.');
+      if (!fin && CHAMPS_FOURNISSEUR_FINANCE.some(k => k in champs)) throw new ErreurOutil('Minimum de commande et franco : portée finance requise.', 'refuse');
+      if (champs.company === '') throw new ErreurOutil('Le nom ne peut pas être vide.');
+      if (typeof champs.website === 'string' && champs.website && !/^https?:\/\/[^\s]+$/i.test(champs.website)) throw new ErreurOutil('Site : adresse http(s) attendue.');
+      for (const k of CHAMPS_FOURNISSEUR_FINANCE) if (typeof champs[k as keyof ChampsFournisseur] === 'number') champs[k as keyof ChampsFournisseur] = Math.round((champs[k as keyof ChampsFournisseur] as number) * 100) / 100;
+      const colonnes = 'id, type, company, updated_at, website, city, country, lead_time_days, notes' + (fin ? ', min_order_sek, free_shipping_sek' : '');
+      let f: any;
+      if (a.fournisseur_id) {
+        f = lu(await ctx.db.from('contacts').select(colonnes).eq('id', a.fournisseur_id).maybeSingle(), 'fournisseur');
+      } else if (a.nom) {
+        const motif = String(a.nom).replace(/[%_,()]/g, '').trim();
+        const fs = (lu(await ctx.db.from('contacts').select(colonnes).eq('type', 'supplier').ilike('company', `${motif}%`).limit(5), 'fournisseurs') as any[]) || [];
+        if (fs.length > 1) throw new ErreurOutil(`Plusieurs fournisseurs correspondent : ${fs.map(x => x.company).join(', ')}. Préciser le nom ou l’identifiant.`);
+        f = fs[0];
+      } else throw new ErreurOutil('fournisseur_id ou nom requis.');
+      if (!f) throw new ErreurOutil('Fournisseur introuvable.', 'introuvable');
+      if (f.type !== 'supplier') throw new ErreurOutil('Ce contact n’est pas un fournisseur : refusé.', 'refuse');
+      const changes = Object.keys(champs).filter(k => canonique(f[k] ?? null) !== canonique(champs[k as keyof ChampsFournisseur] ?? null));
+      if (!changes.length) throw new ErreurOutil('La fiche a déjà ces valeurs : rien à préparer.', 'refuse');
+      const retenus = Object.fromEntries(changes.map(k => [k, champs[k as keyof ChampsFournisseur] ?? null]));
+      const r = await preparerAction(ctx, {
+        type: 'fournisseur.parametres', params: { id: f.id, champs: retenus },
+        // Noms des champs seulement : l'action est relue par tous les assistants de la personne, avec ou sans finance.
+        resume: `Fiche fournisseur ${String(f.company || '').slice(0, 80)} : ${changes.join(', ')}`,
+        consequences: ['Enregistré par la route du back-office (Contacts). Aucun envoi au fournisseur, aucune suppression.', 'Refusé à la confirmation si la fiche a changé depuis cette préparation.', String(a.motif).slice(0, 200)],
+        versionObjet: String(f.updated_at ?? ''),
+      });
+      return { donnees: { ...r, fournisseur: f.company, avant: Object.fromEntries(changes.map(k => [k, f[k] ?? null])), apres: retenus }, statut_donnees: 'reel', sources: ['public.contacts', 'mcp.actions'] };
+    },
+  },
+  {
+    nom: 'conversion_preparer_interrupteur',
+    titre: 'Préparer l’allumage ou l’extinction d’une fonction commerciale',
+    domaine: 'conversion',
+    niveau: 3,
+    lectureSeule: false,
+    description: 'Prépare l’allumage ou l’extinction de l’interrupteur commercial d’une fonction du Conversion Engine (Conversion → Drapeaux), confirmé ensuite par le titulaire. La double clé reste entière : allumer exige la décision GO et la clé technique posée par Growth, plus un motif écrit ; éteindre est toujours possible. Relu à la confirmation.',
+    entree: S.objet({
+      code: S.choix('Fonction', [...CODES_INTERRUPTEUR]),
+      actif: S.booleen('Allumer (vrai) ou éteindre (faux)'),
+      motif: S.texte('Motif écrit', 500, { minLength: 3 }),
+    }, ['code', 'actif', 'motif']),
+    async executer(ctx, a) {
+      const d = DRAPEAUX.find(x => x.code === a.code);
+      if (!d || !CODES_INTERRUPTEUR.includes(a.code)) throw new ErreurOutil('Fonction inconnue.', 'introuvable');
+      if (a.actif) {
+        if (!(DECISIONS_ACTIVABLES as readonly string[]).includes(d.decision)) throw new ErreurOutil(`Décision « ${d.decision} » : allumage refusé.`, 'refuse');
+        if (!cleTechnique(a.code)) throw new ErreurOutil('Clé technique absente : Growth doit d’abord la poser après la recette.', 'refuse');
+        if (String(a.motif).trim().length < MOTIF_MIN) throw new ErreurOutil(`Motif écrit de ${MOTIF_MIN} caractères au moins pour allumer.`);
+      }
+      const courant = await indisponible(() => lireInterrupteur(ctx.db, a.code));
+      if ((courant?.actif === true) === a.actif) throw new ErreurOutil(`Déjà ${a.actif ? 'allumé' : 'éteint'} : rien à préparer.`, 'refuse');
+      const r = await preparerAction(ctx, {
+        type: 'conversion.interrupteur', params: { code: a.code, actif: a.actif, motif: String(a.motif).trim() },
+        resume: `${a.actif ? 'Allumer' : 'Éteindre'} « ${d.fonction.slice(0, 120)} » (${a.code})`,
+        consequences: [
+          a.actif ? 'La fonction devient active pour les clients dès la confirmation (décision GO et clé technique vérifiées par la route).' : 'La fonction cesse d’être servie dès la confirmation.',
+          'Journalisé dans Conversion → Drapeaux. Refusé à la confirmation si l’interrupteur a changé depuis cette préparation.',
+          String(a.motif).slice(0, 200),
+        ],
+        versionObjet: versionDe(courant),
+      });
+      return { donnees: { ...r, code: a.code, fonction: d.fonction, decision: d.decision, actif_avant: courant?.actif === true, actif_apres: a.actif }, statut_donnees: 'reel', sources: ['conversion_interrupteurs', 'drapeaux Conversion', 'mcp.actions'] };
+    },
+  },
+];

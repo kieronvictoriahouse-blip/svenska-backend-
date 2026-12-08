@@ -51,6 +51,9 @@ test('C4 : aucun fichier MCP n’importe une bascule, un mode recette ou une rou
     const nom = path.relative(racine, f);
     for (const interdit of [/\bbasculer\b/, /simulation-pilote/, /pilote-offres-recette/, /CONVERSION_GROWTH_READ_TOKEN/]) assert.ok(!interdit.test(src), `${nom} : ${interdit}`);
     for (const imp of importsRoutes(f)) {
+      // Seule exception (point 3 du titulaire, 8/12, route donnée par Conversion) : l'interrupteur commercial, écrit par
+      // la route du back-office (double clé entière) depuis l'exécuteur d'une action confirmée de pilotage.ts.
+      if (imp === 'POST @/app/api/admin/conversion-drapeaux/route' && path.basename(f) === 'pilotage.ts') continue;
       if (/conversion|paniers/.test(imp)) assert.ok(imp.startsWith('GET '), `${nom} : ${imp}`);
     }
   }

@@ -1,0 +1,263 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { magasinMemoire, profils, KIERON } from './magasin-memoire.mjs';
+
+/* Point 3 du titulaire (8/12) : pilotage du back-office depuis l'assistant, toujours préparer → confirmer, par les
+   routes existantes seulement. Base et pont factices : on vérifie ce qui serait transmis à chaque route, la relecture
+   à la confirmation, la liste blanche des fournisseurs (exigences Conversion) et le cloisonnement finance. Montants
+   fictifs. */
+
+const require = createRequire(import.meta.url);
+const { charger } = require('./outillage.cjs');
+const proto = charger('src/lib/mcp/protocole.ts');
+const { OUTILS } = charger('src/lib/mcp/outils/index.ts');
+const actions = charger('src/lib/mcp/actions.ts');
+const { configMcp } = charger('src/lib/mcp/config.ts');
+const { DRAPEAUX } = charger('src/lib/conversion/drapeaux.ts');
+const { CODES_INTERRUPTEUR } = charger('src/lib/conversion/interrupteurs.ts');
+const pil = charger('src/lib/mcp/outils/pilotage.ts');
+
+const C = configMcp({ MCP_ACTIF: '1', MCP_ORIGINE: 'https://admin.exemple.test' });
+const GEKAS = '99999999-9999-4999-8999-000000000001';
+const CLIENT = '99999999-9999-4999-8999-000000000002';
+const HIER = new Date(Date.now() - 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+const AVANT_HIER = new Date(Date.now() - 2 * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+const DEMAIN = new Date(Date.now() + 2 * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+
+const selects = [];
+function requete(lignes, table) {
+  const filtres = [];
+  const ch = {
+    select: (cols) => { selects.push(`${table}:${cols}`); return ch; }, order: () => ch, limit: () => ch,
+    eq: (k, v) => { filtres.push(r => r[k] === v); return ch; },
+    in: (k, vs) => { filtres.push(r => vs.includes(r[k])); return ch; },
+    ilike: (k, v) => { const p = String(v).replace(/%$/, '').toLowerCase(); filtres.push(r => String(r[k]).toLowerCase().startsWith(p)); return ch; },
+    maybeSingle: () => Promise.resolve({ data: structuredClone(lignes().filter(x => filtres.every(f => f(x)))[0] ?? null), error: null }),
+    then: (ok, ko) => Promise.resolve({ data: structuredClone(lignes().filter(x => filtres.every(f => f(x)))), error: null }).then(ok, ko),
+  };
+  return ch;
+}
+
+function monde({ parametres = [], interrupteurs = [], reglages = {} } = {}) {
+  const m = magasinMemoire({ reglages: { 'execution.active': true, ...reglages } }); profils(m);
+  const tables = {
+    contacts: [
+      { id: GEKAS, type: 'supplier', company: 'Gekås Ullared', email: 'achat@exemple.test', is_active: true, lang: 'sv', updated_at: '2026-12-01T10:00:00Z', website: null, city: 'Ullared', country: 'Suède', lead_time_days: 3, notes: null, min_order_sek: 1000, free_shipping_sek: 2000 },
+      { id: CLIENT, type: 'client', company: 'Client Test', email: 'client@exemple.test', is_active: true, updated_at: '2026-12-01T10:00:00Z' },
+    ],
+    conversion_interrupteurs: interrupteurs,
+  };
+  const supply = { parametres: parametres.map(p => ({ boutique_id: 'sc', modifie_par: 'admin:x', modifie_le: '2026-12-07T10:00:00Z', ...p })) };
+  const appels = [];
+  const pont = {
+    async appeler(_h, appel) {
+      appels.push(structuredClone(appel));
+      if (appel.chemin === '/api/supply/parametres') return { statut: 200, json: { ok: true, cle: appel.corps.cle, valeur: appel.corps.valeur } };
+      if (appel.chemin.startsWith('/api/contacts/')) return { statut: 200, json: { contact: { id: appel.params.id, email: 'achat@exemple.test', min_order_sek: 999 } } };
+      if (appel.chemin === '/api/admin/conversion-drapeaux') return { statut: 200, json: { ok: true, interrupteur: { code: appel.corps.code, actif: appel.corps.actif } } };
+      return { statut: 404, json: {} };
+    },
+  };
+  const db = { from: (t) => requete(() => tables[t] || [], t), schema: (s) => ({ from: (t) => requete(() => (s === 'supply' ? supply[t] || [] : []), `${s}.${t}`) }) };
+  return { m, tables, supply, appels, db, pont };
+}
+
+function acteur(m, domaines, niveau = 3) {
+  const p = m.t.profils.get(KIERON);
+  return { userId: KIERON, libelle: p.libelle, emailMasque: null, clientId: 'c-k', assistant: 'claude', niveau, domaines: new Set(domaines || p.domaines), outilsInterdits: new Set(), natureJeton: 'acces' };
+}
+const FIN = ['direction', 'achats', 'finance', 'conversion', 'actions'];
+const SANS = ['direction', 'achats', 'conversion', 'actions'];
+async function appel(w, a, nom, args) {
+  const env = { acteur: a, outils: OUTILS, desactives: new Set(), arret: false, limiteOctets: 60000, contexte: { magasin: w.m, config: C, reglages: await w.m.reglages(), pont: w.pont, maintenant: new Date(), db: w.db } };
+  return (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: nom, arguments: args } }, env)).result;
+}
+const confirmer = async (w, d, par) => actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: par ?? acteur(w.m, FIN), canal: 'back_office', pontPour: () => w.pont, db: w.db });
+
+test('réglage Supply : aperçu avant/après, rien écrit à la préparation, une écriture par la route Supply à la confirmation', async () => {
+  const w = monde({ parametres: [{ cle: 'achats.minimum_tournee_eur', valeur: 500 }] });
+  const r = await appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle: 'achats.minimum_tournee_eur', valeur_json: '575', motif: 'Seuil de rentabilité de la tournée' });
+  assert.equal(r.isError, false, r.content[0].text);
+  const d = r.structuredContent.donnees;
+  assert.equal(d.avant, 500);
+  assert.equal(d.apres, 575);
+  assert.equal(w.appels.length, 0);
+  const c = await confirmer(w, d);
+  assert.equal(c.ok, true, c.raison);
+  assert.deepEqual(w.appels, [{ methode: 'POST', chemin: '/api/supply/parametres', corps: { cle: 'achats.minimum_tournee_eur', valeur: 575 } }]);
+  assert.deepEqual(c.action.resultat, { cle: 'achats.minimum_tournee_eur', enregistre: true });
+});
+
+test('réglage Supply : valeur refusée par validerParametre dès la préparation ; clé hors liste refusée par le schéma', async () => {
+  const w = monde();
+  const r = await appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle: 'achats.repartition', valeur_json: '{"reassort":0.9,"croissance":0.3,"tests":0.1}', motif: 'Essai' });
+  assert.equal(r.isError, true);
+  assert.match(r.content[0].text, /Valeur refusée par Supply : répartition invalide/);
+  const h = await appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle: 'stripe.ecarts_expliques', valeur_json: '{}', motif: 'Essai' });
+  assert.equal(h.isError, true);
+  const j = await appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle: 'tresorerie.reserve_eur', valeur_json: '{nope', motif: 'Essai' });
+  assert.match(j.content[0].text, /JSON invalide/);
+  assert.equal(w.m.t.actions.size, 0);
+});
+
+test('réglage Supply : changé entre la préparation et la confirmation → rien écrit', async () => {
+  const w = monde({ parametres: [{ cle: 'tresorerie.reserve_eur', valeur: 1000 }] });
+  const d = (await appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle: 'tresorerie.reserve_eur', valeur_json: '1500', motif: 'Réserve de sécurité' })).structuredContent.donnees;
+  w.supply.parametres[0].valeur = 1200;   // modifié entre-temps depuis l'écran
+  const c = await confirmer(w, d);
+  assert.equal(c.ok, false);
+  assert.match(c.raison, /a changé depuis la préparation/);
+  assert.equal(w.appels.length, 0);
+});
+
+test('réglage jamais saisi : « absent » est une version ; saisi entre-temps → refusé', async () => {
+  const w = monde();
+  const d = (await appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle: 'conversion.garde_fou_rentabilite', valeur_json: '{"plancher_contribution_eur":3.5}', motif: 'Plancher des offres' })).structuredContent.donnees;
+  assert.equal(d.avant, null);
+  w.supply.parametres.push({ boutique_id: 'sc', cle: 'conversion.garde_fou_rentabilite', valeur: { plancher_contribution_eur: 2 } });
+  assert.equal((await confirmer(w, d)).ok, false);
+  assert.equal(w.appels.length, 0);
+});
+
+test('cloisonnement : sans la portée finance, outils de réglage refusés, action financière réduite à son titre, confirmation refusée', async () => {
+  // Confirmation dans la conversation autorisée pour ce type : même ainsi, jamais par un assistant sans la finance.
+  const w = monde({ parametres: [{ cle: 'tresorerie.reserve_eur', valeur: 1000 }], reglages: { 'actions.supply.parametre.conversation': true } });
+  for (const nom of ['parametres_lire', 'parametres_preparer', 'logistique_preparer_voyage']) {
+    const r = await appel(w, acteur(w.m, SANS), nom, nom === 'parametres_lire' ? {} : { cle: 'tresorerie.reserve_eur', valeur_json: '1', motif: 'x', jour: HIER });
+    assert.equal(r.isError, true, nom);
+    assert.match(r.content[0].text, /[Ff]inance/);
+  }
+  // Préparée par l'assistant qui a la finance, relue par un assistant de la même personne sans elle.
+  const d = (await appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle: 'tresorerie.reserve_eur', valeur_json: '4321', motif: 'Réserve' })).structuredContent.donnees;
+  const l = (await appel(w, acteur(w.m, SANS), 'actions_lister', {})).structuredContent.donnees;
+  const vue = JSON.stringify(l);
+  assert.doesNotMatch(vue, /4321|1000|reserve_eur/);
+  assert.match(vue, /détail visible avec la portée finance/);
+  assert.equal(l.find(x => x.action_id === d.action_id).confirmable_ici, false);
+  const c = await confirmer(w, d, acteur(w.m, SANS));
+  assert.equal(c.ok, false);
+  assert.match(c.raison, /Portée finance requise/);
+  assert.equal(w.appels.length, 0);
+  // Avec la finance : tout est visible, et confirmable dans la conversation.
+  const lf = (await appel(w, acteur(w.m, FIN), 'actions_lister', {})).structuredContent.donnees;
+  assert.match(JSON.stringify(lf), /4321/);
+  assert.equal(lf.find(x => x.action_id === d.action_id).confirmable_ici, true);
+  // Même valeur que l'enregistrée : rien à préparer.
+  const meme = await appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle: 'tresorerie.reserve_eur', valeur_json: '1000', motif: 'Essai' });
+  assert.match(meme.content[0].text, /déjà cette valeur/);
+});
+
+test('parametres_lire : valeurs enregistrées et réglages absents', async () => {
+  const w = monde({ parametres: [{ cle: 'economie.couts_par_commande', valeur: { emballage_web_eur: 0.8 } }, { cle: 'cle.hors.liste', valeur: 1 }] });
+  const d = (await appel(w, acteur(w.m, FIN), 'parametres_lire', {})).structuredContent.donnees;
+  assert.deepEqual(d.find(x => x.cle === 'economie.couts_par_commande').valeur, { emballage_web_eur: 0.8 });
+  assert.equal(d.find(x => x.cle === 'tresorerie.reserve_eur').absent, true);
+  assert.ok(!d.some(x => x.cle === 'cle.hors.liste'));
+});
+
+test('voyage : l’objet entier est relu, le jour ajouté, les autres voyages conservés ; mixte sans part accepté', async () => {
+  const w = monde({ parametres: [{ cle: 'transport.voyages', valeur: { [AVANT_HIER]: { type: 'professionnel', transport: 'vehicule', part_pro: null, note: null } } }] });
+  const r = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: HIER, type: 'mixte', transport: 'vehicule', motif: 'Gekås + visite familiale' });
+  assert.equal(r.isError, false, r.content[0].text);
+  const c = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(c.ok, true, c.raison);
+  assert.equal(w.appels.length, 1);
+  assert.equal(w.appels[0].corps.cle, 'transport.voyages');
+  assert.deepEqual(Object.keys(w.appels[0].corps.valeur).sort(), [AVANT_HIER, HIER].sort());
+  assert.deepEqual(w.appels[0].corps.valeur[AVANT_HIER], { type: 'professionnel', transport: 'vehicule', part_pro: null, note: null });
+  assert.deepEqual(w.appels[0].corps.valeur[HIER], { type: 'mixte', transport: 'vehicule' });
+});
+
+test('voyage : date future refusée, retrait d’un jour absent refusé, ajout concurrent → rien écrit', async () => {
+  const w = monde();
+  const f = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: DEMAIN, type: 'professionnel', transport: 'colis', motif: 'Essai' });
+  assert.match(f.content[0].text, /Voyage refusé par Supply : date de voyage invalide ou future/);
+  const x = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: HIER, retirer: true, motif: 'Essai' });
+  assert.match(x.content[0].text, /rien à retirer/);
+  const d = (await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: HIER, type: 'professionnel', transport: 'colis', motif: 'Essai' })).structuredContent.donnees;
+  w.supply.parametres.push({ boutique_id: 'sc', cle: 'transport.voyages', valeur: { [AVANT_HIER]: { type: 'personnel', transport: 'vehicule' } } });
+  assert.equal((await confirmer(w, d)).ok, false, 'un voyage ajouté entre-temps ne serait pas écrasé');
+  assert.equal(w.appels.length, 0);
+});
+
+test('fournisseur : liste blanche, type vérifié, PUT avec les seuls champs changés, résultat sans valeur', async () => {
+  const w = monde();
+  const r = await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { nom: 'Gekås', lead_time_days: 5, notes: 'Commander le lundi', min_order_sek: 1000, motif: 'Délai constaté' });
+  assert.equal(r.isError, false, r.content[0].text);
+  const d = r.structuredContent.donnees;
+  assert.deepEqual(d.apres, { lead_time_days: 5, notes: 'Commander le lundi' }, 'un champ déjà à cette valeur n’est pas renvoyé');
+  const c = await confirmer(w, d, acteur(w.m, SANS));
+  assert.equal(c.ok, true, c.raison);
+  assert.deepEqual(w.appels, [{ methode: 'PUT', chemin: `/api/contacts/${GEKAS}`, params: { id: GEKAS }, corps: { lead_time_days: 5, notes: 'Commander le lundi' } }]);
+  assert.deepEqual(c.action.resultat, { fournisseur_id: GEKAS, champs_modifies: ['lead_time_days', 'notes'] });
+  for (const champ of ['email', 'is_active', 'type', 'lang', 'id', 'created_at']) {
+    const x = await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { fournisseur_id: GEKAS, [champ]: 'x', motif: 'Essai' });
+    assert.equal(x.isError, true, champ);
+  }
+  const cl = await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { fournisseur_id: CLIENT, notes: 'x', motif: 'Essai' });
+  assert.match(cl.content[0].text, /pas un fournisseur/);
+});
+
+test('fournisseur : minimum et franco réservés à la finance (lecture et écriture), fiche changée → rien écrit', async () => {
+  const w = monde();
+  const s = await appel(w, acteur(w.m, SANS), 'fournisseur_preparer_modification', { fournisseur_id: GEKAS, free_shipping_sek: 2500, motif: 'Nouveau franco' });
+  assert.match(s.content[0].text, /portée finance requise/);
+  selects.length = 0;
+  const n = await appel(w, acteur(w.m, SANS), 'fournisseur_preparer_modification', { fournisseur_id: GEKAS, city: 'Falkenberg', motif: 'Déménagement' });
+  assert.doesNotMatch(JSON.stringify(n.structuredContent), /1000|2000|min_order|free_shipping/);
+  assert.ok(selects.length && selects.every(s => !/min_order|free_shipping|\*/.test(s)), 'sans la finance, minimum et franco ne sont même pas lus : ' + selects.join(' | '));
+  const f = (await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { fournisseur_id: GEKAS, free_shipping_sek: 2500.123, motif: 'Nouveau franco' })).structuredContent.donnees;
+  assert.deepEqual(f.avant, { free_shipping_sek: 2000 });
+  assert.deepEqual(f.apres, { free_shipping_sek: 2500.12 });
+  const vue = JSON.stringify((await appel(w, acteur(w.m, SANS), 'actions_lister', {})).structuredContent.donnees);
+  assert.doesNotMatch(vue, /2500|2000/);
+  w.tables.contacts[0].updated_at = '2026-12-08T09:00:00Z';
+  const c = await confirmer(w, f);
+  assert.equal(c.ok, false);
+  assert.match(c.raison, /la fiche a changé/);
+  assert.equal(w.appels.length, 0);
+});
+
+test('fournisseur : redevenu autre chose qu’un fournisseur avant la confirmation → rien écrit', async () => {
+  const w = monde();
+  const d = (await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { fournisseur_id: GEKAS, city: 'Falkenberg', motif: 'Déménagement' })).structuredContent.donnees;
+  w.tables.contacts[0].type = 'client';
+  const c = await confirmer(w, d);
+  assert.equal(c.ok, false);
+  assert.match(c.raison, /pas un fournisseur/);
+  assert.equal(w.appels.length, 0);
+});
+
+test('interrupteur commercial : éteindre par la route Conversion ; allumer seulement sous la double clé ; déjà éteint refusé', async () => {
+  const code = CODES_INTERRUPTEUR[0];
+  const w = monde({ interrupteurs: [{ boutique_id: 'sc', code, actif: true, decision: 'go', modifie_le: '2026-12-07T10:00:00Z' }] });
+  const r = await appel(w, acteur(w.m, SANS), 'conversion_preparer_interrupteur', { code, actif: false, motif: 'Pause pendant les fêtes' });
+  assert.equal(r.isError, false, r.content[0].text);
+  const c = await confirmer(w, r.structuredContent.donnees, acteur(w.m, SANS));
+  assert.equal(c.ok, true, c.raison);
+  assert.deepEqual(w.appels, [{ methode: 'POST', chemin: '/api/admin/conversion-drapeaux', corps: { code, actif: false, motif: 'Pause pendant les fêtes' } }]);
+  const deja = await appel(monde(), acteur(w.m, SANS), 'conversion_preparer_interrupteur', { code, actif: false, motif: 'Essai' });
+  assert.match(deja.content[0].text, /Déjà éteint/);
+  // Allumer : refusé si la décision n'est pas GO, ou sans clé technique (aucune variable posée dans les tests).
+  for (const d of DRAPEAUX.filter(x => CODES_INTERRUPTEUR.includes(x.code))) {
+    const a = await appel(monde(), acteur(w.m, SANS), 'conversion_preparer_interrupteur', { code: d.code, actif: true, motif: 'Lancement validé par le titulaire' });
+    if (a.isError) assert.match(a.content[0].text, /allumage refusé|Clé technique absente/);
+    else assert.equal(d.cles.length === 0 && d.vitrine.length > 0, true, `${d.code} préparé sans clé technique`);
+  }
+});
+
+test('interrupteur : changé entre la préparation et la confirmation → rien fait', async () => {
+  const code = CODES_INTERRUPTEUR[0];
+  const w = monde({ interrupteurs: [{ boutique_id: 'sc', code, actif: true, decision: 'go', modifie_le: '2026-12-07T10:00:00Z' }] });
+  const d = (await appel(w, acteur(w.m, SANS), 'conversion_preparer_interrupteur', { code, actif: false, motif: 'Pause' })).structuredContent.donnees;
+  w.tables.conversion_interrupteurs[0].modifie_le = '2026-12-08T08:00:00Z';
+  assert.equal((await confirmer(w, d, acteur(w.m, SANS))).ok, false);
+  assert.equal(w.appels.length, 0);
+});
+
+test('fusionVoyages : ajout, remplacement, retrait, objet absent', () => {
+  assert.deepEqual(pil.fusionVoyages(undefined, '2026-12-01', { type: 'personnel', transport: 'colis' }), { '2026-12-01': { type: 'personnel', transport: 'colis' } });
+  assert.deepEqual(pil.fusionVoyages({ a: 1, b: 2 }, 'a', null), { b: 2 });
+  assert.deepEqual(pil.fusionVoyages({ a: 1 }, 'a', { x: 1 }), { a: { x: 1 } });
+});
