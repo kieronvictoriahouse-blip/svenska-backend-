@@ -88,6 +88,12 @@ export const magasinSupabase: Magasin = {
     if (r.error) throw new Error('mcp.compter : ' + r.error.message);
     return r.data === true;
   },
+  async consommerAppel(p) {
+    const r = await db().rpc('consommer_appel', { p_cle_minute: p.cleMinute.slice(0, 120), p_limite_minute: p.limiteMinute, p_cle_jour: p.cleJour ? p.cleJour.slice(0, 120) : null, p_limite_jour: p.limiteJour });
+    if (r.error) throw new Error('mcp.consommer_appel : ' + r.error.message);
+    const d = r.data as { refus: 'minute' | 'jour' | null; minute: number; jour: number | null };
+    return { refus: d.refus === 'minute' || d.refus === 'jour' ? d.refus : null, minute: Number(d.minute), jour: d.jour === null || d.jour === undefined ? null : Number(d.jour) };
+  },
   async journaliser(l: LigneJournal) {
     const r = await db().from('journal').insert(l);
     if (r.error) console.error('[mcp] journal', r.error.message);

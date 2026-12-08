@@ -243,8 +243,11 @@ test('HTTP : jeton invalide journalisÃ© sans contenu, limite par minute â†�
   const { j } = await connecter(m);
   const B = { authorization: 'Bearer ' + j.json.access_token };
   const statuts = [];
-  for (let i = 0; i < 4; i++) statuts.push((await serveur.traiterPost(requete({ jsonrpc: '2.0', id: i, method: 'ping' }, B), deps(m))).status);
-  assert.deepEqual(statuts, [200, 200, 200, 429]);
+  // Correctif 8/12 : seuls les appels d'outils comptent ; au-dela, resultat d'outil en erreur avec le delai (voir limites.test.mjs).
+  let dernier;
+  for (let i = 0; i < 4; i++) { dernier = await serveur.traiterPost(requete({ jsonrpc: '2.0', id: i, method: 'tools/call', params: { name: 'outil_inexistant', arguments: {} } }, B), deps(m)); statuts.push(dernier.status); }
+  assert.deepEqual(statuts, [200, 200, 200, 200]);
+  assert.equal((await dernier.json()).result.structuredContent.limite.startsWith('3 '), true);
   assert.ok(m.t.journal.some(l => l.resultat === 'limite'));
   // Le journal ne contient jamais le corps ni le jeton.
   assert.doesNotMatch(JSON.stringify(m.t.journal), /sca_|scr_/);

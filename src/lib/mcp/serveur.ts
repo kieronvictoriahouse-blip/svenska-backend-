@@ -12,9 +12,12 @@
      2. Origin (anti DNS rebinding) ;
      3. taille et type du corps ;
      4. jeton Bearer (RFC 6750 / 9728) — 401 avec l'adresse des métadonnées ;
-     5. limites de débit par personne et assistant ;
-     6. version de protocole annoncée ;
-     7. message JSON-RPC (pas de lot : retiré du protocole en 2025-06-18).
+     5. version de protocole annoncée ;
+     6. message JSON-RPC (pas de lot : retiré du protocole en 2025-06-18) ;
+     7. limites de débit : appels d'outils par personne et assistant (minute)
+        et par personne (jour de Paris) ; le reste hors quota, avec un
+        plafond anti-emballement ; un refus ne consomme rien et donne le
+        délai exact avant le prochain appel.
    Tout appel authentifié est journalisé (mcp.journal, sans contenu).
    ═══════════════════════════════════════════════════════════════════ */
 import { PORTEES_LISTE, VERSIONS_PROTOCOLE, type ConfigMcp } from './config';
@@ -23,6 +26,37 @@ import { traiterMessage, type EnvironnementProtocole } from './protocole';
 import type { Acteur, Magasin, Outil, Pont } from './types';
 
 export const TAILLE_MAX_REQUETE = 64 * 1024;
+/** Valeurs de repli si le réglage manque (alignées sur les réglages posés le 8/12 ; la migration 504 relève
+ *  ceux restés aux valeurs de départ). */
+export const LIMITE_MINUTE_DEFAUT = 30;
+export const LIMITE_JOUR_DEFAUT = 300;
+/** Toute requête qui n'est pas un appel d'outil (initialize, tools/list, notifications, ping…) : hors quota,
+ *  seulement un plafond large contre l'emballement d'un client. */
+export const LIMITE_PROTOCOLE_MINUTE = 120;
+
+const partiesParis = (d: Date) => Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+  .formatToParts(d).map(x => [x.type, x.value]));
+const decalageParis = (d: Date) => { const p = partiesParis(d); return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(d.getTime() / 1000) * 1000; };
+/** Prochain minuit à Paris (fin de la fenêtre « jour » de mcp.consommer_appel). Les changements d'heure ont
+ *  lieu vers 1 h UTC, jamais dans les trois heures qui précèdent minuit : le décalage y est celui de minuit. */
+export function finJourParis(d: Date): Date {
+  const p = partiesParis(d);
+  const minuitMural = Date.UTC(+p.year, +p.month - 1, +p.day + 1);
+  return new Date(minuitMural - decalageParis(new Date(minuitMural - 3 * 3_600_000)));
+}
+/** Secondes entières avant la fin de la fenêtre (minute UTC en cours, ou journée de Paris), au moins 1. */
+export function delaiAvantFin(maintenant: Date, fenetre: 'minute' | 'jour'): number {
+  const fin = fenetre === 'minute' ? (Math.floor(maintenant.getTime() / 60_000) + 1) * 60_000 : finJourParis(maintenant).getTime();
+  return Math.max(1, Math.ceil((fin - maintenant.getTime()) / 1000));
+}
+export function dureeLisible(s: number): string {
+  if (s < 60) return `${s} s`;
+  const min = Math.ceil(s / 60);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60), r = min % 60;
+  return r ? `${h} h ${String(r).padStart(2, '0')}` : `${h} h`;
+}
+const heureParis = (d: Date) => new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(d);
 
 export type DependancesServeur = {
   magasin: Magasin;
@@ -106,14 +140,6 @@ export async function traiterPost(req: Request, d: DependancesServeur): Promise<
     d.magasin.journaliser({ user_id: acteur.userId, client_id: acteur.clientId, methode: l.methode.slice(0, 40), outil: l.outil ?? null, niveau: l.niveau ?? null, resultat: l.resultat, duree_ms: l.duree ?? Date.now() - debut, octets: l.octets ?? null, detail: l.detail ?? null });
 
   const reglages = await d.magasin.reglages();
-  const parMinute = Math.max(1, Number(reglages['limite.appels_minute']) || 10);
-  const parJour = Math.max(1, Number(reglages['limite.appels_jour']) || 60);
-  const okMinute = await d.magasin.compter(`m:${acteur.userId}:${acteur.clientId}`, 60, parMinute);
-  const okJour = okMinute && await d.magasin.compter(`j:${acteur.userId}`, 86_400, parJour);
-  if (!okMinute || !okJour) {
-    await journal({ methode: 'limite', resultat: 'limite', detail: okMinute ? 'limite journalière' : 'limite par minute' });
-    return json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: `Limite d’appels atteinte (${okMinute ? parJour + ' par jour' : parMinute + ' par minute'}). Réessayer plus tard.` } }, 429, { ...cors, 'Retry-After': okMinute ? '3600' : '60' });
-  }
 
   const versionEntete = req.headers.get('mcp-protocol-version');
   if (versionEntete && !(VERSIONS_PROTOCOLE as readonly string[]).includes(versionEntete)) {
@@ -131,6 +157,35 @@ export async function traiterPost(req: Request, d: DependancesServeur): Promise<
   if (Array.isArray(msg)) return json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Lots JSON-RPC non pris en charge' } }, 400, cors);
 
   const maintenant = d.maintenant ? d.maintenant() : new Date();
+
+  /* Limites (correctif opérationnel 8/12) : seuls les appels d'outils comptent pour le quota par minute (par
+     personne et assistant) et par jour (par personne, journée de Paris). Le reste (initialize, tools/list,
+     notifications, ping…), refait à chaque conversation, n'a qu'un plafond large anti-emballement. Un refus
+     ne consomme rien (mcp.consommer_appel, un seul aller-retour) et donne le délai exact avant le prochain appel. */
+  const appelOutil = msg?.method === 'tools/call';
+  const parMinute = Math.max(1, Number(reglages['limite.appels_minute']) || LIMITE_MINUTE_DEFAUT);
+  const parJour = Math.max(1, Number(reglages['limite.appels_jour']) || LIMITE_JOUR_DEFAUT);
+  const compte = appelOutil
+    ? await d.magasin.consommerAppel({ cleMinute: `am:${acteur.userId}:${acteur.clientId}`, limiteMinute: parMinute, cleJour: `aj:${acteur.userId}`, limiteJour: parJour })
+    : await d.magasin.consommerAppel({ cleMinute: `ap:${acteur.userId}:${acteur.clientId}`, limiteMinute: LIMITE_PROTOCOLE_MINUTE, cleJour: null, limiteJour: null });
+  if (compte.refus) {
+    const fenetre = compte.refus;
+    const texte = !appelOutil ? `${LIMITE_PROTOCOLE_MINUTE} requêtes par minute` : fenetre === 'minute' ? `${parMinute} appels d’outils par minute` : `${parJour} appels d’outils par jour`;
+    const delai = delaiAvantFin(maintenant, fenetre);
+    const reprise = new Date(maintenant.getTime() + delai * 1000);
+    const reste = appelOutil && fenetre === 'minute' && compte.jour !== null ? Math.max(0, parJour - compte.jour) : null;
+    const message = `Limite de ${texte} atteinte. Prochain appel possible à ${heureParis(reprise)} (heure de Paris), dans ${dureeLisible(delai)}.`
+      + (reste !== null ? ` Reste aujourd’hui : ${reste}.` : '');
+    const donnees = { limite: texte, prochaine_requete_dans_s: delai, prochaine_requete_le: reprise.toISOString(), ...(reste !== null ? { reste_aujourdhui: reste } : {}) };
+    await journal({ methode: 'limite', outil: appelOutil ? String(msg?.params?.name ?? '').slice(0, 80) || null : null, resultat: 'limite', detail: texte });
+    const entetes = { ...cors, 'Retry-After': String(delai) };
+    // Appel d'outil : résultat d'outil en erreur, que l'assistant lit et rapporte (un 429 brut interrompt
+    // l'échange côté client sans dire combien attendre).
+    if (appelOutil && msg?.id !== undefined && msg?.id !== null) {
+      return json({ jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: message }], structuredContent: donnees } }, 200, entetes);
+    }
+    return json({ jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32000, message, data: donnees } }, 429, entetes);
+  }
   const env: EnvironnementProtocole = {
     acteur,
     outils: [...d.outils],

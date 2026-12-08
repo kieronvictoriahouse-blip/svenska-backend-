@@ -95,7 +95,7 @@ export default function AssistantsMcpPage() {
         <div style={{ display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <div>
             <div style={{ fontWeight: 700, color: arret ? T.red : T.green }}>{arret ? '⛔ Arrêt d’urgence actif : aucun outil n’est disponible' : '● Serveur en service'}</div>
-            <div style={petit}>Exécution des actions : <b>{etat.reglages['execution.active'] === true ? 'autorisée' : 'coupée'}</b> · {etat.usage_24h.appels} appels sur 24 h ({etat.usage_24h.refus} refus, {etat.usage_24h.erreurs} erreurs) · coût IA du serveur : 0 €</div>
+            <div style={petit}>Exécution des actions : <b>{etat.reglages['execution.active'] === true ? 'autorisée' : 'coupée'}</b> · {etat.usage_24h.appels_outils ?? 0} appels d’outils sur 24 h (limite {etat.usage_24h.limite_jour} par jour et par personne ; {etat.usage_24h.limites ?? 0} refus pour limite, {etat.usage_24h.refus} refus, {etat.usage_24h.erreurs} erreurs ; {etat.usage_24h.appels} requêtes en tout) · coût IA du serveur : 0 €</div>
           </div>
           {arret
             ? admin && <button className="sc-btn" style={plein} disabled={occupe} onClick={() => op({ op: 'arret_urgence', valeur: false }, 'Remettre le serveur MCP en service ?')}>Remettre en service</button>

@@ -44,6 +44,18 @@ export function magasinMemoire(init = {}) {
       t.compteurs.set(k, n);
       return n <= limite;
     },
+    // Même règle que mcp.consommer_appel (migration 504) : minute UTC, journée de Paris, refus sans consommation.
+    async consommerAppel({ cleMinute, limiteMinute, cleJour, limiteJour }) {
+      const d = new Date(maintenant());
+      const km = cleMinute + '|' + Math.floor(d.getTime() / 60_000);
+      const kj = cleJour ? cleJour + '|' + new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(d) : null;
+      const nm = t.compteurs.get(km) || 0, nj = kj ? (t.compteurs.get(kj) || 0) : null;
+      if (nm >= limiteMinute) return { refus: 'minute', minute: nm, jour: nj };
+      if (kj && nj >= limiteJour) return { refus: 'jour', minute: nm, jour: nj };
+      t.compteurs.set(km, nm + 1);
+      if (kj) t.compteurs.set(kj, nj + 1);
+      return { refus: null, minute: nm + 1, jour: kj ? nj + 1 : null };
+    },
     async journaliser(l) { t.journal.push({ ...l, le: maintenant() }); },
     async creerAction(a) {
       if (a.cle_idempotence && [...t.actions.values()].some(x => x.cle_idempotence === a.cle_idempotence)) throw new Error('doublon');

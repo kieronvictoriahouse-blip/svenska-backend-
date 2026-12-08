@@ -85,6 +85,9 @@ export interface Magasin {
   revoquerJeton(empreinte: string, motif: string): Promise<void>;
   toucherJeton(empreinte: string): Promise<void>;
   compter(cle: string, secondes: number, limite: number): Promise<boolean>;
+  /** Limites du transport (mcp.consommer_appel) : minute UTC et, si cleJour, journée de Paris, vérifiées
+   *  ensemble ; un refus ne consomme rien. Rend les compteurs (après l'appel s'il passe, en l'état sinon). */
+  consommerAppel(p: { cleMinute: string; limiteMinute: number; cleJour: string | null; limiteJour: number | null }): Promise<{ refus: 'minute' | 'jour' | null; minute: number; jour: number | null }>;
   journaliser(l: LigneJournal): Promise<void>;
   creerAction(a: Omit<Action, 'id' | 'statut' | 'cree_le' | 'confirme_le' | 'confirme_par' | 'canal' | 'execute_le' | 'resultat' | 'erreur'>): Promise<Action>;
   action(id: string): Promise<Action | null>;

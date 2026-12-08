@@ -16,6 +16,7 @@ import { creerJetonPersonnel } from './oauth';
 import { masquerEmail } from './confidentialite';
 import type { ConfigMcp } from './config';
 import { creerPont } from './pont';
+import { LIMITE_JOUR_DEFAUT } from './serveur';
 import { DOMAINES, type Acteur, type Magasin, type Outil, type Pont } from './types';
 
 export type DepsAdmin = { magasin: Magasin; config: ConfigMcp; mcp: any; auth: any; db: any; outils: readonly Outil[]; administrateurs: string[]; pontPour?: (a: Acteur) => Pont };
@@ -92,7 +93,7 @@ export async function etatEcran(user: User, d: DepsAdmin) {
   }
   const journalLignes = ((ok(journal, 'journal') as any[]) || []).filter(l => admin || l.user_id === user.id);
   const etatOutils = new Map(((ok(outilsEtat, 'outils') as any[]) || []).map(o => [o.nom, o]));
-  const usage = await d.mcp.from('journal').select('resultat, octets').gte('le', depuis24h).limit(20000);
+  const usage = await d.mcp.from('journal').select('methode, resultat, octets').gte('le', depuis24h).limit(20000);
   const u = (usage.error ? [] : usage.data || []) as any[];
   return {
     moi: { user_id: user.id, administrateur: admin, profil: listeProfils.find(p => p.user_id === user.id) ?? null },
@@ -114,11 +115,13 @@ export async function etatEcran(user: User, d: DepsAdmin) {
     journal: journalLignes.map(l => ({ ...l, personne: l.user_id ? libelle.get(l.user_id) ?? '?' : null })),
     usage_24h: {
       appels: u.length,
+      // Seuls les appels d'outils comptent pour la limite journalière (la poignée de main du client n'y entre pas).
+      appels_outils: u.filter(x => x.methode === 'tools/call').length,
       refus: u.filter(x => x.resultat === 'refuse').length,
       erreurs: u.filter(x => x.resultat === 'erreur').length,
       limites: u.filter(x => x.resultat === 'limite').length,
       octets: u.reduce((s, x) => s + (Number(x.octets) || 0), 0),
-      limite_jour: Number(reglages['limite.appels_jour']) || 60,
+      limite_jour: Number(reglages['limite.appels_jour']) || LIMITE_JOUR_DEFAUT,
     },
     cout_ia_serveur: 0,
   };
