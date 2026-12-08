@@ -1,4 +1,5 @@
 import { adressePubliqueEcrite, lirePublique, resoudreDns } from './import/adresse';
+import { lireHttpEpinglee } from './import/http-epingle';
 import { supabaseAdmin } from './supabase';
 
 const BUCKET       = process.env.NEXT_PUBLIC_SUPABASE_STORAGE_BUCKET || 'svenska-media';
@@ -65,6 +66,29 @@ export async function rapatrierGalerie(urls: unknown[]): Promise<unknown[]> {
   return sorties.filter(u => u !== null);
 }
 
+/** Avertissement affiché au back-office quand une ou plusieurs images n'ont pas été gardées. */
+export function messageImagesRetirees(n: number): string | null {
+  if (!Number.isInteger(n) || n <= 0) return null;
+  return n === 1
+    ? 'Une image a été retirée : son adresse n’est pas publique (adresse interne, identifiant ou port non standard).'
+    : `${n} images ont été retirées : leurs adresses ne sont pas publiques (adresse interne, identifiant ou port non standard).`;
+}
+
+/** Image principale et galerie d'une fiche, avec le nombre d'images retirées. */
+export async function rapatrierImagesFiche(f: { image_url?: unknown; extra_images?: unknown }): Promise<number> {
+  let retirees = 0;
+  if (typeof f.image_url === 'string' && f.image_url) {
+    f.image_url = await rapatrierOuGarder(f.image_url);
+    if (f.image_url === null) retirees++;
+  }
+  if (Array.isArray(f.extra_images) && f.extra_images.length > 0) {
+    const avant = f.extra_images.filter(u => u !== null).length;
+    f.extra_images = await rapatrierGalerie(f.extra_images);
+    retirees += avant - (f.extra_images as unknown[]).length;
+  }
+  return retirees;
+}
+
 /**
  * Télécharge une image externe et la ré-héberge dans notre bucket Supabase.
  * Retourne l'URL publique permanente, ou null en cas d'échec (image morte,
@@ -84,7 +108,7 @@ export async function rehostImage(srcUrl: string, folder = 'products'): Promise<
        lire une adresse interne au serveur par ce chemin). */
     const l = await lirePublique(new URL(srcUrl), {
       resoudre: resoudreDns,
-      fetch,
+      lireEpinglee: lireHttpEpinglee,
       entetes: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
         'Accept': 'image/avif,image/webp,image/png,image/jpeg,*/*',

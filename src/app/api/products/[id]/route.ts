@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { supabase, supabaseAdmin } from '@/lib/supabase';
-import { rapatrierGalerie, rapatrierOuGarder } from '@/lib/rehost-image';
+import { messageImagesRetirees, rapatrierImagesFiche } from '@/lib/rehost-image';
 import { pourVitrine } from '@/lib/produit-public';
 import { champsFiche, controlerFiche, messageDoublon } from '@/lib/fiche-produit';
 import { boutiqueDeRequete, codeBoutique } from '@/lib/boutique';
@@ -120,12 +120,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   // Rapatrie les nouvelles images externes dans notre Storage (évite les liens morts).
   // Échec : l'adresse d'origine n'est gardée que si elle est publique (rapatrierOuGarder).
-  if (typeof updateData.image_url === 'string' && updateData.image_url) {
-    updateData.image_url = await rapatrierOuGarder(updateData.image_url);
-  }
-  if (Array.isArray(updateData.extra_images)) {
-    updateData.extra_images = await rapatrierGalerie(updateData.extra_images);
-  }
+  const imagesRetirees = messageImagesRetirees(await rapatrierImagesFiche(updateData));
 
   /* Composition d'une box (migration 054). Nettoyée ici : une box ne se
      contient pas elle-même, et elle n'a jamais de rayon propre — son
@@ -210,7 +205,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     }
   }
 
-  return NextResponse.json({ product });
+  return NextResponse.json({ product, ...(imagesRetirees ? { warning: imagesRetirees } : {}) });
 }
 
 // ─── DELETE /api/products/[id] ────────────────────────────────────

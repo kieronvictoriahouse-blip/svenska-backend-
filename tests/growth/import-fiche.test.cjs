@@ -494,9 +494,24 @@ test('suite4 : rapatriement en échec — une adresse refusée n’est plus enre
     const galerie = await R.rapatrierGalerie(['https://cdn.exemple.com/a.jpg', 'http://10.0.0.5/x.jpg', '/rel.jpg', notre, 'https://moi@exemple.com/y.jpg', '']);
     assert.deepEqual(galerie, ['https://cdn.exemple.com/a.jpg', '/rel.jpg', notre, ''], 'adresses refusées retirées, ordre gardé');
     assert.equal(lectures, 1, 'notre image et les adresses refusées ne sont jamais lues');
-    for (const f of ['src/app/api/products/route.ts', 'src/app/api/products/[id]/route.ts']) {
+    // Images retirées : comptées et dites au back-office (« image retirée »).
+    const fiche = { image_url: 'http://10.0.0.5/x.jpg', extra_images: ['https://cdn.exemple.com/a.jpg', 'http://10.0.0.5/y.jpg', 'https://moi@exemple.com/z.jpg', ''] };
+    assert.equal(await R.rapatrierImagesFiche(fiche), 3);
+    assert.equal(fiche.image_url, null);
+    assert.deepEqual(fiche.extra_images, ['https://cdn.exemple.com/a.jpg', '']);
+    const saine = { image_url: 'https://cdn.exemple.com/a.jpg', extra_images: [] };
+    assert.equal(await R.rapatrierImagesFiche(saine), 0);
+    assert.equal(saine.image_url, 'https://cdn.exemple.com/a.jpg');
+    assert.equal(await R.rapatrierImagesFiche({}), 0);
+    assert.match(R.messageImagesRetirees(1), /^Une image a été retirée : son adresse n’est pas publique/);
+    assert.match(R.messageImagesRetirees(3), /^3 images ont été retirées/);
+    for (const n of [0, -1, 1.5, NaN]) assert.equal(R.messageImagesRetirees(n), null, String(n));
+    const rh = fs.readFileSync(path.join(racine, 'src/lib/rehost-image.ts'), 'utf8');
+    assert.ok(/f\.image_url = await rapatrierOuGarder\(/.test(rh) && /f\.extra_images = await rapatrierGalerie\(/.test(rh));
+    for (const [f, v] of [['src/app/api/products/route.ts', 'fields'], ['src/app/api/products/[id]/route.ts', 'updateData']]) {
       const src = fs.readFileSync(path.join(racine, f), 'utf8');
-      assert.ok(/image_url = await rapatrierOuGarder\(/.test(src) && /extra_images = await rapatrierGalerie\(/.test(src), f);
+      assert.ok(new RegExp(`const imagesRetirees = messageImagesRetirees\\(await rapatrierImagesFiche\\(${v}\\)\\);`).test(src), f);
+      assert.ok(/warning/.test(src) && /imagesRetirees \?/.test(src), f + ' : avertissement renvoyé');
       assert.ok(!/rehostImage\(/.test(src) && !/\|\| u\)/.test(src), f + ' : plus de repli brut sur l’adresse d’origine');
     }
   } finally {

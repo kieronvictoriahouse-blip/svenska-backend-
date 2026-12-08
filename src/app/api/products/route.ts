@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
-import { rapatrierGalerie, rapatrierOuGarder } from '@/lib/rehost-image';
+import { messageImagesRetirees, rapatrierImagesFiche } from '@/lib/rehost-image';
 import { resolveDiscount } from '@/lib/product-price';
 import { pourVitrine } from '@/lib/produit-public';
 import { champsFiche, controlerFiche, messageDoublon } from '@/lib/fiche-produit';
@@ -152,12 +152,7 @@ export async function POST(req: NextRequest) {
   // Rapatrie les images externes dans notre Storage (sinon liens morts type olw.se).
   // En cas d'échec on garde l'URL d'origine — mieux qu'aucune image —, mais
   // seulement si elle est publique (rapatrierOuGarder) : sinon, pas d'image.
-  if (typeof fields.image_url === 'string' && fields.image_url) {
-    fields.image_url = await rapatrierOuGarder(fields.image_url);
-  }
-  if (Array.isArray(fields.extra_images) && fields.extra_images.length > 0) {
-    fields.extra_images = await rapatrierGalerie(fields.extra_images);
-  }
+  const imagesRetirees = messageImagesRetirees(await rapatrierImagesFiche(fields));
 
   /* Box (migration 054) : composition nettoyée, et jamais de rayon propre. */
   let estBox = false;
@@ -181,7 +176,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: doublon || error.message }, { status: doublon ? 409 : 500 });
   }
 
-  const avertissements: string[] = [];
+  const avertissements: string[] = imagesRetirees ? [imagesRetirees] : [];
   if (stockInitial > 0) {
     const { poserStock } = await import('@/lib/stock');
     const m = await poserStock(data.id, stockInitial, {
