@@ -415,3 +415,56 @@ test('mémoire : un dossier ouvert à l’échéance passée devient un signal d
   assert.match(s[0].libelle, /Devis Kube.*2026-12-04/);
   assert.deepEqual(ag.signauxDeMemoire(undefined), []);
 });
+test('point 3 (contre-audit Conversion) : réglages et voyages préparés AVEC la finance → le rapport de l’agent ne cite que le titre, aucune valeur', async () => {
+  const proto = charger('src/lib/mcp/protocole.ts');
+  const { OUTILS } = charger('src/lib/mcp/outils/index.ts');
+  const actions = charger('src/lib/mcp/actions.ts');
+  const w = monde({ simulation: true });
+  const hier = new Date(MAINTENANT.getTime() - 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+  const avantHier = new Date(MAINTENANT.getTime() - 2 * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+  const params = [
+    { cle: 'achats.minimum_tournee_eur', valeur: 5129 }, { cle: 'tresorerie.reserve_eur', valeur: 6789 },
+    { cle: 'transport.voyages', valeur: { [avantHier]: { type: 'professionnel', transport: 'vehicule' } } },
+  ];
+  const ecritures = [];
+  const pont = { async appeler(_h, a) {
+    ecritures.push(a);
+    // Une écriture refusée par Supply avec la valeur dans son message : le détail d'erreur ne doit pas la porter.
+    if (a.corps?.cle === 'tresorerie.dettes_fournisseurs') return { statut: 400, json: { error: 'dettes 7531,19 € au-dessus du plafond 9876,54 €' } };
+    return { statut: 200, json: { ok: true } };
+  } };
+  const db = { schema: () => ({ from: () => { const f = []; const ch = { select: () => ch, eq: (k, v) => { f.push(r => r[k] === v || k === 'boutique_id'); return ch; }, maybeSingle: async () => ({ data: params.find(p => f.every(x => x(p))) ?? null, error: null }) }; return ch; } }) };
+  const fin = (() => { const p = w.m.t.profils.get(KIERON); return { userId: KIERON, libelle: p.libelle, emailMasque: null, clientId: 'c-k', assistant: 'claude', niveau: 3, domaines: new Set(['direction', 'achats', 'finance', 'actions']), outilsInterdits: new Set(), natureJeton: 'acces' }; })();
+  const outil = async (nom, args) => {
+    const env = { acteur: fin, outils: OUTILS, desactives: new Set(), arret: false, limiteOctets: 60000, contexte: { magasin: w.m, config: C, reglages: await w.m.reglages(), pont, maintenant: new Date(), db } };
+    const r = (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: nom, arguments: args } }, env)).result;
+    assert.equal(r.isError, false, nom + ' : ' + r.content[0].text);
+    return r.structuredContent.donnees;
+  };
+  const saisies = [
+    ['tresorerie.banque_releve', { eur: 8642.17, au: hier }], ['tresorerie.dettes_fournisseurs', { eur: 7531.19, au: hier }],
+    ['tresorerie.reserve_eur', 6123], ['achats.minimum_tournee_eur', 5773], ['direction.paliers_eur', [4100, 5200, 10300]],
+    ['cotisations.urssaf_payees', { '2026-11': 4321.98 }], ['conversion.garde_fou_rentabilite', { plancher_contribution_eur: 3.71 }],
+    ['economie.couts_par_commande', { emballage_web_eur: 0.87 }],
+  ];
+  const preparees = [];
+  for (const [cle, valeur] of saisies) preparees.push(await outil('parametres_preparer', { cle, valeur_json: JSON.stringify(valeur), motif: `saisie ${cle} 1357,24 €` }));
+  preparees.push(await outil('logistique_preparer_voyage', { jour: avantHier, type: 'mixte', transport: 'vehicule', part_pro: 0.37, motif: 'voyage mixte' }));
+  const v2 = await outil('logistique_preparer_voyage', { jour: hier, type: 'mixte', transport: 'colis', part_pro: 0.43, motif: 'voyage mixte 2' });
+  // Moitié confirmées (exécutées ou en échec), le reste en attente : les trois listes du rapport sont couvertes.
+  for (const d of preparees.filter((_, i) => i % 2 === 1 || i === 0)) await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: fin, canal: 'back_office', pontPour: () => pont, db });
+  const statuts = [...w.m.t.actions.values()].map(a => a.statut);
+  assert.ok(statuts.includes('executee') && statuts.includes('echec') && statuts.includes('en_attente'), statuts.join(','));
+  assert.match([...w.m.t.actions.values()].find(a => a.statut === 'echec').erreur, /7531/, 'l’erreur brute porte bien la valeur');
+  const b = await agent.cycleAgent(w.deps);
+  assert.notEqual(b.statut, 'erreur', b.message);
+  const texte = JSON.stringify(b.rapport) + agent.rapportHtml(b.rapport) + JSON.stringify(w.mcpT.agent_rapports);
+  for (const x of ['8642', '864217', '7531', '9876', '6123', '6789', '5773', '5129', '4100', '5200', '10300', '4321', '3.71', '3,71', '0.87', '0,87', '0.37', '0,37', '0.43', '0,43', '1357', 'minor', 'plancher', 'emballage', 'mixte', 'colis', '2026-11'])
+    assert.ok(!texte.includes(x), `valeur « ${x} » dans le rapport`);
+  const titres = [...b.rapport.actions_executees.map(x => x.quoi), ...b.rapport.decisions.map(x => x.quoi)].filter(q => /portée finance/.test(q));
+  assert.equal(titres.length, preparees.length + 1, 'chaque action financière reste citée, par son titre');
+  assert.ok(b.rapport.actions_executees.some(x => x.statut === 'échec' && x.detail === 'échec (détail visible avec la portée finance)'));
+  assert.ok(v2.action_id);
+  // Les params ne sont jamais lus pour le rapport.
+  assert.ok(!SELECTS.some(([t, s]) => t === 'actions' && /resume/.test(s) && /params/.test(s)), 'params lus avec les résumés');
+});

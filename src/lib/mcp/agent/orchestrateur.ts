@@ -18,7 +18,7 @@
       administrateurs MCP (Kieron, Victoria) quand le moteur est réel.
    ═══════════════════════════════════════════════════════════════════ */
 import { traiterMessage } from '../protocole';
-import { texteSansFinance } from '../outils/communs';
+import { vueLecteur } from '../actions';
 import { OUTILS } from '../outils';
 import type { ConfigMcp } from '../config';
 import type { Acteur, Magasin, Outil, Politique, Pont } from '../types';
@@ -237,8 +237,9 @@ async function construireRapport(d: DepsAgent, signaux: Signal[], memo: Awaited<
   const depuis = new Date(d.maintenant.getTime() - JOUR).toISOString();
   const growth = d.db.schema('growth');
   const [mcpExec, mcpAttente, gExec, gResultats] = await Promise.all([
-    d.mcp.from('actions').select('type, resume, params, statut, canal, execute_le, erreur').in('statut', ['executee', 'echec']).gte('execute_le', depuis).order('execute_le').limit(60),
-    d.mcp.from('actions').select('type, resume, params, cree_le').eq('statut', 'en_attente').gt('expire_le', d.maintenant.toISOString()).limit(30),
+    // Jamais les params : le rapport est lu par des assistants sans finance (outil agent_rapports).
+    d.mcp.from('actions').select('type, resume, statut, canal, execute_le, erreur').in('statut', ['executee', 'echec']).gte('execute_le', depuis).order('execute_le').limit(60),
+    d.mcp.from('actions').select('type, resume, cree_le').eq('statut', 'en_attente').gt('expire_le', d.maintenant.toISOString()).limit(30),
     growth.from('actions').select('engine, action_type, title, status, simulated, executed_at').eq('boutique_id', 'sc').gte('executed_at', depuis).order('executed_at').limit(40),
     growth.from('actions').select('engine, title, decision, actual_result, contribution_status, decided_at').eq('boutique_id', 'sc').gte('decided_at', depuis).limit(20),
   ]);
@@ -248,9 +249,12 @@ async function construireRapport(d: DepsAgent, signaux: Signal[], memo: Awaited<
   const canal: Record<string, string> = { politique: 'agent, sous autorisation', back_office: 'confirmée au back-office', conversation: 'confirmée en conversation' };
   // L'agent n'a jamais la finance : ses textes passent par le filtre d'un lecteur sans finance (contre-audit Supply I1),
   // quelle que soit la portée de qui a préparé l'action. Masquer avant de couper : un montant coupé en deux échapperait au filtre.
-  const quoiAction = (a: any) => (texteSansFinance(String(a.resume ?? '')) ?? '').slice(0, 200);
+  // Même vue qu'un assistant sans finance (vueLecteur) : type financier = titre seul, ni valeurs ni texte d'erreur
+  // (contre-audit Conversion du point 3 : les valeurs JSON sans devise échappaient au seul masque des montants).
+  const vue = (a: any) => vueLecteur({ domaines: new Set<string>() }, { type: String(a.type ?? ''), resume: String(a.resume ?? ''), consequences: [], resultat: null, erreur: a.erreur ? String(a.erreur) : null });
+  const quoiAction = (a: any) => (vue(a).resume ?? '').slice(0, 200);
   const actions_executees: Rapport['actions_executees'] = [
-    ...((mcpExec.data || []) as any[]).map(a => ({ quand: a.execute_le, quoi: quoiAction(a), par: canal[a.canal] || 'MCP', statut: a.statut === 'executee' ? 'exécutée' : 'échec', detail: a.erreur ? (texteSansFinance(String(a.erreur)) ?? '').slice(0, 160) : null })),
+    ...((mcpExec.data || []) as any[]).map(a => ({ quand: a.execute_le, quoi: quoiAction(a), par: canal[a.canal] || 'MCP', statut: a.statut === 'executee' ? 'exécutée' : 'échec', detail: a.erreur ? (vue(a).erreur ?? '').slice(0, 160) : null })),
     ...((gExec.data || []) as any[]).map(a => ({ quand: a.executed_at, quoi: `${a.engine} : ${String(a.title).slice(0, 180)}`, par: a.simulated ? 'Growth (simulation)' : 'Growth', statut: String(a.status) })),
   ];
   const resultats: Rapport['resultats'] = [
