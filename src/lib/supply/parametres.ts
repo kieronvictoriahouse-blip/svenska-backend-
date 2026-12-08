@@ -1,6 +1,7 @@
 import { validerRepartition } from './achats/budget';
 import { versMinor } from './commun';
 import { validerReglesBanque } from './finance/banque';
+import { validerParamsTournee, validerVoyage } from './transport/tournee';
 
 /* ═══════════════════════════════════════════════════════════════
    RÉGLAGES MODIFIABLES PAR LE TITULAIRE (supply.parametres)
@@ -117,6 +118,34 @@ export function validerParametre(cle: string, valeur: any, aujourdhui: string): 
         out.taux_contribution_min = n;
       }
       return { ok: true, valeur: out };
+    }
+    case 'transport.parametres': {
+      // Paramètres de tournée (S05) réglés par le titulaire : mêmes champs et bornes que l'outil « tournee ».
+      return validerParamsTournee(valeur);
+    }
+    case 'transport.voyages': {
+      // Type de chaque voyage d'achat réel, par date de début de tournée (correctif opérationnel du 8/12, point 5) :
+      // { "AAAA-MM-JJ": { type: professionnel|personnel|mixte, transport: vehicule|colis, part_pro? (mixte), note? } }.
+      if (!valeur || typeof valeur !== 'object' || Array.isArray(valeur)) return { ok: false, erreur: 'objet { "AAAA-MM-JJ": { type, transport, part_pro?, note? } } attendu' };
+      const entrees = Object.entries(valeur);
+      if (entrees.length > 200) return { ok: false, erreur: '200 voyages au plus' };
+      const out: Record<string, { type: string; transport: string; part_pro: number | null; note: string | null }> = {};
+      for (const [jour, v] of entrees) {
+        if (!jourValide(jour) || jour > aujourdhui) return { ok: false, erreur: 'date de voyage invalide ou future : ' + jour };
+        const r = validerVoyage(v);
+        if (!r.ok) return { ok: false, erreur: `${jour} : ${r.erreur}` };
+        const note = (v as any)?.note == null || (v as any).note === '' ? null : String((v as any).note).slice(0, 200);
+        out[jour] = { type: r.voyage.type, transport: r.voyage.transport, part_pro: r.voyage.partPro, note };
+      }
+      return { ok: true, valeur: out };
+    }
+    case 'direction.paliers_eur': {
+      // Objectifs de chiffre d'affaires mensuel du tableau de direction (défaut 3 500 / 5 000 / 10 000 / 25 000 €).
+      if (!Array.isArray(valeur) || valeur.length < 1 || valeur.length > 6) return { ok: false, erreur: 'liste de 1 à 6 montants attendue' };
+      const n = valeur.map(Number);
+      if (n.some(x => !Number.isFinite(x) || x < 100 || x > 1_000_000 || !Number.isInteger(x))) return { ok: false, erreur: 'montants entiers en euros, de 100 à 1 000 000' };
+      if (n.some((x, i) => i > 0 && x <= n[i - 1])) return { ok: false, erreur: 'montants strictement croissants' };
+      return { ok: true, valeur: n };
     }
     case 'fiscal.franchise_tva':
       return typeof valeur === 'boolean' ? { ok: true, valeur } : { ok: false, erreur: 'vrai ou faux attendu' };

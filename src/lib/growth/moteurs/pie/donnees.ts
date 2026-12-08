@@ -1,6 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase';
 import { chargerLots, composition } from '@/lib/lots';
-import { donneesReappro } from '@/lib/reappro';
+import { donneesReappro, sourcesTicket } from '@/lib/reappro';
 import { quantitesReservees } from '@/lib/reserve';
 import { growthDb, toutLire } from '../../db';
 import { ETIQUETTE_MASQUE, type DonneesPie, type SourcePie } from './analyse';
@@ -45,6 +45,9 @@ export async function chargerDonneesPie(boutique: string, maintenant: Date): Pro
     for (const l of lignes) if (l.product_id) alertes[l.product_id] = (alertes[l.product_id] || 0) + 1;
   } catch { /* table absente : aucune alerte */ }
 
+  // Prix relevés sur ticket illisibles : pas de liste sans eux (jamais de liste partielle, correctif du 8/12, point 5).
+  if (!reappro.prixTickets.lus) throw new Error('prix relevés (supply.prix_fournisseurs) : lecture impossible');
+
   // Sources et quantités en route : écran d'achat pour les actifs, même règle pour les masqués.
   const enRoute: Record<string, number> = {};
   const sources: Record<string, SourcePie[]> = {};
@@ -65,11 +68,17 @@ export async function chargerDonneesPie(boutique: string, maintenant: Date): Pro
     for (const p of produits) parProduit[p.id] = p;
     for (const id of masques) {
       enRoute[id] = route[id] || 0;
-      sources[id] = (ps || []).filter((s: any) => s.product_id === id).map((s: any) => ({
-        fournisseur_id: s.supplier_id, cout: Number(s.cost_eur) > 0 ? Number(s.cost_eur) : null,
-        pack: Math.max(1, Number(s.pack_size) || Number(parProduit[id]?.pack_size) || 1),
-        habituel: !!s.is_preferred, fois: Number(s.times_bought) || 0,
-      }));
+      const fiches = (ps || []).filter((s: any) => s.product_id === id);
+      sources[id] = [
+        ...fiches.map((s: any) => ({
+          fournisseur_id: s.supplier_id, cout: Number(s.cost_eur) > 0 ? Number(s.cost_eur) : null,
+          pack: Math.max(1, Number(s.pack_size) || Number(parProduit[id]?.pack_size) || 1),
+          habituel: !!s.is_preferred, fois: Number(s.times_bought) || 0,
+        })),
+        // Même règle que l'écran d'achat : magasin du ticket rapproché d'une fiche, aucun coût recopié.
+        ...sourcesTicket(reappro.prixTickets.parProduit[id], fiches, parProduit[id]?.pack_size)
+          .map(s => ({ fournisseur_id: s.sup, cout: null, pack: s.pack, habituel: false, fois: 0 })),
+      ];
     }
   }
 

@@ -10,11 +10,12 @@ import { ajouterJours, REGLE_VERSION, versMinor } from './commun';
 import { lireParametres, supplyDb, toutLire } from './db';
 import { estPerime, faitCite, type FaitCite, reconnaitre, repondre } from './direction/questions';
 import { construireDirection } from './direction/tableau';
+import { validerParametre } from './parametres';
 import { agregerLignes, type AxeEconomie, type LigneEconomie, resumeEconomie } from './rentabilite/economie';
 import { joursDeVente90, mouvementsParProduit } from './stock/calcul';
 import { lireBanque } from './taches/compta';
 import { type BonAchat, ecartModele, etiquettesContreCommandes, scenariosTournee, tourneesReelles } from './transport/reel';
-import { PARAMS_DEFAUT } from './transport/tournee';
+import { paramsTournee, partManquante, validerVoyage } from './transport/tournee';
 
 /* ═══════════════════════════════════════════════════════════════
    LECTURES SUPPLY PARTAGÉES — routes /api/supply et serveur MCP
@@ -59,7 +60,7 @@ const FAITS_DIRECTION = [
 
 /** Tableau de direction, assemblé des faits du moteur. Une source illisible est listée, jamais comptée 0. */
 export async function lireDirection(boutique: string, maintenant: Date = new Date()) {
-  const [faits, tres, anomalies, prop, mie, decisions, jobs, alertes] = await Promise.all([
+  const [faits, tres, anomalies, prop, mie, decisions, jobs, alertes, reglages] = await Promise.all([
     supplyDb().from('faits').select('cle, montant_minor, quantite, statut, fiabilite, source, source_ref, periode_debut, periode_fin, detail, maj_le')
       .eq('boutique_id', boutique).eq('regle_version', REGLE_VERSION).in('cle', FAITS_DIRECTION),
     supplyDb().from('tresorerie_instantanes').select('au, projection, manquants').eq('boutique_id', boutique).order('au', { ascending: false }).limit(1),
@@ -73,9 +74,12 @@ export async function lireDirection(boutique: string, maintenant: Date = new Dat
     // Alertes ouvertes de l'orchestrateur (orc.sante_infra : RLS, sauvegarde, taille de base, tâches en échec ou en retard).
     growthDb().from('alerts').select('severity, source, message, opened_at').eq('boutique_id', boutique).is('resolved_at', null)
       .order('opened_at', { ascending: false }).limit(50),
+    // Objectifs de CA réglés par le titulaire ; illisibles : les paliers par défaut, dits tels.
+    supplyDb().from('parametres').select('valeur').eq('boutique_id', boutique).eq('cle', 'direction.paliers_eur').maybeSingle(),
   ]);
   if (faits.error) throw new ErreurLecture('faits : ' + faits.error.message);
   const decision = new Map((decisions.data || []).map((d: any) => [d.opportunite_id, d.decision]));
+  const paliersRegles = reglages.error ? null : validerParametre('direction.paliers_eur', (reglages.data as any)?.valeur, jourDe(maintenant));
   const direction = construireDirection({
     maintenant, auj: jourDe(maintenant),
     faits: (faits.data || []) as any[],
@@ -86,6 +90,7 @@ export async function lireDirection(boutique: string, maintenant: Date = new Dat
       .map((o: any) => ({ ...o, confiance: o.confiance === null ? null : Number(o.confiance), decision: decision.get(o.opportunite_id) ?? null })),
     moteurs: jobs.error ? [] : (jobs.data || []) as any[],
     alertes: alertes.error ? [] : (alertes.data || []) as any[],
+    paliers: paliersRegles?.ok ? (paliersRegles.valeur as number[]) : null,
   });
   const illisibles = [tres.error && 'trésorerie', anomalies.error && 'anomalies', prop.error && 'propositions', decisions.error && 'décisions', jobs.error && 'tâches',
     alertes.error && 'alertes'].filter(Boolean) as string[];
@@ -254,11 +259,15 @@ const nombre = (v: unknown) => (v === null || v === undefined || v === '' || !Nu
 export async function lireTransport(boutique: string, auj: string = new Date().toISOString().slice(0, 10)) {
   const depuis = ajouterJours(auj, -365);
   try {
-    const [bons, banque, payees] = await Promise.all([
+    const [bons, banque, payees, reglages] = await Promise.all([
       toutLire((de, a) => supabaseAdmin.from('purchase_orders').select('number, status, supplier_name, subtotal, shipping, created_at').order('created_at').range(de, a), 'bons d’achat'),
       lireBanque(boutique),
       toutLire((de, a) => growthDb().from('v_paid_orders').select('id, jour, canal').eq('boutique_id', boutique).gte('jour', depuis).order('id').range(de, a), 'commandes payées'),
+      lireParametres(boutique),
     ]);
+    // Paramètres de tournée réglés par le titulaire (« transport.parametres ») et type des voyages réels (« transport.voyages »).
+    const params = paramsTournee(reglages['transport.parametres']);
+    const voyages: Record<string, any> = reglages['transport.voyages'] && typeof reglages['transport.voyages'] === 'object' ? reglages['transport.voyages'] : {};
     const details = new Map<string, any>();
     const ids = payees.filter((o: any) => o.canal !== 'caisse').map((o: any) => String(o.id));
     for (let i = 0; i < ids.length; i += 150) {
@@ -280,15 +289,20 @@ export async function lireTransport(boutique: string, auj: string = new Date().t
     }), banque.length > 0);
     return {
       entrant: {
-        tournees: tournees.slice(0, 24).map(t => ({ ...t, modele: ecartModele(t) })),
-        note: 'Port saisi sur les bons d’achat (aucune facture de transporteur dans Odoo). Montants en euros.',
+        tournees: tournees.slice(0, 24).map(t => {
+          // Type du voyage saisi par le titulaire pour le jour de début de la tournée ; sinon « non classé » (jamais supposé).
+          const v = voyages[t.du] ? validerVoyage(voyages[t.du]) : null;
+          return { ...t, modele: ecartModele(t, params), voyage: v && v.ok ? { ...v.voyage, note: voyages[t.du]?.note ?? null, cout_trajet: partManquante(v.voyage) ? 'manquant' : 'calculable' } : null };
+        }),
+        voyages_non_classes: tournees.slice(0, 24).filter(t => !voyages[t.du]).length,
+        note: 'Port saisi sur les bons d’achat (aucune facture de transporteur dans Odoo). Montants en euros. Type de voyage : Supply → Paramètres (« transport.voyages »), par date de début de tournée.',
       },
       scenarios: {
-        params: PARAMS_DEFAUT,
+        params,
         taux_port_reel: derniereAvecPort?.tauxPort ?? null,
         tournee_reference: derniereAvecPort ? { du: derniereAvecPort.du, marchandises_eur: derniereAvecPort.marchandisesEur, port_eur: derniereAvecPort.portEur } : null,
-        lignes: scenariosTournee([300, 575, 750, 1000, 1500, 2500, 5000], PARAMS_DEFAUT, derniereAvecPort?.tauxPort ?? null),
-        note: 'Rémunération 500 kr par déplacement, kilométrage à part. Palette : aucun devis, donc manquante.',
+        lignes: scenariosTournee([300, 575, 750, 1000, 1500, 2500, 5000], params, derniereAvecPort?.tauxPort ?? null),
+        note: `Rémunération ${params.remunerationSek} kr par déplacement, kilométrage à part (voyage professionnel, envoi par colis). Palette : aucun devis, donc manquante.`,
       },
       sortant: { mois: sortant.slice(0, 12), banque_importee: banque.length > 0 },
     };

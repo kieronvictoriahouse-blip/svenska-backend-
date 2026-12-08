@@ -14,8 +14,10 @@ export async function POST(req: NextRequest) {
   const cle = String(c?.cle || '');
   const v = validerParametre(cle, c?.valeur, jourDe(new Date()));
   if (!v.ok) return reponse({ error: v.erreur }, 400);
+  // Trace : « admin:<id> » depuis le back-office, « mcp:<libellé> » quand le serveur MCP relaie une confirmation.
+  const modifiePar = g.auteur.startsWith('mcp:') ? g.auteur : `admin:${g.adminId}`;
   const { error } = await supplyDb().from('parametres').upsert({
-    boutique_id: g.boutique, cle, valeur: v.valeur, modifie_par: `admin:${g.adminId}`, modifie_le: new Date().toISOString(),
+    boutique_id: g.boutique, cle, valeur: v.valeur, modifie_par: modifiePar, modifie_le: new Date().toISOString(),
   }, { onConflict: 'boutique_id,cle' });
   if (error) return reponse({ error: error.message }, 500);
   return reponse({ ok: true, cle, valeur: v.valeur });

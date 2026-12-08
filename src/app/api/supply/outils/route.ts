@@ -3,7 +3,8 @@ import { corpsJson, estReponse, garde, reponse } from '@/lib/supply/api';
 import { supplyDb } from '@/lib/supply/db';
 import { comparerAcheteur, type EntreeAcheteur } from '@/lib/supply/simulation/acheteur';
 import { simuler, type Hypotheses } from '@/lib/supply/simulation/niveaux';
-import { coutTournee, grille, PARAMS_DEFAUT, type ParamsTournee } from '@/lib/supply/transport/tournee';
+import { lireParametres } from '@/lib/supply/db';
+import { coutTournee, grille, MOTIF_PART_MANQUANTE, PARAMS_DEFAUT, paramsTournee, partManquante, type ParamsTournee, validerParamsTournee, validerVoyage, type Voyage, VOYAGE_DEFAUT } from '@/lib/supply/transport/tournee';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,20 +26,23 @@ export async function POST(req: NextRequest) {
   if (estReponse(c)) return c;
 
   if (c?.outil === 'tournee') {
-    const p: ParamsTournee = { ...PARAMS_DEFAUT };
-    for (const k of ['sekParEur', 'kmAllerRetour', 'sekParKm', 'remunerationSek', 'tarifColisEur', 'kgMaxColis', 'emballageParColisEur', 'coefEmballage', 'kgParEurRepli'] as const) {
-      if (c.params?.[k] != null) {
-        const n = nombre(c.params[k], 0, 100_000);
-        if (n === null) return reponse({ error: 'paramètre invalide : ' + k }, 400);
-        (p as any)[k] = n;
-      }
+    // Base : le modèle recouvert des paramètres réglés par le titulaire (« transport.parametres »), puis ceux de l'appel.
+    const regles = await lireParametres(g.boutique);
+    const v = c.params == null ? { ok: true as const, valeur: {} } : validerParamsTournee(c.params);
+    if (!v.ok) return reponse({ error: v.erreur }, 400);
+    const p: ParamsTournee = { ...paramsTournee(regles['transport.parametres']), ...v.valeur };
+    let voyage: Voyage = VOYAGE_DEFAUT;
+    if (c.voyage != null) {
+      const vv = validerVoyage(c.voyage);
+      if (!vv.ok) return reponse({ error: vv.erreur }, 400);
+      voyage = vv.voyage;
     }
-    if (p.kgMaxColis <= 0 || p.sekParEur <= 0) return reponse({ error: 'paramètres invalides' }, 400);
     const valeur = nombre(c.valeur_eur, 0, 50_000);
     const kg = c.kg == null ? (valeur ?? 0) * p.kgParEurRepli : nombre(c.kg, 0, 10_000);
     if (valeur === null || kg === null) return reponse({ error: 'valeur ou poids invalide' }, 400);
-    return reponse({ cout: coutTournee(valeur, kg, p), grille: grille(p, nombre(c.taux_cible, 0.01, 1) ?? 0.30), params: p,
-      poids_statut: c.kg == null ? 'hypothese' : 'saisi' });
+    if (partManquante(voyage)) return reponse({ cout: 'manquant', grille: null, params: p, voyage, manquant: [MOTIF_PART_MANQUANTE] });
+    return reponse({ cout: coutTournee(valeur, kg, p, voyage), grille: grille(p, nombre(c.taux_cible, 0.01, 1) ?? 0.30, undefined, voyage), params: p,
+      voyage, poids_statut: c.kg == null ? 'hypothese' : 'saisi' });
   }
 
   if (c?.outil === 'simulation') {

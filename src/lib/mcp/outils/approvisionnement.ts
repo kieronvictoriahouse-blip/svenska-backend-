@@ -1,6 +1,7 @@
 import { POST as routeAchatsEnregistrer } from '@/app/api/supply/achats/route';
 import { REGLE_VERSION } from '@/lib/supply/commun';
 import { estPerime } from '@/lib/supply/direction/questions';
+import { choisirFournisseurs } from '@/lib/supply/fournisseurs/nom';
 import { simulerAchat, statutErreur } from '@/lib/supply/lecture';
 import { declarerTypeAction, preparerAction } from '../actions';
 import { canonique, empreinte } from '../crypto';
@@ -67,8 +68,10 @@ export const outilsApprovisionnement: Outil[] = [
     async executer(ctx, a) {
       let fournisseur: { id: string; company: string } | null = null;
       if (a.magasin) {
-        const motif = String(a.magasin).replace(/[%_,()]/g, '').trim();
-        const fs = (lu(await ctx.db.from('contacts').select('id, company').eq('type', 'supplier').eq('is_active', true).ilike('company', `${motif}%`).limit(5), 'fournisseurs') as any[]) || [];
+        const motif = String(a.magasin).trim();
+        // Comparaison sans accents ni casse (« Gekås » trouve « GEKAS ») : correctif opérationnel du 8/12, point 5.
+        const tous = (lu(await ctx.db.from('contacts').select('id, company').eq('type', 'supplier').eq('is_active', true).limit(500), 'fournisseurs') as any[]) || [];
+        const fs = choisirFournisseurs(tous, motif);
         if (!fs.length) throw new ErreurOutil(`Aucun fournisseur actif dont le nom commence par « ${motif} ».`, 'introuvable');
         if (fs.length > 1) throw new ErreurOutil(`Plusieurs fournisseurs correspondent : ${fs.map(f => f.company).join(', ')}. Préciser le nom.`);
         fournisseur = fs[0];

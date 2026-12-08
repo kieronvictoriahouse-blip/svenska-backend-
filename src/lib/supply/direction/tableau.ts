@@ -38,6 +38,8 @@ export type EntreeDirection = {
   moteurs: Array<{ code: string; engine: string; enabled: boolean; last_run_at: string | null; last_status: string | null; last_message: string | null }>;
   /** Alertes ouvertes de l'orchestrateur (growth.alerts, resolved_at nul : santé de l'infra, tâches en échec ou en retard). */
   alertes?: Array<{ severity: string; source: string; message: string; opened_at: string }>;
+  /** Objectifs de CA mensuel réglés par le titulaire (« direction.paliers_eur ») ; absents : PALIERS_EUR. */
+  paliers?: number[] | null;
 };
 export type Action = { priorite: 'haute' | 'moyenne' | 'info'; texte: string; ou: string };
 
@@ -162,9 +164,10 @@ export function construireDirection(e: EntreeDirection) {
   // ─── Paliers de CA mensuel
   const precedent = c('ventes.ca.mois_precedent');
   const base = projection.minor !== null ? { c: projection, libelle: 'CA projeté du mois' } : { c: precedent, libelle: 'CA du mois précédent' };
-  const paliers = PALIERS_EUR.map(p => ({ cible_eur: p, pct: base.c.minor === null ? null : Math.min(100, Math.round((base.c.minor / (p * 100)) * 1000) / 10),
+  const cibles: readonly number[] = Array.isArray(e.paliers) && e.paliers.length ? e.paliers : PALIERS_EUR;
+  const paliers = cibles.map(p => ({ cible_eur: p, pct: base.c.minor === null ? null : Math.min(100, Math.round((base.c.minor / (p * 100)) * 1000) / 10),
     atteint: base.c.minor !== null && base.c.minor >= p * 100 }));
-  const prochain = base.c.minor === null ? null : PALIERS_EUR.find(p => base.c.minor! < p * 100) ?? null;
+  const prochain = base.c.minor === null ? null : cibles.find(p => base.c.minor! < p * 100) ?? null;
 
   // ─── Anomalies et faits périmés
   const hautes = e.anomalies.filter(a => a.gravite === 'haute');
@@ -242,7 +245,8 @@ export function construireDirection(e: EntreeDirection) {
     moteurs: { ...moteurs, alertes: alertes.slice(0, 10).map(a => ({ gravite: a.severity, source: a.source, message: a.message.slice(0, 200), le: a.opened_at })) },
     paliers: { base: { ...base.c, libelle: base.libelle }, paliers, prochain_eur: prochain,
       ecartProchainMinor: prochain === null || base.c.minor === null ? null : prochain * 100 - base.c.minor,
-      note: 'paliers de chiffre d’affaires mensuel (hypothèse provisoire : CA, pas bénéfice)' },
+      origine: cibles === PALIERS_EUR ? 'defaut' : 'titulaire',
+      note: cibles === PALIERS_EUR ? 'paliers de chiffre d’affaires mensuel (hypothèse provisoire : CA, pas bénéfice)' : 'objectifs de chiffre d’affaires mensuel réglés par le titulaire (CA, pas bénéfice)' },
     perimes,
   };
 }

@@ -1,11 +1,12 @@
 import { GET as routeAchatsLire } from '@/app/api/supply/achats/route';
 import { choixLisibles, simulerAchat, statutErreur } from '@/lib/supply/lecture';
 import { lireParametres } from '@/lib/supply/db';
+import { choisirFournisseurs, memeEnseigne } from '@/lib/supply/fournisseurs/nom';
 import { REGLE_VERSION } from '@/lib/supply/commun';
 import { GET as routeOpportunites } from '@/app/api/supply/opportunites/route';
 import { GET as routePrix } from '@/app/api/supply/prix/route';
 import { NIVEAUX, simuler, type Hypotheses } from '@/lib/supply/simulation/niveaux';
-import { coutTournee, grille, PARAMS_DEFAUT } from '@/lib/supply/transport/tournee';
+import { coutTournee, grille, MOTIF_PART_MANQUANTE, PARAMS_DEFAUT, paramsTournee, partManquante, type ParamsTournee, validerVoyage, type Voyage, VOYAGE_DEFAUT } from '@/lib/supply/transport/tournee';
 import { S } from '../schema';
 import type { Outil } from '../types';
 import { ErreurOutil } from '../types';
@@ -114,8 +115,10 @@ export const outilsAchats: Outil[] = [
       const change = tauxSekParEur();
       const budgetEur = a.budget_eur ?? Math.round((a.budget_sek / change.taux) * 100) / 100;
       // Fournisseur : fiche « supplier » du back-office (id et raison sociale seulement, aucun nom de personne).
-      const motif = String(a.magasin || 'Gekås').replace(/[%_,()]/g, '').trim();
-      const fs = (lu(await ctx.db.from('contacts').select('id, company').eq('type', 'supplier').eq('is_active', true).ilike('company', `${motif}%`).limit(5), 'fournisseurs') as any[]) || [];
+      const motif = String(a.magasin || 'Gekås').trim();
+      // Comparaison sans accents ni casse (« Gekås » trouve « GEKAS ») : correctif opérationnel du 8/12, point 5.
+      const tous = (lu(await ctx.db.from('contacts').select('id, company').eq('type', 'supplier').eq('is_active', true).limit(500), 'fournisseurs') as any[]) || [];
+      const fs = choisirFournisseurs(tous, motif);
       if (!fs.length) throw new ErreurOutil(`Aucun fournisseur actif dont le nom commence par « ${motif} ».`, 'introuvable');
       if (fs.length > 1) throw new ErreurOutil(`Plusieurs fournisseurs correspondent : ${fs.map(f => f.company).join(', ')}. Préciser le nom.`);
       let sim: Awaited<ReturnType<typeof simulerAchat>>;
@@ -136,10 +139,11 @@ export const outilsAchats: Outil[] = [
       ]) : [{ data: [], error: null }, { data: [], error: null }];
       const nom = new Map(((produits as any).data || []).map((p: any) => [p.id, p]));
       const dernierPrix = new Map<string, { prix: number; magasin: string; le: string }>();
-      const cible = String(a.magasin || 'Gekås').toLowerCase().slice(0, 4);
+      // Magasin du ticket (texte libre : « Gekås Ullared »…) comparé sans accents ni casse, mot entier, à la fiche choisie
+      // (« GEKAS ») — pas à la saisie, qui pourrait désigner une autre enseigne (« ICA » ≠ « ICA Maxi ») : correctif du 8/12, point 5.
       for (const l of ((prix as any).data || []) as any[]) {
         if (dernierPrix.has(l.product_id)) continue;
-        if (String(l.magasin).toLowerCase().startsWith(cible)) dernierPrix.set(l.product_id, { prix: Number(l.prix_sek), magasin: l.magasin, le: l.releve_le });
+        if (Number(l.prix_sek) > 0 && memeEnseigne(l.magasin, fs[0].company)) dernierPrix.set(l.product_id, { prix: Number(l.prix_sek), magasin: l.magasin, le: l.releve_le });
       }
       const ENV: Record<string, string> = { reassort: 'Påfyllning', croissance: 'Tillväxt', tests: 'Test' };
       // Sans la portée finance (B1 de Supply) : produits, EAN et quantités seulement — ni prix d'achat, ni sommes, ni budget.
@@ -221,18 +225,37 @@ export const outilsAchats: Outil[] = [
     domaine: 'achats',
     niveau: 2,
     lectureSeule: true,
-    description: 'Coût rendu d’une tournée en Suède pour une valeur d’achat (et un poids si connu) : rémunération acheteuse, kilomètres, colis, emballage, taux de coût logistique, et grille 300–3 000 €. Fonctions pures du moteur Supply (S05), paramètres par défaut du moteur ; rien n’est écrit.',
+    description: 'Coût rendu d’une tournée en Suède pour une valeur d’achat (et un poids si connu) : rémunération acheteuse, kilomètres, colis, emballage, taux de coût logistique, et grille 300–3 000 €. Type de voyage facultatif : professionnel (kilométrage compté), personnel (kilométrage non compté), mixte (kilométrage à la part professionnelle, à donner) ; transport dans notre véhicule (ni colis ni emballage de colis) ou par colis. Sans voyage : professionnel par colis. Fonctions pures du moteur Supply (S05), paramètres réglés par le titulaire sinon ceux du modèle ; rien n’est écrit.',
     entree: S.objet({
       valeur_eur: S.nombre('Valeur des achats en euros', 0, 50_000),
       kg: S.nombre('Poids total en kg (sinon estimé)', 0, 10_000),
       taux_cible: S.nombre('Taux de coût logistique visé (0,01–1)', 0.01, 1),
+      voyage: S.objet({
+        type: S.choix('Type de voyage', ['professionnel', 'personnel', 'mixte']),
+        transport: S.choix('Transport de la marchandise', ['vehicule', 'colis']),
+        part_pro: S.nombre('Part professionnelle du voyage mixte (0–1 exclus), jamais supposée', 0.01, 0.99),
+      }, ['type', 'transport']),
     }, ['valeur_eur']),
     async executer(ctx, a) {
       // Même montage que la route /api/supply/outils (outil « tournee »), sans l'appeler.
-      const p = { ...PARAMS_DEFAUT };
+      const avert: string[] = [];
+      let p: ParamsTournee = { ...PARAMS_DEFAUT };
+      try { p = paramsTournee((await lireParametres('sc'))['transport.parametres']); }
+      catch { avert.push('Paramètres réglés par le titulaire illisibles : paramètres du modèle.'); }
+      let voyage: Voyage = VOYAGE_DEFAUT;
+      if (a.voyage) {
+        const v = validerVoyage(a.voyage);
+        if (!v.ok) throw new ErreurOutil(v.erreur);
+        voyage = v.voyage;
+      }
       const kg = a.kg ?? a.valeur_eur * p.kgParEurRepli;
-      const r = { cout: coutTournee(a.valeur_eur, kg, p), grille: grille(p, a.taux_cible ?? 0.30), params: p, poids_statut: a.kg == null ? 'hypothese' : 'saisi' };
-      return { donnees: r, statut_donnees: 'estime', sources: ['moteur Supply S05 (transport/tournee.ts)'], avertissements: a.kg == null ? ['Poids non fourni : estimé à partir de la valeur (hypothèse).'] : undefined };
+      if (partManquante(voyage)) {
+        return { donnees: { cout: 'manquant', grille: null, params: p, voyage }, statut_donnees: 'manquant', sources: ['moteur Supply S05 (transport/tournee.ts)'], avertissements: [MOTIF_PART_MANQUANTE, ...avert] };
+      }
+      const r = { cout: coutTournee(a.valeur_eur, kg, p, voyage), grille: grille(p, a.taux_cible ?? 0.30, undefined, voyage), params: p, voyage, poids_statut: a.kg == null ? 'hypothese' : 'saisi' };
+      if (a.kg == null) avert.push('Poids non fourni : estimé à partir de la valeur (hypothèse).');
+      if (!a.voyage) avert.push('Type de voyage non donné : voyage professionnel, envoi par colis (modèle d’origine).');
+      return { donnees: r, statut_donnees: 'estime', sources: ['moteur Supply S05 (transport/tournee.ts)'], avertissements: avert.length ? avert : undefined };
     },
   },
   {

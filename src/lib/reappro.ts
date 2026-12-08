@@ -1,5 +1,13 @@
 import { supabaseAdmin } from '@/lib/supabase';
 import { BOUTIQUE_DEFAUT, configBoutique } from '@/lib/boutique';
+import { rapprocherPrixTickets, type PrixTicket, type SourceTicket } from '@/lib/supply/fournisseurs/nom';
+
+/** Sources « ticket » d'un article, pour les fournisseurs sans fiche product_suppliers (aucun coût recopié). */
+export function sourcesTicket(t: SourceTicket[] | undefined, fiches: Array<{ supplier_id: string }>, packProduit: unknown) {
+  return (t || [])
+    .filter(x => !fiches.some(s => s.supplier_id === x.sup))
+    .map(x => ({ sup: x.sup, cost: 0, sek: x.sek, pack: Math.max(1, Number(packProduit) || 1), fois: 0, habituel: false, origine: 'ticket' as const, releve_le: x.releve_le }));
+}
 
 /* ═══════════════════════════════════════════════════════════════
    DONNÉES DE L'ÉCRAN DE COMMANDE D'ACHAT
@@ -29,7 +37,7 @@ const J = (v: any): any[] => {
 };
 
 export async function donneesReappro() {
-  const [{ data: fournisseurs }, { data: produits }, { data: velocites }, { data: sources }, { data: achats }, { data: cfg }] =
+  const [{ data: fournisseurs }, { data: produits }, { data: velocites }, { data: sources }, { data: achats }, { data: cfg }, prixTickets] =
     await Promise.all([
       supabaseAdmin.from('contacts')
         .select('id, company, first_name, last_name, city, lead_time_days, free_shipping_sek, min_order_sek, last_order_at')
@@ -44,6 +52,10 @@ export async function donneesReappro() {
       /* Achats = l'entreprise, commune aux vitrines : config par défaut.
          Une lecture ratée donne le taux de repli, comme avant. */
       configBoutique(BOUTIQUE_DEFAUT, '*').then(data => ({ data }), () => ({ data: null })),
+      /* Derniers prix relevés sur ticket, du plus récent au plus ancien (correctif du 8/12, point 5). */
+      supabaseAdmin.schema('supply').from('prix_fournisseurs')
+        .select('product_id, magasin, prix_sek, releve_le')
+        .order('releve_le', { ascending: false }).limit(10000),
     ]);
 
   const vitesse = Object.fromEntries((velocites || []).map(v => [v.product_id, v]));
@@ -72,6 +84,15 @@ export async function donneesReappro() {
 
   const nomDe = Object.fromEntries((fournisseurs || []).map(c => [c.id, nomFournisseur(c)]));
 
+  /* Un article acheté sur ticket chez un magasin, sans fiche product_suppliers
+     vers ce fournisseur, n'apparaissait pas chez lui (la plupart des articles
+     relevés chez Gekås, lecture du 8/12). Le magasin du ticket est rapproché d'UNE fiche
+     fournisseur (nom sans accents ni casse, mot entier), sinon « non rapproché ».
+     Source « ticket » : aucun coût recopié (cost 0 → le coût du produit
+     s'applique), sek = dernier prix relevé. */
+  const tickets = rapprocherPrixTickets(prixTickets.error ? [] : (prixTickets.data || []) as PrixTicket[],
+    (fournisseurs || []).map(c => ({ id: c.id, nom: nomFournisseur(c) })));
+
   const NEUF_JOURS = 45;      // « nouveauté » : pas d'historique exploitable
 
   const catalogue = (produits || [])
@@ -97,14 +118,17 @@ export async function donneesReappro() {
         image_url: p.image_url || null,
         /* Toutes les enseignes qui vendent cet article, avec leur prix.
            L'ecran filtre sur celle qui est selectionnee. */
-        sources: chezEux.map(s => ({
-          sup: s.supplier_id,
-          cost: Number(s.cost_eur) || 0,
-          sek: Number(s.cost_sek) || null,
-          pack: Math.max(1, Number(s.pack_size) || Number(p.pack_size) || 1),
-          fois: Number(s.times_bought) || 0,
-          habituel: !!s.is_preferred,
-        })),
+        sources: [
+          ...chezEux.map(s => ({
+            sup: s.supplier_id,
+            cost: Number(s.cost_eur) || 0,
+            sek: Number(s.cost_sek) || null,
+            pack: Math.max(1, Number(s.pack_size) || Number(p.pack_size) || 1),
+            fois: Number(s.times_bought) || 0,
+            habituel: !!s.is_preferred,
+          })),
+          ...sourcesTicket(tickets.parProduit[p.id], chezEux, p.pack_size),
+        ],
         moinsCher: moinsCher
           ? { sup: moinsCher.supplier_id, cost: Number(moinsCher.cost_eur), nom: nomDe[moinsCher.supplier_id] || '' }
           : null,
@@ -141,5 +165,9 @@ export async function donneesReappro() {
     /* Un produit sans fournisseur n'apparaît dans aucune liste : il faut
        le dire, sinon il disparaît silencieusement du réapprovisionnement. */
     sansFournisseur,
+    /* Prix relevés sur ticket : lus ou non, magasins sans fiche fournisseur
+       (« non rapprochés », jamais devinés), sources par produit (y compris les
+       produits inactifs, que PIE relit pour les articles masqués). */
+    prixTickets: { lus: !prixTickets.error, magasinsNonRapproches: tickets.nonRapproches, parProduit: tickets.parProduit },
   };
 }
