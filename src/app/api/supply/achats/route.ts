@@ -42,7 +42,10 @@ export async function POST(req: NextRequest) {
     budget_minor: prop.budget === null ? null : versMinor(prop.budget), depense_minor: versMinor(prop.depense),
     parametres: { repartition, minimum_tournee_eur: minimum, origine_budget: origine, enveloppes: prop.enveloppes, exclus: prop.exclus.length,
       lancements_epuises: opportunites.slice(0, 60), lancements_saison_passee: saisonsPassees.slice(0, 60),
-      ...(s.fournisseur ? { fournisseur_id: s.fournisseur } : {}) },
+      ...(s.fournisseur ? { fournisseur_id: s.fournisseur } : {}),
+      // Qui a demandé l'enregistrement (« titulaire » ou « mcp:<libellé> ») : ce n'est pas une décision,
+      // decide_par reste « moteur » ; seul le titulaire décide d'une proposition (contre-audit Supply du lot 6 MCP).
+      demande_par: g.auteur },
     motif: prop.motif, decide_par: 'moteur',
   }).select('id').single();
   if (error) return reponse({ error: error.message }, 500);

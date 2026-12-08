@@ -54,8 +54,9 @@ const VUES = ['v_receipts_v1', 'v_availability_v1', 'v_demand_v1', 'v_product_ec
   'v_bloc_matin_v1', 'v_decisions_opportunites_v1'];
 const MIGRATIONS = ['300_supply_socle.sql', '301_supply_publication.sql', '302_supply_disponibilite.sql',
   '303_supply_finance.sql', '307_supply_achats.sql', '309_supply_direction.sql', '312_supply_banque_compta.sql',
-  '313_supply_inkop_kvitton.sql', '314_supply_odoo_agregats.sql'];
+  '313_supply_inkop_kvitton.sql', '314_supply_odoo_agregats.sql', '316_supply_decide_par_mcp.sql'];
 const impTs = chargerTs('src/lib/supply/finance/import.ts', doublures);
+const apiTs = chargerTs('src/lib/supply/api.ts', { ...doublures, '@/lib/auth': { requireAuth: async () => null } });
 
 test('Supply 300–309 : schéma privé, contraintes, journal de publication, contrats, retour arrière', async t => {
   const db = await base();
@@ -259,6 +260,36 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
                     VALUES ('sc', md5('mie:test')::uuid, 'ecartee', 'marge', 'titulaire')`);
     await assert.rejects(db.query(`INSERT INTO supply.decisions_opportunites (boutique_id, opportunite_id, decision, decide_par)
                                    VALUES ('sc', md5('mie:x')::uuid, 'achetee', 'moteur')`), /check/i);
+  });
+
+  await t.test('316 : décision demandée par un assistant MCP, « mcp:<libellé> » accepté et borné (dc574df)', async () => {
+    const ins = (cle, par) => db.query(`INSERT INTO supply.decisions_opportunites (boutique_id, opportunite_id, decision, decide_par)
+                                         VALUES ('sc', md5($1)::uuid, 'a_etudier', $2)`, [cle, par]);
+    // Ce que garde() rend vraiment (api.ts) : chaque valeur passe la contrainte.
+    const mcp = (email) => apiTs.auteurDecision({ email, app_metadata: { provider: 'mcp' } });
+    const produits = [mcp('mcp:Kieron'), mcp('mcp:Victoria V'), mcp(null), mcp('mcp:' + 'x'.repeat(100)), apiTs.auteurDecision({ email: 'admin@example.com' }), 'moteur'];
+    assert.deepEqual(produits.slice(0, 3), ['mcp:Kieron', 'mcp:Victoria V', 'mcp:inconnu']);
+    assert.equal(mcp('mcp:'), 'mcp:inconnu', 'préfixe seul : jamais « mcp: », que la contrainte refuserait (500)');
+    assert.equal(produits[3].length, 60);
+    for (const [i, par] of produits.entries()) await ins('mcp:ok:' + i, par);
+    // Refusés : préfixe seul, autre valeur, casse, trop long, espace devant, ancien format des achats.
+    for (const par of ['mcp:', 'autre', 'MCP:Kieron', 'mcpKieron', 'mcp-Kieron', 'mcp:' + 'x'.repeat(57), ' mcp:Kieron', 'titulaire:abc', '']) {
+      await assert.rejects(ins('mcp:ko:' + par, par), /check/i, JSON.stringify(par));
+    }
+    // Une seule contrainte sur decide_par, même après plusieurs passages de 316.
+    await fichier(db, migration('316_supply_decide_par_mcp.sql'));
+    const n = await valeur(db, `SELECT count(*)::int AS n, min(conname) AS nom FROM pg_constraint
+                                 WHERE conrelid = 'supply.decisions_opportunites'::regclass AND contype = 'c'
+                                   AND pg_get_constraintdef(oid) LIKE '%decide_par%'`);
+    assert.deepEqual(n, { n: 1, nom: 'decisions_opportunites_decide_par_check' });
+    // Le retour arrière de 309 protège aussi les décisions MCP, même seules.
+    const titulaire = await db.query(`DELETE FROM supply.decisions_opportunites WHERE decide_par = 'titulaire' RETURNING *`);
+    await assert.rejects(fichier(db, rollback('309_supply_direction_down.sql')), /assistant MCP/);
+    for (const r of titulaire.rows) {
+      await db.query(`INSERT INTO supply.decisions_opportunites (boutique_id, opportunite_id, version_contrat, decision, motif_code, decide_par, decide_le)
+                      VALUES ($1, $2, $3, $4, $5, $6, $7)`, [r.boutique_id, r.opportunite_id, r.version_contrat, r.decision, r.motif_code, r.decide_par, r.decide_le]);
+    }
+    assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'supply' AND tablename = 'decisions_opportunites'`)).n, 1);
   });
 
   await t.test('lignes produites par le code : conformes à growth.jobs et à supply.faits', async () => {
@@ -483,6 +514,12 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     await assert.rejects(fichier(db, rollback('300_supply_socle_down.sql')), /301/, '300 refuse de partir avant 301');
     await assert.rejects(fichier(db, rollback('302_supply_disponibilite_down.sql')), /303/);
     // Les historiques bloquent le retour arrière tant qu'ils ne sont pas exportés.
+    assert.ok((await valeur(db, `SELECT count(*)::int AS n FROM supply.decisions_opportunites WHERE decide_par LIKE 'mcp:%'`)).n > 0, 'rejouée, 316 garde les décisions MCP');
+    await assert.rejects(fichier(db, rollback('316_supply_decide_par_mcp_down.sql')), /assistant MCP/);
+    await db.exec(`DELETE FROM supply.decisions_opportunites WHERE decide_par LIKE 'mcp:%'`);
+    await fichier(db, rollback('316_supply_decide_par_mcp_down.sql'));
+    await assert.rejects(db.query(`INSERT INTO supply.decisions_opportunites (boutique_id, opportunite_id, decision, decide_par)
+                                   VALUES ('sc', md5('apres-316')::uuid, 'a_etudier', 'mcp:Kieron')`), /check/i, 'contrainte de 309 rétablie');
     await fichier(db, rollback('315_supply_odoo_charges_0712_down.sql'));
     await fichier(db, rollback('314_supply_odoo_agregats_down.sql'));
     await assert.rejects(fichier(db, rollback('313_supply_inkop_kvitton_down.sql')), /exporter/);
