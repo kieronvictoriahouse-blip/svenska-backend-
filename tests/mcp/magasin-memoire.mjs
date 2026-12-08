@@ -8,7 +8,9 @@ export function magasinMemoire(init = {}) {
     outils: new Map(), profils: new Map(), clients: new Map(), demandes: new Map(), codes: new Map(), jetons: new Map(),
     journal: [], actions: new Map(), propositions: new Map(), compteurs: new Map(), politiques: new Map(),
   };
-  const maintenant = () => new Date().toISOString();
+  // Horloge injectable : un test qui balaie les textes à la recherche de montants
+  // ne doit pas dépendre de l'heure réelle (« 2.17 » dans un horodatage).
+  const maintenant = typeof init.horloge === 'function' ? () => init.horloge().toISOString() : () => new Date().toISOString();
   const m = {
     t,
     async reglages() { return Object.fromEntries(t.reglages); },

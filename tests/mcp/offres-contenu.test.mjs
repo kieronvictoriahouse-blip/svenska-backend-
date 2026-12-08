@@ -221,6 +221,21 @@ test('catégorie (Conversion, lot 5) : cible ou source remisée (en cours ou pro
   assert.equal(w.ecritures.length, 0);
 });
 
+test('catégorie (Conversion P33) : fiche déplacée ailleurs entre la préparation et la confirmation → refus, rien n’est écrit', async () => {
+  // D a exactement les mêmes champs de remise que A : seule la catégorie courante distingue les deux versions.
+  const CAT_D = 'c4400000-0000-4000-8000-000000000004';
+  const w = monde({ 'execution.active': true });
+  w.tables.categories.push(sansRemise(), { id: CAT_D, name_fr: 'Lakrits', is_active: true, discount_type: null });
+  const r = await appel(w, acteur(w.m, 3), 'produit_preparer_categorie', { produit_id: P1, categorie_id: CAT_C });
+  assert.equal(r.isError, false, r.content[0].text);
+  w.tables.products[0].category_id = CAT_D; // déplacée depuis la fiche entre-temps
+  const ko = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(ko.ok, false);
+  assert.match(ko.raison, /catégorie .*a changé/);
+  assert.equal(w.tables.products[0].category_id, CAT_D);
+  assert.equal(w.ecritures.length, 0);
+});
+
 test('prix groupés (Supply) : baisse refusée quand le coût est inconnu ; hausse possible', async () => {
   const w = monde();
   w.tables.products[0].cost_price = null;

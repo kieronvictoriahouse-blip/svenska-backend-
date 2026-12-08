@@ -212,7 +212,8 @@ test('clés financières reconnues, le reste intact', () => {
 });
 
 test('sans portée finance : outils financiers refusés et aucun champ financier dans aucune réponse', async () => {
-  const m = magasinMemoire(); profils(m);
+  // Horloge fixe : le balayage des valeurs ne doit jamais dépendre de l'heure réelle.
+  const m = magasinMemoire({ horloge: () => new Date('2026-12-07T10:00:00Z') }); profils(m);
   const domaines = new Set(OUTILS.map(o => o.domaine).filter(d => d !== 'finance'));
   const acteur = { userId: KIERON, libelle: 'Kieron', emailMasque: null, clientId: 'c1', assistant: 'claude', niveau: 4, domaines, outilsInterdits: new Set(), natureJeton: 'acces' };
   const env = { acteur, outils: OUTILS, desactives: new Set(), arret: false, limiteOctets: 200000, contexte: { magasin: m, config: configMcp({ MCP_ACTIF: '1', MCP_ORIGINE: 'https://admin.exemple.test' }), reglages: await m.reglages(), pont: pontRempli, maintenant: new Date('2026-12-07T10:00:00Z'), db: fausseBaseRemplie() } };
@@ -232,7 +233,8 @@ test('sans portée finance : outils financiers refusés et aucun champ financier
   try {
     for (const o of OUTILS.filter(x => x.nom !== 'action_confirmer')) {
       const r = (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: o.nom, arguments: argsValides(o.entree) } }, env)).result;
-      const texte = r.content.map(c => c.text).join('\n');
+      // Horodatages ISO et identifiants retirés avant le balayage des valeurs (ce ne sont pas des montants).
+      const texte = r.content.map(c => c.text).join('\n').replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/g, '[date]').replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '[id]');
       if (financiers.includes(o.nom)) { assert.ok(r.isError && /financ/i.test(texte), `${o.nom} non refusé`); continue; }
       if (!r.isError) { executes++; cles(r.structuredContent?.donnees, 'donnees', o.nom); }
       for (const s of ['2.17', '913.37', '91337', '77341', '6543.21', '4321.09', '555.11',
@@ -249,6 +251,30 @@ test('sans portée finance : outils financiers refusés et aucun champ financier
   assert.ok(executes >= 30, `outils exécutés : ${executes}`);
   // Le contrôle des textes a vraiment porté sur ces outils (ils se sont exécutés sur les données témoins).
   assert.deepEqual([...textesVerifies].sort(), ['achats_propositions', 'achats_tickets_receptions', 'direction_priorites', 'stocks_dormants']);
+});
+
+/* ── R2 (Conversion) : couche protocole seule, montants dans une erreur d'outil ── */
+test('R2 : erreur d’outil portant un montant — masquée sans finance dans la réponse ET le journal, gardée avec', async () => {
+  const { ErreurOutil } = charger('src/lib/mcp/types.ts');
+  const brut = 'Refus : dépense de 1 250,00 € au-delà du plafond (ticket 4 321 kr)';
+  const outils = [
+    { nom: 'faux_refus', titre: 'x', domaine: 'catalogue', niveau: 1, lectureSeule: true, description: 'x', entree: { type: 'object', properties: {} }, async executer() { throw new ErreurOutil(brut, 'refuse'); } },
+    { nom: 'faux_invalide', titre: 'x', domaine: 'catalogue', niveau: 1, lectureSeule: true, description: 'x', entree: { type: 'object', properties: {} }, async executer() { throw new ErreurOutil(brut); } },
+  ];
+  for (const finance of [false, true]) {
+    for (const nom of ['faux_refus', 'faux_invalide']) {
+      const journal = [];
+      const domaines = new Set(['catalogue', ...(finance ? ['finance'] : [])]);
+      const acteur = { userId: KIERON, libelle: 'Kieron', emailMasque: null, clientId: 'c1', assistant: 'claude', niveau: 4, domaines, outilsInterdits: new Set(), natureJeton: 'acces' };
+      const env = { acteur, outils, desactives: new Set(), arret: false, limiteOctets: 200000, apres: async (e) => { journal.push(e); }, contexte: { maintenant: new Date('2026-12-07T10:00:00Z') } };
+      const r = (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: nom, arguments: {} } }, env)).result;
+      assert.equal(r.isError, true);
+      assert.equal(journal.length, 1);
+      const sortie = r.content[0].text + '\n' + journal[0].detail;
+      if (finance) { assert.match(r.content[0].text, /1 250,00 €/); assert.match(journal[0].detail, /4 321 kr/); }
+      else { assert.doesNotMatch(sortie, /1 250|4 321/, sortie); assert.match(r.content[0].text, /\[montant\]/); assert.match(journal[0].detail, /\[montant\]/); }
+    }
+  }
 });
 
 /* ── Pont : authentification par l'objet, jamais par l'en-tête ──── */
