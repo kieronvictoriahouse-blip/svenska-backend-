@@ -47,6 +47,16 @@ export const INSTRUCTIONS = [
   'Les données personnelles sont masquées par conception.',
 ].join('\n');
 
+/** Instructions d'initialize selon les droits EFFECTIFS de la connexion (correctif point 4 du 8/12) : les
+ *  descriptions d'outils disent « seulement avec la portée finance » sans que l'assistant sache si SA connexion
+ *  l'a. Le cloisonnement ne change pas : seule l'information sur l'accès est ajoutée. */
+export function instructionsPour(a: Acteur): string {
+  const acces = a.domaines.has('finance')
+    ? `Accès de cette connexion : niveau ${a.niveau}, avec la portée finance. Coûts, marges, trésorerie, dettes et budgets sont fournis en clair (outils finance_* et champs financiers des autres outils). Une mention « réservé à la portée finance » dans un texte stocké (rapports de l’agent serveur, qui n’a jamais cette portée) ne s’applique pas à cette connexion ; une donnée absente est signalée « manquant », jamais masquée.`
+    : `Accès de cette connexion : niveau ${a.niveau}, sans la portée finance. Coûts, marges, trésorerie et montants financiers ne sont pas fournis, ni dans les données ni dans les textes (remplacés par « [montant] ») ; seul le titulaire peut accorder cette portée, au consentement de la connexion.`;
+  return `${INSTRUCTIONS}\n${acces}`;
+}
+
 export type EnvironnementProtocole = {
   acteur: Acteur;
   outils: Outil[];
@@ -212,7 +222,7 @@ export async function traiterMessage(msg: any, env: EnvironnementProtocole): Pro
         protocolVersion: negocierVersion(msg.params?.protocolVersion),
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'swedish-cravings-mcp', title: 'Swedish Cravings — AI Control Center', version: VERSION_SERVEUR },
-        instructions: INSTRUCTIONS,
+        instructions: instructionsPour(env.acteur),
       });
     case 'ping':
       return succes(msg.id, {});

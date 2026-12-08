@@ -25,6 +25,8 @@ function monde() {
         budget_restant_eur: 320,
         actions: [{ libelle: 'Tournée de réassort à 750 € proposée', fait: true }],
         priorites: ['Relancer 3 commandes en retard'],
+        // Formulation stockée jusqu'au 8/12 (direction.ts exécuté par l'agent, sans la finance).
+        signaux: [{ libelle: '2 anomalie(s) Supply ouverte(s) — détail réservé à la portée finance (écran Supply → Anomalies).' }],
       },
     }],
     agent_signaux: [{ type: 'tresorerie', gravite: 1, libelle: 'Trésorerie prudente sous 500 €', source: 'S07', vu_premiere: '2026-12-07', vu_derniere: '2026-12-08' }],
@@ -48,8 +50,33 @@ test('agent_rapports sans la portée finance : montants masqués dans le rapport
   assert.match(rap.resume, /Ventes de la veille : \[montant\] sur 14 commandes/);
   assert.equal(rap.priorites[0], 'Relancer 3 commandes en retard');
   assert.match(r.structuredContent.donnees.signaux_suivis[0].libelle, /\[montant\]/);
+  // Point 4 (8/12) : sans la portée finance, rien ne change (ni avertissement finance, ni réécriture).
+  assert.equal(r.structuredContent.avertissements, undefined);
+  assert.match(rap.signaux[0].libelle, /détail réservé à la portée finance/);
 });
 
+test('point 4 : lecteur avec la finance prévenu que le rapport est rédigé sans elle, renvoi neutre vers finance_anomalies', async () => {
+  const w = monde();
+  const r = await appel(w, acteur(w.m, ['direction', 'finance']));
+  const sc = r.structuredContent;
+  assert.deepEqual(sc.avertissements, ['Rapports rédigés par l’agent serveur, qui n’a jamais la portée finance : anomalies et montants financiers n’y sont que comptés ou résumés. Cette connexion a la portée finance : détail par finance_anomalies, finance_faits et finance_rentabilite.']);
+  assert.equal(sc.donnees.rapports[0].contenu.signaux[0].libelle, '2 anomalie(s) Supply ouverte(s) — détail : outil finance_anomalies ou écran Supply → Anomalies.');
+  assert.doesNotMatch(JSON.stringify(sc), /réservé à la portée finance/);
+  assert.equal(sc.donnees.rapports[0].contenu.budget_restant_eur, 320);
+});
+
+test('point 4 : initialize dit à l’assistant ses droits effectifs (finance ou non), sans rien ouvrir', async () => {
+  const w = monde();
+  const init = async (a) => (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } },
+    { acteur: a, outils: OUTILS, desactives: new Set(), arret: false, limiteOctets: 60000, contexte: {} })).result.instructions;
+  const avec = await init({ ...acteur(w.m, ['direction', 'finance']), niveau: 3 });
+  assert.match(avec, /^Serveur de pilotage de Swedish Cravings/);
+  assert.match(avec, /Accès de cette connexion : niveau 3, avec la portée finance\. Coûts, marges, trésorerie, dettes et budgets sont fournis en clair/);
+  assert.match(avec, /ne s’applique pas à cette connexion/);
+  const sans = await init(acteur(w.m, ['direction']));
+  assert.match(sans, /Accès de cette connexion : niveau 1, sans la portée finance\. Coûts, marges, trésorerie et montants financiers ne sont pas fournis/);
+  assert.doesNotMatch(sans, /avec la portée finance|fournis en clair/);
+});
 test('agent_rapports avec la portée finance : montants visibles', async () => {
   const w = monde();
   const r = await appel(w, acteur(w.m, ['direction', 'finance']));

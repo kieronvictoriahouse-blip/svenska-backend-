@@ -490,6 +490,17 @@ test('F12 (M8) : sans finance, un montant écrit dans une alerte est masqué', a
   assert.doesNotMatch(balayable(txt), /845/);
 });
 
+test('point 4 (8/12) : signal d’anomalies sans finance neutre (nombre seul), avec finance détaillé', async () => {
+  const anomalies = [{ gravite: 'haute', type: 'depense_inhabituelle', objet: 'Facture Grossiste', montant_minor: 84520, vue_derniere: '2026-12-07T08:00:00Z' }, { gravite: 'basse', type: 'ecart_stock', objet: 'Kexchoklad', montant_minor: null, vue_derniere: '2026-12-06T08:00:00Z' }];
+  const sans = await outil('direction_priorites').executer(await ctxSans(['direction'], base({ anomalies }), null, 1), { limite: 15 });
+  const s = JSON.stringify(sans.donnees);
+  assert.match(s, /2 anomalie\(s\) Supply ouverte\(s\) — détail : outil finance_anomalies ou écran Supply → Anomalies\./);
+  assert.doesNotMatch(s, /réservé|Grossiste|depense_inhabituelle|Kexchoklad/);
+  assert.doesNotMatch(balayable(s), /845/);
+  const avec = JSON.stringify((await outil('direction_priorites').executer(await ctxSans(['direction', 'finance'], base({ anomalies }), null, 1), { limite: 15 })).donnees);
+  assert.match(avec, /depense_inhabituelle — Facture Grossiste \(845\.20 €\)/);
+});
+
 test('F13 : la liste Gekås sans finance ne cite ni prix, ni budget, ni somme, même si une ligne porte un prix', () => {
   const lignes = [{ enveloppe: 'reassort', antal: 3, produkt: 'Kexchoklad', ean: '7310350118663', senaste_pris_sek: 12.5 }];
   const sans = achats.texteListeGekas({ magasin: 'Gekås', budgetSek: 5000, lignes, fin: false, totalSek: 37.5, sansPrix: 0 });

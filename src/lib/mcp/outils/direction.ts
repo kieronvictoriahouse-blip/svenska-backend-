@@ -5,7 +5,7 @@ import { GET as routeEtatCroissance } from '@/app/api/growth/etat/route';
 import { S } from '../schema';
 import type { Outil } from '../types';
 import { ErreurOutil } from '../types';
-import { lu, masquerMontants, statutDeFaits, viaRoute, voirFinance } from './communs';
+import { LIBELLE_DETAIL_ANOMALIES, lu, masquerMontants, statutDeFaits, viaRoute, voirFinance } from './communs';
 
 /* A. Direction générale — lit le tableau de direction du moteur Supply
    (/admin/direction) et sa réponse aux questions, sans rien recalculer. */
@@ -90,7 +90,7 @@ export const outilsDirection: Outil[] = [
       } else if (listeAnomalies.length) {
         // N7 de Supply : sans la portée finance, ni objet ni type (un titre de dépense est déjà un signal financier), seulement le nombre.
         const pire = Math.min(...listeAnomalies.map(x => poids[x.gravite] ?? 2));
-        signaux.push({ gravite: pire, type: 'anomalies', libelle: `${listeAnomalies.length} anomalie(s) Supply ouverte(s) — détail réservé à la portée finance (écran Supply → Anomalies).`, source: 'supply.anomalies', depuis: listeAnomalies[0]?.vue_derniere ?? null });
+        signaux.push({ gravite: pire, type: 'anomalies', libelle: `${listeAnomalies.length} anomalie(s) Supply ouverte(s) — ${LIBELLE_DETAIL_ANOMALIES}.`, source: 'supply.anomalies', depuis: listeAnomalies[0]?.vue_derniere ?? null });
       }
       for (const j of (lu(jobs, 'tâches') as any[]) || []) if (j.enabled && (j.last_status === 'erreur' || j.last_status === 'partiel')) signaux.push({ gravite: j.last_status === 'erreur' ? 1 : 2, type: 'tache_en_erreur', libelle: `${j.code} (${j.engine}) : ${j.last_status} — ${String(j.last_message || '').slice(0, 120)}`, source: 'growth.jobs', depuis: j.last_run_at });
       for (const x of (actions.error ? [] : actions.data || []) as any[]) signaux.push({ gravite: x.risk === 'R3' || x.risk === 'R2' ? 2 : 3, type: 'action_a_valider', libelle: `${x.engine} : ${String(x.title).slice(0, 140)} (${x.action_type}, risque ${x.risk})`, source: 'growth.actions', depuis: x.created_at });
