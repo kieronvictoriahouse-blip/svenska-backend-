@@ -14,7 +14,7 @@ import { validerParametre } from './parametres';
 import { agregerLignes, type AxeEconomie, type LigneEconomie, resumeEconomie } from './rentabilite/economie';
 import { joursDeVente90, mouvementsParProduit } from './stock/calcul';
 import { lireBanque } from './taches/compta';
-import { type BonAchat, ecartModele, etiquettesContreCommandes, scenariosTournee, tourneesReelles } from './transport/reel';
+import { AVANT_ACHAT_JOURS, bonAchatLu, bonsHorsTournee, ecartModele, etiquettesContreCommandes, rattacherVoyages, scenariosTournee, tourneesReelles, VOYAGE_FUTUR_MAX_JOURS, VOYAGE_PASSE_SANS_BON_JOURS } from './transport/reel';
 import { paramsTournee, partManquante, validerVoyage } from './transport/tournee';
 
 /* ═══════════════════════════════════════════════════════════════
@@ -260,7 +260,7 @@ export async function lireTransport(boutique: string, auj: string = new Date().t
   const depuis = ajouterJours(auj, -365);
   try {
     const [bons, banque, payees, reglages] = await Promise.all([
-      toutLire((de, a) => supabaseAdmin.from('purchase_orders').select('number, status, supplier_name, subtotal, shipping, created_at').order('created_at').range(de, a), 'bons d’achat'),
+      toutLire((de, a) => supabaseAdmin.from('purchase_orders').select('number, status, supplier_id, supplier_name, subtotal, shipping, currency, payment_date, created_at').order('created_at').range(de, a), 'bons d’achat'),
       lireBanque(boutique),
       toutLire((de, a) => growthDb().from('v_paid_orders').select('id, jour, canal').eq('boutique_id', boutique).gte('jour', depuis).order('id').range(de, a), 'commandes payées'),
       lireParametres(boutique),
@@ -275,10 +275,9 @@ export async function lireTransport(boutique: string, auj: string = new Date().t
       if (r.error) throw new Error('commandes : ' + r.error.message);
       for (const o of r.data || []) details.set(String(o.id), o);
     }
-    const tournees = tourneesReelles(bons.map((b: any): BonAchat => ({
-      numero: b.number, statut: b.status, fournisseur: b.supplier_name || '—', creeLe: String(b.created_at).slice(0, 10),
-      sousTotalEur: nombre(b.subtotal), portEur: nombre(b.shipping),
-    })));
+    const lus = bons.map(bonAchatLu);
+    const tournees = tourneesReelles(lus);
+    const horsTournee = bonsHorsTournee(lus);
     const derniereAvecPort = tournees.find(t => t.tauxPort !== null) || null;
     const etiquettes: Record<string, number> = {};
     for (const l of banque) if (l.famille === 'etiquette_transport') etiquettes[l.jour.slice(0, 7)] = (etiquettes[l.jour.slice(0, 7)] || 0) - l.montantMinor;
@@ -287,15 +286,27 @@ export async function lireTransport(boutique: string, auj: string = new Date().t
       const t = nombre(d.transport_cost_real);
       return { jour: String(o.jour).slice(0, 10), expediee: d.delivery_mode !== 'pickup', transportMinor: t === null ? null : versMinor(t) };
     }), banque.length > 0);
+    const recentes = tournees.slice(0, 24);
+    const rattache = rattacherVoyages(recentes, Object.keys(voyages));
+    const voyageLu = (date: string) => {
+      const v = validerVoyage(voyages[date]);
+      return v.ok ? { ...v.voyage, date, note: voyages[date]?.note ?? null, cout_trajet: partManquante(v.voyage) ? 'manquant' : 'calculable' } : null;
+    };
     return {
       entrant: {
-        tournees: tournees.slice(0, 24).map(t => {
-          // Type du voyage saisi par le titulaire pour le jour de début de la tournée ; sinon « non classé » (jamais supposé).
-          const v = voyages[t.du] ? validerVoyage(voyages[t.du]) : null;
-          return { ...t, modele: ecartModele(t, params), voyage: v && v.ok ? { ...v.voyage, note: voyages[t.du]?.note ?? null, cout_trajet: partManquante(v.voyage) ? 'manquant' : 'calculable' } : null };
+        tournees: recentes.map((t, i) => {
+          // Voyage saisi par le titulaire, rattaché par date de saisie ou d'achat ; sinon « non classé » (jamais supposé).
+          const r = rattache.parTournee[i];
+          const v = r ? voyageLu(r.date) : null;
+          return { ...t, modele: ecartModele(t, params), voyage: v ? { ...v, rattachement: r!.rattachement } : null };
         }),
-        voyages_non_classes: tournees.slice(0, 24).filter(t => !voyages[t.du]).length,
-        note: 'Port saisi sur les bons d’achat (aucune facture de transporteur dans Odoo). Montants en euros. Type de voyage : Supply → Paramètres (« transport.voyages »), par date de début de tournée.',
+        voyages_non_classes: rattache.parTournee.filter(r => !r || !voyageLu(r.date)).length,
+        // Voyages saisis sans tournée : prévus (date future) ou bons pas encore saisis. Jamais perdus.
+        voyages_en_attente: rattache.enAttente.map(date => ({ date, prevu: date > auj, voyage: voyageLu(date) })),
+        // Bons reçus hors des tournées en Suède (fournisseur jamais payé en couronnes) : listés, jamais comptés comme tournée.
+        bons_hors_tournee: horsTournee.map(b => ({ numero: b.numero, magasin: b.fournisseur, achete_le: b.payeLe ?? b.creeLe, devise: b.devise ?? null })),
+        rattachement: { avant_premier_achat_jours: AVANT_ACHAT_JOURS, futur_max_jours: VOYAGE_FUTUR_MAX_JOURS, passe_sans_bon_jours: VOYAGE_PASSE_SANS_BON_JOURS },
+        note: 'Tournées en Suède : bons en couronnes, ou chez un fournisseur déjà payé en couronnes ; les autres bons sont listés à part. Port saisi sur les bons d’achat (aucune facture de transporteur dans Odoo). Montants en euros. Type de voyage : « transport.voyages », par date de départ (rattachée aux dates d’achat de la tournée ; un voyage prévu attend ses bons).',
       },
       scenarios: {
         params,

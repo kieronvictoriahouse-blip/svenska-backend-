@@ -3,7 +3,7 @@ import type { ContexteTache, ResultatTache, Tache } from '@/lib/growth/types';
 import { supabaseAdmin } from '@/lib/supabase';
 import { lignesPrixFournisseurs, type SaisiePrixBrute, type TicketBrut } from '../fournisseurs/prix';
 import { ecrireFaits, type FaitNouveau, mesure, supplyDb, toutLire, verifier } from '../db';
-import { type BonAchat, ecartModele, tourneesReelles } from '../transport/reel';
+import { bonAchatLu, ecartModele, tourneesReelles } from '../transport/reel';
 
 /* ═══════════════════════════════════════════════════════════════
    TÂCHE S04 · HISTORIQUE DES PRIX FOURNISSEURS
@@ -31,10 +31,10 @@ async function prixFournisseurs(ctx: ContexteTache): Promise<ResultatTache> {
     produits: new Set(lignes.map(l => l.product_id)).size,
   };
   // S05 : port réel de la dernière tournée qui en porte (bons d'achat), rapporté aux marchandises.
-  const bons = await toutLire((de, a) => supabaseAdmin.from('purchase_orders').select('number, status, supplier_name, subtotal, shipping, created_at')
+  const bons = await toutLire((de, a) => supabaseAdmin.from('purchase_orders').select('number, status, supplier_id, supplier_name, subtotal, shipping, currency, payment_date, created_at')
     .order('created_at').range(de, a), 'bons d’achat');
-  const tournees = tourneesReelles(bons.map((b: any): BonAchat => ({ numero: b.number, statut: b.status, fournisseur: b.supplier_name || '—',
-    creeLe: String(b.created_at).slice(0, 10), sousTotalEur: b.subtotal == null ? null : Number(b.subtotal), portEur: b.shipping == null ? null : Number(b.shipping) })));
+  // Tournées en Suède seulement (correctif du 8/12) : un achat en France n'entre pas dans le taux de port.
+  const tournees = tourneesReelles(bons.map(bonAchatLu));
   const ref = tournees.find(t => t.tauxPort !== null);
   const faits: FaitNouveau[] = ref ? [mesure('transport', 'transport.entrant.taux_port_reel', Math.round((ref.tauxPort as number) * 1000) / 10, 'bons d’achat (port saisi)', 'B',
     { du: ref.du, au: ref.au, bons: ref.bons, marchandises_eur: ref.marchandisesEur, port_eur: ref.portEur, modele: ecartModele(ref), tournees_sans_port: tournees.filter(t => t.portEur === null).length }, ref.au)] : [];
