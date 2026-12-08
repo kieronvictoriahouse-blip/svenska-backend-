@@ -467,6 +467,43 @@ test('restes 34f48aa (5) : isSelfHosted — notre origine exacte, sans identifia
   }
 });
 
+test('suite4 : rapatriement en échec — une adresse refusée n’est plus enregistrée telle quelle, une adresse publique reste', async () => {
+  const avant = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projet.supabase.co';
+  try {
+    let lectures = 0;
+    const adresse = { ...A, lirePublique: async () => { lectures++; throw new Error('réseau coupé (test)'); } };
+    const R = chargerTs('src/lib/rehost-image.ts', { './supabase': { supabaseAdmin: {} }, './import/adresse': adresse });
+    for (const u of ['https://cdn.exemple.com/a.jpg', 'http://exemple.com/b.png', '//cdn.exemple.com/c.jpg', '/images/d.jpg', 'images/e.jpg', 'data:image/png;base64,AAAA']) {
+      assert.equal(R.adresseSiEchec(u), u, u);
+    }
+    for (const u of ['http://10.0.0.5/x.jpg', 'https://127.0.0.1/x.jpg', 'http://localhost/x.jpg', 'https://moi:mdp@exemple.com/x.jpg',
+      'https://exemple.com:8443/x.jpg', 'HTTP://192.168.1.2/x.jpg', '//10.0.0.5/x.jpg', 'http://[::1]/x.jpg', 'http://169.254.169.254/latest',
+      // Lues comme absolues par un navigateur (contre-audit de a9b9e8f) :
+      'http:/10.0.0.5/x.jpg', 'http:\\\\10.0.0.5\\x.jpg', '\\\\10.0.0.5\\x.jpg', '/\\10.0.0.5/x.jpg',
+      // Autres schémas :
+      'javascript:alert(1)', 'ftp://exemple.com/x.jpg', 'data:text/html,<b>x</b>',
+      // Illisible :
+      'https://[::1/x.jpg']) {
+      assert.equal(R.adresseSiEchec(u), null, u);
+    }
+    assert.equal(await R.rapatrierOuGarder('http://10.0.0.5/x.jpg'), null);
+    assert.equal(await R.rapatrierOuGarder('https://cdn.exemple.com/a.jpg'), 'https://cdn.exemple.com/a.jpg', 'échec réseau : l’adresse publique reste');
+    const notre = 'https://projet.supabase.co/storage/v1/object/public/svenska-media/n.jpg';
+    lectures = 0;
+    const galerie = await R.rapatrierGalerie(['https://cdn.exemple.com/a.jpg', 'http://10.0.0.5/x.jpg', '/rel.jpg', notre, 'https://moi@exemple.com/y.jpg', '']);
+    assert.deepEqual(galerie, ['https://cdn.exemple.com/a.jpg', '/rel.jpg', notre, ''], 'adresses refusées retirées, ordre gardé');
+    assert.equal(lectures, 1, 'notre image et les adresses refusées ne sont jamais lues');
+    for (const f of ['src/app/api/products/route.ts', 'src/app/api/products/[id]/route.ts']) {
+      const src = fs.readFileSync(path.join(racine, f), 'utf8');
+      assert.ok(/image_url = await rapatrierOuGarder\(/.test(src) && /extra_images = await rapatrierGalerie\(/.test(src), f);
+      assert.ok(!/rehostImage\(/.test(src) && !/\|\| u\)/.test(src), f + ' : plus de repli brut sur l’adresse d’origine');
+    }
+  } finally {
+    if (avant === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL; else process.env.NEXT_PUBLIC_SUPABASE_URL = avant;
+  }
+});
+
 test('rehostImage : plus de fetch direct ; adresse publique résolue, redirections contrôlées, 8 Mo au plus', () => {
   const src = fs.readFileSync(path.join(racine, 'src/lib/rehost-image.ts'), 'utf8');
   assert.ok(/lirePublique\(new URL\(srcUrl\)/.test(src));

@@ -1,4 +1,4 @@
-import { lirePublique, resoudreDns } from './import/adresse';
+import { adressePubliqueEcrite, lirePublique, resoudreDns } from './import/adresse';
 import { supabaseAdmin } from './supabase';
 
 const BUCKET       = process.env.NEXT_PUBLIC_SUPABASE_STORAGE_BUCKET || 'svenska-media';
@@ -29,6 +29,40 @@ export function isSelfHosted(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Ce que la fiche garde quand le rapatriement échoue. L'adresse est lue comme
+ * un navigateur la lit (« http:/hôte », « \\hôte », « /\hôte » sont absolus) :
+ * - chemin relatif au site : gardé ;
+ * - http ou https : gardée seulement si elle est publique à l'écriture (pas
+ *   d'adresse interne, d'identifiant ni de port non standard) ;
+ * - data:image/… : gardée ; tout autre schéma (javascript:, ftp:…) : refusé.
+ * Contre-audits Conversion du 8/12 : une adresse refusée restait enregistrée.
+ */
+const BASE_RELATIVE = 'https://base.invalid/';
+export function adresseSiEchec(url: string): string | null {
+  const s = String(url ?? '').trim();
+  if (!s) return url;
+  let u: URL;
+  try { u = new URL(s, BASE_RELATIVE); } catch { return null; }
+  if (u.origin === new URL(BASE_RELATIVE).origin) return url;
+  if (u.protocol === 'http:' || u.protocol === 'https:') return adressePubliqueEcrite(u.href) ? url : null;
+  return u.protocol === 'data:' && /^data:image\//i.test(s) ? url : null;
+}
+
+/** Rapatrie l'image ; en cas d'échec, l'adresse d'origine si elle est sûre, sinon null.
+ *  Une adresse refusée d'emblée n'est même pas lue. */
+export async function rapatrierOuGarder(url: string): Promise<string | null> {
+  const repli = adresseSiEchec(url);
+  if (repli === null) return null;
+  return (await rehostImage(url)) || repli;
+}
+
+/** Galerie : chaque image rapatriée ou gardée si sûre ; les adresses refusées sont retirées. */
+export async function rapatrierGalerie(urls: unknown[]): Promise<unknown[]> {
+  const sorties = await Promise.all(urls.map(async u => (typeof u === 'string' && u ? rapatrierOuGarder(u) : u)));
+  return sorties.filter(u => u !== null);
 }
 
 /**

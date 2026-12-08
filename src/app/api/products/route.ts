@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
-import { rehostImage } from '@/lib/rehost-image';
+import { rapatrierGalerie, rapatrierOuGarder } from '@/lib/rehost-image';
 import { resolveDiscount } from '@/lib/product-price';
 import { pourVitrine } from '@/lib/produit-public';
 import { champsFiche, controlerFiche, messageDoublon } from '@/lib/fiche-produit';
@@ -150,14 +150,13 @@ export async function POST(req: NextRequest) {
   else if (boutiqueExplicite(req)) fields.boutique_id = boutiqueDeRequete(req);
 
   // Rapatrie les images externes dans notre Storage (sinon liens morts type olw.se).
-  // En cas d'échec on garde l'URL d'origine — mieux qu'aucune image.
+  // En cas d'échec on garde l'URL d'origine — mieux qu'aucune image —, mais
+  // seulement si elle est publique (rapatrierOuGarder) : sinon, pas d'image.
   if (typeof fields.image_url === 'string' && fields.image_url) {
-    fields.image_url = (await rehostImage(fields.image_url)) || fields.image_url;
+    fields.image_url = await rapatrierOuGarder(fields.image_url);
   }
   if (Array.isArray(fields.extra_images) && fields.extra_images.length > 0) {
-    fields.extra_images = await Promise.all(
-      fields.extra_images.map(async (u: string) => (await rehostImage(u)) || u)
-    );
+    fields.extra_images = await rapatrierGalerie(fields.extra_images);
   }
 
   /* Box (migration 054) : composition nettoyée, et jamais de rayon propre. */

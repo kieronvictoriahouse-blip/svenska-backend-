@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { supabase, supabaseAdmin } from '@/lib/supabase';
-import { rehostImage } from '@/lib/rehost-image';
+import { rapatrierGalerie, rapatrierOuGarder } from '@/lib/rehost-image';
 import { pourVitrine } from '@/lib/produit-public';
 import { champsFiche, controlerFiche, messageDoublon } from '@/lib/fiche-produit';
 import { boutiqueDeRequete, codeBoutique } from '@/lib/boutique';
@@ -119,13 +119,12 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   if (refus) return NextResponse.json({ error: refus }, { status: 400 });
 
   // Rapatrie les nouvelles images externes dans notre Storage (évite les liens morts).
+  // Échec : l'adresse d'origine n'est gardée que si elle est publique (rapatrierOuGarder).
   if (typeof updateData.image_url === 'string' && updateData.image_url) {
-    updateData.image_url = (await rehostImage(updateData.image_url)) || updateData.image_url;
+    updateData.image_url = await rapatrierOuGarder(updateData.image_url);
   }
   if (Array.isArray(updateData.extra_images)) {
-    updateData.extra_images = await Promise.all(
-      updateData.extra_images.map(async (u: string) => (await rehostImage(u)) || u)
-    );
+    updateData.extra_images = await rapatrierGalerie(updateData.extra_images);
   }
 
   /* Composition d'une box (migration 054). Nettoyée ici : une box ne se
