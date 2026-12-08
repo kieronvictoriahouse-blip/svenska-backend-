@@ -60,6 +60,12 @@ export const perime = (maj_le: string | null | undefined, maintenant: Date): boo
 /** La personne a-t-elle la portée finance pour cet appel ? (même règle que voirCouts du catalogue) */
 export const voirFinance = (ctx: ContexteOutil): boolean => ctx.acteur.domaines.has('finance');
 
+/** Renvoi vers le détail des anomalies Supply, neutre : le même texte est stocké par l'agent serveur (jamais la
+ *  portée finance) et relu par des assistants qui l'ont ou non (correctif point 4 du 8/12). */
+export const LIBELLE_DETAIL_ANOMALIES = 'détail : outil finance_anomalies ou écran Supply → Anomalies';
+/** Ancienne formulation (rapports écrits jusqu'au 8/12), lue par un assistant qui a la finance comme un masquage. */
+export const LIBELLE_DETAIL_ANOMALIES_ANCIEN = 'détail réservé à la portée finance (écran Supply → Anomalies)';
+
 /* Montants écrits dans un texte (« 575 € », « ca 34,90 kr/st », « 1 200 SEK », « $12 », « 1,2 k€ ») :
    remplacés quand la portée finance manque — le filet par nom de clé ne lit pas les textes. */
 const DEVISE = '(?:€|\\$|eur\\b|euros?\\b|kr\\b|sek\\b|kronor\\b|usd\\b|dollars?\\b|:-)';
