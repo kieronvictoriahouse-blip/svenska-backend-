@@ -15,7 +15,7 @@ const { charger } = require('./outillage.cjs');
 const { racine } = require('../growth/charger-ts.cjs');
 const proto = charger('src/lib/mcp/protocole.ts');
 const { OUTILS } = charger('src/lib/mcp/outils/index.ts');
-const { CLES_PANIERS, CLES_PANIER_DETAIL } = charger('src/lib/mcp/outils/conversion.ts');
+const { CLES_PANIERS } = charger('src/lib/mcp/outils/conversion.ts');
 const { configMcp } = charger('src/lib/mcp/config.ts');
 
 const DOSSIER = path.join(racine, 'src', 'lib', 'mcp');
@@ -38,7 +38,6 @@ test('C4 : routes Conversion importées par le MCP, méthodes figées (lecture s
   assert.deepEqual(importsRoutes(path.join(DOSSIER, 'outils', 'conversion.ts')), [
     'GET @/app/api/admin/conversion-drapeaux/route',
     'GET @/app/api/admin/conversion-intelligence/route',
-    'GET @/app/api/admin/paniers-en-cours/route',
     'GET @/app/api/admin/paniers/route',
   ]);
   const src = readFileSync(path.join(DOSSIER, 'outils', 'conversion.ts'), 'utf8');
@@ -58,6 +57,18 @@ test('C4 : aucun fichier MCP n’importe une bascule, un mode recette ou une rou
       if (/conversion|paniers/.test(imp)) assert.ok(imp.startsWith('GET '), `${nom} : ${imp}`);
     }
   }
+});
+
+test('Titulaire 8/12 « aucune transmission aux moteurs IA » : aucun contenu de panier ne sort par le MCP', () => {
+  // Ni outil « panier par panier », ni route ou table du détail des paniers (Paniers en cours, Paniers Live, live_carts).
+  for (const o of OUTILS) assert.ok(!/paniers?_(detail|live|en_cours)/.test(o.nom), o.nom);
+  for (const f of sourcesMcp()) {
+    const src = readFileSync(f, 'utf8');
+    const nom = path.relative(racine, f);
+    for (const interdit of [/paniers-en-cours/, /paniers-live/, /paniers_operationnels/, /live_carts/, /sd_panier_op/]) assert.ok(!interdit.test(src), `${nom} : ${interdit}`);
+  }
+  // conversion_paniers : agrégats seulement, jamais la partie « direct » ni l'ancien détail « paniers » de la route.
+  assert.ok(!CLES_PANIERS.includes('direct') && !CLES_PANIERS.includes('paniers'));
 });
 
 function env(pont, domaines) {
@@ -106,53 +117,4 @@ test('conversion_simuler_commande : portée finance exigée', async () => {
   assert.ok(!liste.includes('conversion_simuler_commande'));
   const r = (await proto.traiterMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'conversion_simuler_commande', arguments: {} } }, e)).result;
   assert.ok(r.isError && /financ/i.test(r.content[0].text));
-});
-
-test('conversion_paniers_detail (fiche du 8/12) : lignes anonymes par liste blanche, 50 paniers et 7 jours au plus, lecture seule', async () => {
-  const outil = OUTILS.find(o => o.nom === 'conversion_paniers_detail');
-  assert.ok(outil);
-  assert.equal(outil.niveau, 1);
-  assert.equal(outil.domaine, 'conversion');
-  assert.equal(outil.lectureSeule, true);
-  assert.ok(!outil.finance);
-  assert.deepEqual([...CLES_PANIER_DETAIL], ['libelle', 'jour', 'numero', 'etape', 'cree_le', 'derniere_activite', 'nb_articles', 'total', 'articles', 'retires']);
-  const panier = (n) => ({
-    libelle: `Panier n° ${n} du 08/12`, jour: '2026-12-08', numero: n, etape: 'ouvert', cree_le: '2026-12-08T09:00:00.000Z', derniere_activite: '2026-12-08T09:05:00.000Z',
-    nb_articles: 2, total: 9.8, articles: [{ nom: 'Kex', quantite: 2, prix_unitaire: 4.9, total_ligne: 9.8, photo: '/img/kex.jpg', id: 'p1' }],
-    retires: [{ nom: 'Daim', quantite: 1, t: '2026-12-08T09:03:12Z' }],
-    // Clés qu'une évolution de la route pourrait ajouter : elles ne doivent jamais sortir.
-    panier_id: 'abcdef12-3456-4789-8abc-def012345678', base: 'sans_accord', ip: '203.0.113.9', email: 'x@example.com',
-  });
-  const appels = [];
-  const reponse = { genere_le: '2026-12-08T10:00:00Z', periode: '7j', etape: 'tous', mode: 'tous', conservation_jours: 7,
-    badge: { actifs: 1, valeur: 9.8 }, compteurs: { ouvert: 60, sommeil: 0, paiement: 0, vide: 0, converti: 0 }, total: 60,
-    paniers: Array.from({ length: 60 }, (_, i) => panier(i + 1)), erreurs: [], secret_futur: 'x' };
-  const e = await env({ async appeler(_route, opts) { appels.push(opts); return { statut: 200, json: reponse }; } }, ['conversion']);
-  const appel = async (args) => (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'conversion_paniers_detail', arguments: args } }, e)).result;
-  assert.ok((await appel({ limite: 51 })).isError, 'plus de 50 paniers refusé');
-  assert.ok((await appel({ periode: '30j' })).isError, 'plus de 7 jours refusé');
-  assert.ok((await appel({ boutique: 'autre' })).isError);
-  assert.equal(appels.length, 0);
-  const r = await appel({});
-  assert.equal(r.isError, false, r.content[0].text);
-  assert.deepEqual(appels[0].query, { periode: '7j', etape: 'tous', limite: 50 });
-  assert.equal(appels[0].methode ?? 'GET', 'GET');
-  assert.equal(appels[0].chemin, '/api/admin/paniers-en-cours');
-  const d = r.structuredContent.donnees;
-  assert.equal(d.paniers.length, 50);
-  assert.equal(d.total, 60);
-  for (const p of d.paniers) {
-    assert.deepEqual(Object.keys(p).sort(), [...CLES_PANIER_DETAIL].sort());
-    assert.deepEqual(Object.keys(p.articles[0]).sort(), ['nom', 'prix_unitaire', 'quantite', 'total_ligne']);
-    assert.deepEqual(Object.keys(p.retires[0]).sort(), ['nom', 'quantite']);
-  }
-  const texte = JSON.stringify(r.structuredContent);
-  for (const interdit of ['abcdef12', 'sans_accord', '203.0.113.9', 'example.com', 'secret_futur', 'photo', '09:03:12']) assert.ok(!texte.includes(interdit), interdit);
-  assert.equal(r.structuredContent.statut_donnees, 'reel');
-  assert.ok(r.structuredContent.avertissements.some(a => /60 paniers correspondent ; 50 renvoyés/.test(a)));
-  // Voie fermée : « manquant » ; lecture incomplète avec des paniers : « mixte ».
-  const ferme = await env({ async appeler() { return { statut: 200, json: { ...reponse, mode: 'off', paniers: [], total: 0 } }; } }, ['conversion']);
-  assert.equal((await proto.traiterMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'conversion_paniers_detail', arguments: {} } }, ferme)).result.structuredContent.statut_donnees, 'manquant');
-  const partiel = await env({ async appeler() { return { statut: 200, json: { ...reponse, erreurs: ['noms des produits illisibles'] } }; } }, ['conversion']);
-  assert.equal((await proto.traiterMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'conversion_paniers_detail', arguments: {} } }, partiel)).result.structuredContent.statut_donnees, 'mixte');
 });

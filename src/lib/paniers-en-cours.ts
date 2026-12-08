@@ -1,6 +1,8 @@
 /* ═══════════════════════════════════════════════════════════════
-   PANIERS EN COURS — règles de l'écran /admin/paniers-en-cours et de
-   l'outil MCP conversion_paniers_detail (fiche du titulaire du 8/12/2026)
+   PANIERS EN COURS — règles de l'écran /admin/paniers-en-cours
+   (fiche du titulaire du 8/12/2026). Jamais transmis aux assistants IA :
+   aucun outil MCP ne lit ces paniers (décision écrite du titulaire du
+   8/12 au soir, test tests/mcp/conversion.test.mjs).
 
    Chaque panier de la voie opérationnelle (paniers_operationnels), un par
    un, sans rien qui désigne une personne ou suive un visiteur :

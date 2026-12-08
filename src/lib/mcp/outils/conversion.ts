@@ -1,28 +1,18 @@
 import { GET as routeIntelligence } from '@/app/api/admin/conversion-intelligence/route';
 import { GET as routeDrapeaux } from '@/app/api/admin/conversion-drapeaux/route';
 import { GET as routePaniers } from '@/app/api/admin/paniers/route';
-import { GET as routePaniersEnCours } from '@/app/api/admin/paniers-en-cours/route';
 import { evaluerRentabilite, type SourcesRentabilite } from '@/lib/conversion/garde-fou-rentabilite';
 import { chargerSourcesRentabilite } from '@/lib/conversion/garde-fou-sources';
-import { ETAPES } from '@/lib/paniers-en-cours';
 import { S } from '../schema';
 import type { Outil } from '../types';
 import { ErreurOutil } from '../types';
 import { ajouterJours, lu, UUID_RE, viaRoute } from './communs';
 
 /* I. Conversion — statistiques de commandes et de paiement, mesure des
-   paniers en agrégats, paniers en cours un par un SANS identifiant
-   (conversion_paniers_detail, fiche du titulaire du 8/12 : mêmes lignes
-   anonymes que l'écran, 7 jours et 50 paniers par appel au plus, liste
-   blanche ci-dessous), drapeaux, et simulation de la rentabilité d'une
-   commande hypothétique avec le garde-fou Conversion (mêmes coûts que
-   Supply S06, refus par défaut si un coût manque). */
-
-/** Clés d'un panier de /api/admin/paniers-en-cours autorisées vers un assistant : pas de photo, rien d'autre. */
-export const CLES_PANIER_DETAIL = ['libelle', 'jour', 'numero', 'etape', 'cree_le', 'derniere_activite', 'nb_articles', 'total', 'articles', 'retires'] as const;
-const LIMITE_DETAIL = 50;
-const garder = (o: any, cles: readonly string[]) => Object.fromEntries(cles.filter(k => o && k in o).map(k => [k, o[k]]));
-const nombreOuNul = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : null);
+   paniers en AGRÉGATS seulement (jamais le détail panier par panier, même
+   quand une base le permet à l'écran), drapeaux, et simulation de la
+   rentabilité d'une commande hypothétique avec le garde-fou Conversion
+   (mêmes coûts que Supply S06, refus par défaut si un coût manque). */
 
 // Sources du garde-fou : ~90 jours de commandes ; gardées 10 minutes par instance.
 let cacheSources: { le: number; s: SourcesRentabilite } | null = null;
@@ -72,52 +62,6 @@ export const outilsConversion: Outil[] = [
         donnees: agregats,
         statut_donnees: 'reel', sources: ['paniers_mesure_resume_v1', 'paniers_mesure_periode_v1', 'paniers_commandes_jour_v1'],
         avertissements: ['Mesure et commandes ne sont jamais rapprochées : ne pas en déduire un taux panier → commande individuel.', 'Une valeur nulle sous le seuil de 3 paniers est masquée, pas égale à 0.'],
-      };
-    },
-  },
-  {
-    nom: 'conversion_paniers_detail',
-    titre: 'Paniers en cours, un par un (anonymes)',
-    domaine: 'conversion',
-    niveau: 1,
-    lectureSeule: true,
-    description: 'Les paniers de la boutique un par un, comme l’écran « Paniers en cours » : libellé « Panier n° 7 du 08/12 », étape (ouvert, sommeil, paiement, vide, converti), heures de création et de dernière activité à la minute, articles (nom, quantité, prix unitaire, total de ligne), total, produits retirés. Aujourd’hui ou 7 derniers jours, 50 paniers au plus par appel, du plus récemment actif au plus ancien. Aucun identifiant de panier ou de visiteur, aucune donnée personnelle, aucun lien avec une commande.',
-    entree: S.objet({
-      periode: S.choix('Période : aujourdhui (jour de Paris) ou 7j', ['aujourdhui', '7j'], '7j'),
-      etape: S.choix('Étape', ['tous', ...ETAPES], 'tous'),
-      limite: S.entier('Nombre de paniers', 1, LIMITE_DETAIL, LIMITE_DETAIL),
-    }),
-    async executer(ctx, a) {
-      const d = await viaRoute(ctx, routePaniersEnCours, { chemin: '/api/admin/paniers-en-cours', query: { periode: a.periode, etape: a.etape, limite: a.limite } });
-      // Liste blanche (même principe que C3) : seules ces clés sortent, panier par panier.
-      const paniers = (Array.isArray(d?.paniers) ? d.paniers : []).slice(0, LIMITE_DETAIL).map((p: any) => ({
-        ...garder(p, CLES_PANIER_DETAIL),
-        articles: (Array.isArray(p?.articles) ? p.articles : []).map((x: any) => garder(x, ['nom', 'quantite', 'prix_unitaire', 'total_ligne'])),
-        retires: (Array.isArray(p?.retires) ? p.retires : []).map((x: any) => garder(x, ['nom', 'quantite'])),
-      }));
-      const erreurs = Array.isArray(d?.erreurs) ? d.erreurs.map(String) : [];
-      const mode = d?.mode === 'tous' || d?.mode === 'accord' ? d.mode : 'off';
-      const total = nombreOuNul(d?.total) ?? paniers.length;
-      const avertissements = [
-        'Aucun lien avec une commande ni avec une personne : ne pas rapprocher un panier « converti » d’une commande.',
-        'Prix au catalogue relus à chaque modification du panier (prix de base pour une variante) : valeur indicative, pas un montant payé.',
-        'Numéro du jour calculé à la lecture : il peut changer quand un panier plus ancien du même jour est effacé.',
-      ];
-      if (mode === 'accord') avertissements.push('Mode « accord » : seuls les visiteurs qui ont donné leur accord sont inclus.');
-      if (mode === 'off') avertissements.push('Voie fermée : aucun panier n’est enregistré.');
-      if (total > paniers.length) avertissements.push(`${total} paniers correspondent ; ${paniers.length} renvoyés (${LIMITE_DETAIL} au plus par appel).`);
-      for (const e of erreurs) avertissements.push(`Lecture incomplète : ${e}.`);
-      return {
-        donnees: {
-          genere_le: d?.genere_le ?? null, periode: d?.periode ?? a.periode, etape: d?.etape ?? a.etape, mode,
-          conservation_jours: nombreOuNul(d?.conservation_jours),
-          badge: d?.badge ? { actifs: nombreOuNul(d.badge.actifs), valeur: nombreOuNul(d.badge.valeur) } : null,
-          compteurs: d?.compteurs ? Object.fromEntries(ETAPES.map(e => [e, nombreOuNul(d.compteurs[e])])) : null,
-          total, paniers,
-        },
-        statut_donnees: mode === 'off' ? 'manquant' : erreurs.length ? (paniers.length ? 'mixte' : 'manquant') : 'reel',
-        sources: ['public.paniers_operationnels (sans identifiant ni base de consentement)', 'public.products (noms)', 'route /api/admin/paniers-en-cours'],
-        avertissements,
       };
     },
   },

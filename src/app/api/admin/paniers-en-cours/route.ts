@@ -11,7 +11,8 @@ export const dynamic = 'force-dynamic';
 
 /* ═══════════════════════════════════════════════════════════════
    PANIERS EN COURS — lecture pour l'écran /admin/paniers-en-cours
-   et l'outil MCP conversion_paniers_detail (fiche du titulaire du 8/12).
+   (fiche du titulaire du 8/12). Aucun outil MCP ne l'appelle : pas de
+   contenu de panier vers les assistants IA (titulaire, 8/12 au soir).
 
    GET ?periode=aujourdhui | 7j  &etape=tous | ouvert | sommeil | paiement | vide | converti
        &limite=1..500
