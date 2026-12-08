@@ -1,4 +1,5 @@
 import { adressePubliqueEcrite, lirePublique, resoudreDns } from './import/adresse';
+import { lireHttpEpinglee } from './import/http-epingle';
 import { supabaseAdmin } from './supabase';
 
 const BUCKET       = process.env.NEXT_PUBLIC_SUPABASE_STORAGE_BUCKET || 'svenska-media';
@@ -85,6 +86,7 @@ export async function rehostImage(srcUrl: string, folder = 'products'): Promise<
     const l = await lirePublique(new URL(srcUrl), {
       resoudre: resoudreDns,
       fetch,
+      lireEpinglee: lireHttpEpinglee,
       entetes: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
         'Accept': 'image/avif,image/webp,image/png,image/jpeg,*/*',

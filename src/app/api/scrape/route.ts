@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { adressePubliqueEcrite, lirePagePublique, motifAdresse, resoudreDns } from '@/lib/import/adresse';
+import { lireHttpEpinglee } from '@/lib/import/http-epingle';
 import { boutiqueDeRequete } from '@/lib/boutique';
 import { demander } from '@/lib/ia';
 import {
@@ -35,6 +36,7 @@ export async function POST(req: NextRequest) {
     ({ html, adresse } = await lirePagePublique(depart, {
       resoudre: resoudreDns,
       fetch,
+      lireEpinglee: lireHttpEpinglee,
       entetes: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
