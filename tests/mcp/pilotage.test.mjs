@@ -149,6 +149,57 @@ test('vérification du résultat (8/12) : écriture perdue ou interrupteur rest�
   assert.doesNotMatch(JSON.stringify(cf.action.resultat), /1500|1000|lundi/);
 });
 
+test('pas de double saisie (8/12) : dettes et solde bancaire refusés quand Odoo ou le relevé importé les fournissent déjà', async () => {
+  const { REGLE_VERSION } = charger('src/lib/supply/commun.ts');
+  const fait = (cle, statut, source, periode_fin) => ({ boutique_id: 'sc', regle_version: REGLE_VERSION, cle, statut, source, periode_fin, maj_le: '2026-12-08T05:45:00Z' });
+  const prep = (w, cle, valeur) => appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle, valeur_json: JSON.stringify(valeur), motif: 'Saisie du relevé' });
+
+  // Dettes : Odoo a répondu → la saisie ne serait jamais utilisée.
+  const w = monde();
+  w.supply.faits = [fait('achats.dettes_fournisseurs', 'reel', 'Odoo (pièces non soldées)', HIER)];
+  const d = await prep(w, 'tresorerie.dettes_fournisseurs', { eur: 812.4, au: HIER });
+  assert.equal(d.isError, true);
+  assert.match(d.content[0].text, /viennent déjà d’Odoo .*secours.*Rien préparé/);
+  assert.doesNotMatch(d.content[0].text, /812/);
+  // Odoo n'a jamais répondu (fait manquant) ou aucun fait : saisie de secours permise.
+  w.supply.faits = [fait('achats.dettes_fournisseurs', 'manquant', 'Odoo : aucun retour du connecteur', null)];
+  assert.equal((await prep(w, 'tresorerie.dettes_fournisseurs', { eur: 812.4, au: HIER })).isError, false);
+  const w0 = monde();
+  assert.equal((await prep(w0, 'tresorerie.dettes_fournisseurs', { eur: 812.4, au: HIER })).isError, false);
+
+  // Banque : journal Odoo daté d'hier → saisie d'hier ou d'avant-hier non retenue ; saisie d'aujourd'hui retenue (note).
+  const b = monde();
+  b.supply.odoo_agregats = [{ boutique_id: 'sc', cle: 'banque.solde', au: HIER }];
+  for (const jour of [HIER, AVANT_HIER]) {
+    const r = await prep(b, 'tresorerie.banque_releve', { eur: 2345.6, au: jour });
+    assert.equal(r.isError, true, jour);
+    assert.match(r.content[0].text, new RegExp(`journal Banque d’Odoo, daté du ${HIER} : une saisie datée du ${jour} ne serait pas retenue`));
+    assert.doesNotMatch(r.content[0].text, /2345|2 345/);
+  }
+  const auj = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+  const ok = await prep(b, 'tresorerie.banque_releve', { eur: 2345.6, au: auj });
+  assert.equal(ok.isError, false, ok.content[0].text);
+  assert.ok(ok.structuredContent.donnees.consequences.some(c => c.includes(`plus récente que le journal Banque d’Odoo (${HIER})`)));
+  // Relevé importé plus récent qu'Odoo : c'est lui qui sert de référence.
+  const i = monde();
+  i.supply.odoo_agregats = [{ boutique_id: 'sc', cle: 'banque.solde', au: AVANT_HIER }];
+  i.supply.faits = [fait('tresorerie.banque_releve', 'reel', 'relevé importé', HIER)];
+  assert.match((await prep(i, 'tresorerie.banque_releve', { eur: 10, au: HIER })).content[0].text, /relevé importé, daté du/);
+  // Aucune source connectée : la saisie reste le seul moyen.
+  assert.equal((await prep(monde(), 'tresorerie.banque_releve', { eur: 10, au: HIER })).isError, false);
+  // Source illisible : saisie de secours, dite telle.
+  const x = monde();
+  const schema = x.db.schema;
+  x.db.schema = (s) => ({ from: (t) => (t === 'faits' || t === 'odoo_agregats' ? { select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'x' } }) }), maybeSingle: async () => ({ data: null, error: { message: 'x' } }) }) }) }) } : schema(s).from(t)) });
+  const s = await prep(x, 'tresorerie.banque_releve', { eur: 10, au: HIER });
+  assert.equal(s.isError, false, s.content[0].text);
+  assert.ok(s.structuredContent.donnees.consequences.some(c => /illisibles : saisie de secours/.test(c)));
+  // Les autres réglages ne sont pas concernés.
+  const r = monde();
+  r.supply.faits = [fait('achats.dettes_fournisseurs', 'reel', 'Odoo (pièces non soldées)', HIER)];
+  assert.equal((await prep(r, 'tresorerie.reserve_eur', 1500)).isError, false);
+});
+
 test('réglage Supply : valeur refusée par validerParametre dès la préparation ; clé hors liste refusée par le schéma', async () => {
   const w = monde();
   const r = await appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle: 'achats.repartition', valeur_json: '{"reassort":0.9,"croissance":0.3,"tests":0.1}', motif: 'Essai' });

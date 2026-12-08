@@ -5,6 +5,7 @@ import { BOUTIQUE_DEFAUT } from '@/lib/boutique';
 import { DRAPEAUX } from '@/lib/conversion/drapeaux';
 import { CODES_INTERRUPTEUR, DECISIONS_ACTIVABLES, MOTIF_MIN, cleTechnique } from '@/lib/conversion/interrupteurs';
 import { GET as routeTransport } from '@/app/api/supply/transport/route';
+import { REGLE_VERSION } from '@/lib/supply/commun';
 import { choisirFournisseurs } from '@/lib/supply/fournisseurs/nom';
 import { validerParametre } from '@/lib/supply/parametres';
 import { declarerTypeAction, preparerAction } from '../actions';
@@ -75,6 +76,50 @@ async function ecrireParametre(pont: any, cle: string, valeur: unknown): Promise
 async function verifierRelecture(db: Lecteur, cle: string, attendu: unknown, ou: string) {
   const relu = await lireParametre(db, cle);
   if (canonique(relu ?? null) !== canonique(attendu ?? null)) throw new Error(`écrit, mais la relecture diffère (modifié en même temps ?) : vérifier ${ou}`);
+}
+
+/* Pas de double saisie (titulaire, 8/12 ; § 5 de Supply : « ne me demande pas de ressaisir une information déjà
+   disponible dans une source connectée »). Le moteur S07 retient :
+   - dettes fournisseurs : Odoo (pièces non soldées) dès qu'Odoo a répondu une fois ; la saisie n'est qu'un secours ;
+   - solde bancaire : le PLUS RÉCENT du relevé importé, du journal Banque d'Odoo et de la saisie.
+   Une saisie qui ne serait pas retenue est refusée dès la préparation, avec la source et sa date (jamais de
+   montant). Source illisible : la saisie reste possible (secours), et la réponse le dit. */
+type Avis = { refus: string } | { note: string } | null;
+const jourDe = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
+
+async function saisieTresorerie(db: Lecteur, cle: string, valeur: unknown): Promise<Avis> {
+  const fait = async (c: string) => {
+    const r = await db.schema('supply').from('faits').select('cle, statut, source, periode_fin, maj_le').eq('boutique_id', BOUTIQUE_DEFAUT).eq('regle_version', REGLE_VERSION).eq('cle', c).maybeSingle();
+    if (r?.error) throw new Error('faits');
+    return r?.data ?? null;
+  };
+  try {
+    if (cle === 'tresorerie.dettes_fournisseurs') {
+      const f = await fait('achats.dettes_fournisseurs');
+      if (f && f.statut !== 'manquant' && /^Odoo/i.test(String(f.source || ''))) {
+        return { refus: `Les dettes fournisseurs viennent déjà d’Odoo (pièces non soldées, calcul du ${jourDe(f.maj_le) ?? '?'}) : une saisie ne sert qu’en secours, quand Odoo n’a jamais répondu, et ne serait pas utilisée. Pour corriger le chiffre : régler ou lettrer les pièces dans Odoo. Rien préparé.` };
+      }
+      return null;
+    }
+    if (cle === 'tresorerie.banque_releve') {
+      const au = jourDe((valeur as any)?.au);
+      const o = await db.schema('supply').from('odoo_agregats').select('cle, au').eq('boutique_id', BOUTIQUE_DEFAUT).eq('cle', 'banque.solde').maybeSingle();
+      if (o?.error) throw new Error('agrégats');
+      const releve = await fait('tresorerie.banque_releve');
+      const sources = [
+        o?.data ? { libelle: 'le journal Banque d’Odoo', au: jourDe(o.data.au) } : null,
+        releve && releve.statut !== 'manquant' ? { libelle: 'le relevé importé', au: jourDe(releve.periode_fin) } : null,
+      ].filter((s): s is { libelle: string; au: string } => !!s && !!s.au).sort((x, y) => (x.au < y.au ? 1 : x.au > y.au ? -1 : 0));
+      const s = sources[0];
+      if (!s || !au) return null;
+      // À date égale, le moteur préfère le relevé importé puis Odoo à la saisie : une saisie du même jour n'est pas retenue.
+      if (au <= s.au) return { refus: `Le solde bancaire vient déjà de ${s.libelle}, daté du ${s.au} : une saisie datée du ${au} ne serait pas retenue (le moteur prend la source la plus récente, et la saisie seulement si elle est strictement plus récente). Rien préparé.` };
+      return { note: `Saisie datée du ${au}, plus récente que ${s.libelle} (${s.au}) : retenue jusqu’à un relevé plus récent.` };
+    }
+    return null;
+  } catch {
+    return { note: 'Sources connectées (Odoo, relevé importé) illisibles : saisie de secours préparée, à vérifier dans Supply → Trésorerie.' };
+  }
 }
 
 function lireJson(texte: string): unknown {
@@ -209,7 +254,7 @@ export const outilsPilotage: Outil[] = [
     domaine: 'finance',
     niveau: 3,
     lectureSeule: false,
-    description: 'Prépare la modification d’un réglage Supply, confirmée ensuite par le titulaire. Écrit par la route du back-office (Supply → Paramètres), qui valide la valeur ; relu à la confirmation (refusé s’il a changé entre-temps). valeur_json : la valeur en JSON, au format de Supply, par ex. tresorerie.banque_releve {"eur":1234.5,"au":"2026-12-07"} ; achats.repartition {"reassort":0.6,"croissance":0.3,"tests":0.1} ; conversion.garde_fou_rentabilite {"plancher_contribution_eur":3.5} ; economie.couts_par_commande {"emballage_web_eur":0.8} ; direction.paliers_eur [3500,5000,10000]. Une donnée inconnue ne se saisit pas : ne jamais inventer un coût. Portée finance requise.',
+    description: 'Prépare la modification d’un réglage Supply, confirmée ensuite par le titulaire. Écrit par la route du back-office (Supply → Paramètres), qui valide la valeur ; relu à la confirmation (refusé s’il a changé entre-temps). valeur_json : la valeur en JSON, au format de Supply, par ex. tresorerie.banque_releve {"eur":1234.5,"au":"2026-12-07"} ; achats.repartition {"reassort":0.6,"croissance":0.3,"tests":0.1} ; conversion.garde_fou_rentabilite {"plancher_contribution_eur":3.5} ; economie.couts_par_commande {"emballage_web_eur":0.8} ; direction.paliers_eur [3500,5000,10000]. Une donnée inconnue ne se saisit pas : ne jamais inventer un coût. Solde bancaire et dettes fournisseurs : refusés quand Odoo ou le relevé importé les fournissent déjà (pas de double saisie). Portée finance requise.',
     entree: S.objet({
       cle: S.choix('Réglage', [...CLES_PARAMETRES]),
       valeur_json: S.texte('Nouvelle valeur, en JSON', TAILLE_JSON, { minLength: 1 }),
@@ -221,12 +266,15 @@ export const outilsPilotage: Outil[] = [
       if (!v.ok) throw new ErreurOutil(`Valeur refusée par Supply : ${v.erreur}`);
       const avant = await indisponible(() => lireParametre(ctx.db, a.cle));
       if (avant !== undefined && canonique(avant) === canonique(v.valeur)) throw new ErreurOutil('Ce réglage a déjà cette valeur : rien à préparer.', 'refuse');
+      const source = await saisieTresorerie(ctx.db, a.cle, v.valeur);
+      if (source && 'refus' in source) throw new ErreurOutil(source.refus, 'refuse');
       const r = await preparerAction(ctx, {
         type: 'supply.parametre', params: { cle: a.cle, valeur },
         resume: `Réglage « ${a.cle} » : ${avant === undefined ? 'jamais saisi' : canonique(avant).slice(0, 300)} → ${canonique(v.valeur).slice(0, 300)}`,
         consequences: [
           'Enregistré dans Supply → Paramètres par la route du back-office, qui revalide la valeur. Les moteurs le prennent à leur prochain calcul.',
           'Refusé à la confirmation si le réglage a changé depuis cette préparation.',
+          ...(source && 'note' in source ? [source.note] : []),
           String(a.motif).slice(0, 200),
         ],
         versionObjet: versionDe(avant),
