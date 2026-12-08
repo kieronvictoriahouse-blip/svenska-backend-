@@ -22,13 +22,16 @@ test('appliquée sur une base neuve : 30 par minute, 300 par jour', async () => 
   assert.deepEqual(await lire(), { 'limite.appels_jour': '300|migration 504', 'limite.appels_minute': '30|migration 504' });
 });
 
-test('consommer_appel : compte minute et jour ensemble, rend les compteurs', async () => {
+// Dans une transaction, now() est figé : un changement de minute pendant le test ne remet plus les compteurs à zéro.
+const figer = async (f) => { await db.exec('BEGIN'); try { await f(); } finally { await db.exec('COMMIT'); } };
+
+test('consommer_appel : compte minute et jour ensemble, rend les compteurs', () => figer(async () => {
   assert.deepEqual(await appel('am:a', 5, 'aj:a', 10), { refus: null, minute: 1, jour: 1 });
   assert.deepEqual(await appel('am:a', 5, 'aj:a', 10), { refus: null, minute: 2, jour: 2 });
   assert.deepEqual(await appel('ap:a', 5, null, null), { refus: null, minute: 1, jour: null });
-});
+}));
 
-test('consommer_appel : un refus ne consomme rien (ni la minute, ni le jour)', async () => {
+test('consommer_appel : un refus ne consomme rien (ni la minute, ni le jour)', () => figer(async () => {
   assert.deepEqual(await appel('am:b', 2, 'aj:b', 100), { refus: null, minute: 1, jour: 1 });
   assert.deepEqual(await appel('am:b', 2, 'aj:b', 100), { refus: null, minute: 2, jour: 2 });
   for (let i = 0; i < 5; i++) assert.deepEqual(await appel('am:b', 2, 'aj:b', 100), { refus: 'minute', minute: 2, jour: 2 });
@@ -39,7 +42,7 @@ test('consommer_appel : un refus ne consomme rien (ni la minute, ni le jour)', a
   assert.deepEqual(await appel('am:c', 10, 'aj:b', 2), { refus: 'jour', minute: 0, jour: 2 });
   assert.equal(await n('am:c'), 0);
   assert.equal(await n('aj:b'), 2);
-});
+}));
 
 test('consommer_appel : journée de Paris (minuit à Paris), minute UTC', async () => {
   await appel('am:d', 5, 'aj:d', 5);

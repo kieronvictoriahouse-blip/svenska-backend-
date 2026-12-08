@@ -209,6 +209,16 @@ test('voyage (Supply F3) : rattaché à la date de DÉBUT de tournée ; un jour 
   assert.equal(w.appels.length, 0);
 });
 
+test('voyage (Supply F3d) : tournée sur deux jours → seule sa date de DÉBUT est acceptée, jamais sa date de fin', async () => {
+  const w = monde();
+  w.tournees.splice(0, w.tournees.length, { du: AVANT_HIER, au: HIER, bons: ['PO-0', 'PO-1'], magasins: ['GEKAS', 'Willys'] });
+  const fin = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: HIER, type: 'professionnel', transport: 'vehicule', motif: 'Trajet' });
+  assert.equal(fin.isError, true);
+  assert.match(fin.content[0].text, new RegExp(`Aucune tournée ne commence le ${HIER}.*Dates possibles : ${AVANT_HIER} \\(GEKAS, Willys\\)`));
+  const debut = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: AVANT_HIER, type: 'professionnel', transport: 'vehicule', motif: 'Trajet' });
+  assert.equal(debut.isError, false, debut.content[0].text);
+});
+
 /* Sondes Supply A et C (contre-audit métier du point 3) : fiche « GEKAS » sans accent, comme en production. */
 function mondeProd(notes = null) {
   const w = monde();

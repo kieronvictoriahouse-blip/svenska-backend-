@@ -459,7 +459,8 @@ test('point 3 (contre-audit Conversion) : réglages et voyages préparés AVEC l
   assert.match([...w.m.t.actions.values()].find(a => a.statut === 'echec').erreur, /7531/, 'l’erreur brute porte bien la valeur');
   const b = await agent.cycleAgent(w.deps);
   assert.notEqual(b.statut, 'erreur', b.message);
-  const texte = JSON.stringify(b.rapport) + agent.rapportHtml(b.rapport) + JSON.stringify(w.mcpT.agent_rapports);
+  // Horodatages ISO retirés avant la recherche : « …:40.870Z » contiendrait « 0.87 » par hasard.
+  const texte = (JSON.stringify(b.rapport) + agent.rapportHtml(b.rapport) + JSON.stringify(w.mcpT.agent_rapports)).replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, '');
   for (const x of ['8642', '864217', '7531', '9876', '6123', '6789', '5773', '5129', '4100', '5200', '10300', '4321', '3.71', '3,71', '0.87', '0,87', '0.37', '0,37', '0.43', '0,43', '1357', 'minor', 'plancher', 'emballage', 'mixte', 'colis', '2026-11'])
     assert.ok(!texte.includes(x), `valeur « ${x} » dans le rapport`);
   const titres = [...b.rapport.actions_executees.map(x => x.quoi), ...b.rapport.decisions.map(x => x.quoi)].filter(q => /portée finance/.test(q));
