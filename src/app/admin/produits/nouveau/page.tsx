@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import ProductForm, { ProductTab, FP_CSS } from '@/components/ProductForm';
@@ -69,7 +69,13 @@ export default function NouveauProduitPage() {
       .finally(() => setReady(true));
   }, []);
 
-  function showToast(msg: string) { setToast(msg); setTimeout(() => setToast(''), 3000); }
+  /* Un seul minuteur : un nouveau message annule l'effacement du précédent. */
+  const minuteurToast = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function showToast(msg: string, ms = 3000) {
+    if (minuteurToast.current) clearTimeout(minuteurToast.current);
+    setToast(msg);
+    minuteurToast.current = setTimeout(() => { minuteurToast.current = null; setToast(''); }, ms);
+  }
 
   async function handleSave(data: any) {
     if (saving) return;
@@ -84,8 +90,11 @@ export default function NouveauProduitPage() {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) { showToast(t('msgErreur') + (json.error || 'inconnue')); return; }
       cree = true;
-      showToast(json.warning || t('msgCree'));
-      setTimeout(() => router.push('/admin/produits'), json.warning ? 3000 : 1000);
+      /* Avertissement (image retirée, stock ou variantes non enregistrés) :
+         9 s pour le lire avant le retour à la liste, comme sur l'import. */
+      const delai = json.warning ? 9000 : 1000;
+      showToast(json.warning ? '⚠️ ' + json.warning : t('msgCree'), delai);
+      setTimeout(() => router.push('/admin/produits'), delai);
     } catch {
       showToast(t('msgReseau'));
     } finally {
