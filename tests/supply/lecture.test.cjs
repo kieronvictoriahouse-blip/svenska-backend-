@@ -168,3 +168,27 @@ test('lireTransport : erreur de lecture typée, étiquettes en totaux seulement'
   assert.deepEqual(Object.keys(t), ['entrant', 'scenarios', 'sortant']);
   assert.deepEqual(Object.keys(t.sortant), ['mois', 'banque_importee']);
 });
+
+test('lireTransport (8/12) : achat en France listé à part, voyage rattaché par les dates d’achat, voyage prévu en attente', async () => {
+  const po = (number, o) => ({ number, status: 'received', supplier_id: null, subtotal: 100, shipping: 0, currency: 'SEK', ...o });
+  const { l } = charger({
+    pub: { purchase_orders: [
+      po('PO-T1', { supplier_name: 'Gekås Ullared', supplier_id: 'f-g', payment_date: '2026-11-01', created_at: '2026-11-11T09:00:00Z' }),
+      po('PO-T2', { supplier_name: 'Willys Värnamo', payment_date: '2026-11-05', created_at: '2026-11-11T09:05:00Z' }),
+      po('PO-T3', { supplier_name: 'Normal Valence', supplier_id: 'f-n', currency: 'EUR', payment_date: '2026-12-05', created_at: '2026-12-05T10:00:00Z' }),
+    ] },
+    params: { 'transport.voyages': {
+      '2026-11-01': { type: 'mixte', transport: 'vehicule', part_pro: 0.5, note: 'Gekås + famille' },
+      '2026-12-19': { type: 'professionnel', transport: 'vehicule' },
+    } },
+  });
+  const e = (await l.lireTransport('sc', '2026-12-11')).entrant;
+  assert.deepEqual(e.tournees.map(t => t.bons), [['PO-T1', 'PO-T2']], 'Normal Valence hors tournée');
+  assert.deepEqual([e.tournees[0].achatDu, e.tournees[0].achatAu], ['2026-11-01', '2026-11-05']);
+  assert.deepEqual(e.tournees[0].voyage, { type: 'mixte', transport: 'vehicule', partPro: 0.5, date: '2026-11-01', note: 'Gekås + famille', cout_trajet: 'calculable', rattachement: 'achats' });
+  assert.equal(e.voyages_non_classes, 0);
+  assert.deepEqual(e.voyages_en_attente, [{ date: '2026-12-19', prevu: true, voyage: { type: 'professionnel', transport: 'vehicule', partPro: null, date: '2026-12-19', note: null, cout_trajet: 'calculable' } }]);
+  assert.deepEqual(e.bons_hors_tournee, [{ numero: 'PO-T3', magasin: 'Normal Valence', achete_le: '2026-12-05', devise: 'EUR' }]);
+  assert.deepEqual(e.rattachement, { avant_premier_achat_jours: 3, futur_max_jours: 180, passe_sans_bon_jours: 30 });
+  assert.doesNotMatch(JSON.stringify(e.bons_hors_tournee), /100|subtotal|montant/, 'bons à part : aucun montant');
+});

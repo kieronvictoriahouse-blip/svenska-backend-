@@ -225,7 +225,10 @@ test('P5 réglages : clés fermées transport.parametres, transport.voyages, dir
   assert.equal(pa.validerParametre('transport.parametres', { tarifPalette: 1 }, J).ok, false, 'champ hors liste');
   const v = pa.validerParametre('transport.voyages', { '2026-11-10': { type: 'mixte', transport: 'vehicule', note: 'visite famille' }, '2026-11-01': { type: 'professionnel', transport: 'colis' } }, J);
   assert.deepEqual(v, { ok: true, valeur: { '2026-11-10': { type: 'mixte', transport: 'vehicule', part_pro: null, note: 'visite famille' }, '2026-11-01': { type: 'professionnel', transport: 'colis', part_pro: null, note: null } } });
-  assert.equal(pa.validerParametre('transport.voyages', { '2026-12-09': { type: 'personnel', transport: 'colis' } }, J).ok, false, 'date future');
+  // Voyage prévu (correctif du 8/12) : saisi à l'avance jusqu'à 180 jours, pas au-delà.
+  assert.equal(pa.validerParametre('transport.voyages', { '2026-12-19': { type: 'professionnel', transport: 'vehicule' } }, J).ok, true, 'voyage prévu');
+  assert.equal(pa.validerParametre('transport.voyages', { '2027-06-06': { type: 'personnel', transport: 'colis' } }, J).ok, true, '180 jours pile');
+  assert.equal(pa.validerParametre('transport.voyages', { '2027-06-07': { type: 'personnel', transport: 'colis' } }, J).ok, false, 'au-delà de 180 jours');
   assert.equal(pa.validerParametre('transport.voyages', { '2026-13-01': { type: 'personnel', transport: 'colis' } }, J).ok, false);
   assert.equal(pa.validerParametre('transport.voyages', { '2026-11-01': { type: 'personnel', transport: 'colis', part_pro: 0.5 } }, J).ok, false);
   const trop = {}; for (let i = 0; i < 201; i++) trop[new Date(Date.UTC(2026, 0, 1) + i * 86400000).toISOString().slice(0, 10)] = { type: 'personnel', transport: 'colis' };

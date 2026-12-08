@@ -1,6 +1,7 @@
 import { validerRepartition } from './achats/budget';
 import { versMinor } from './commun';
 import { validerReglesBanque } from './finance/banque';
+import { VOYAGE_FUTUR_MAX_JOURS } from './transport/reel';
 import { validerParamsTournee, validerVoyage } from './transport/tournee';
 
 /* ═══════════════════════════════════════════════════════════════
@@ -124,14 +125,16 @@ export function validerParametre(cle: string, valeur: any, aujourdhui: string): 
       return validerParamsTournee(valeur);
     }
     case 'transport.voyages': {
-      // Type de chaque voyage d'achat réel, par date de début de tournée (correctif opérationnel du 8/12, point 5) :
+      // Type de chaque voyage d'achat, par date (correctif opérationnel du 8/12, point 5) :
       // { "AAAA-MM-JJ": { type: professionnel|personnel|mixte, transport: vehicule|colis, part_pro? (mixte), note? } }.
+      // Un voyage PRÉVU se saisit à l'avance (180 jours au plus) : il attend ses bons (rattacherVoyages).
       if (!valeur || typeof valeur !== 'object' || Array.isArray(valeur)) return { ok: false, erreur: 'objet { "AAAA-MM-JJ": { type, transport, part_pro?, note? } } attendu' };
       const entrees = Object.entries(valeur);
       if (entrees.length > 200) return { ok: false, erreur: '200 voyages au plus' };
       const out: Record<string, { type: string; transport: string; part_pro: number | null; note: string | null }> = {};
+      const limite = new Date(Date.parse(aujourdhui) + VOYAGE_FUTUR_MAX_JOURS * 86_400_000).toISOString().slice(0, 10);
       for (const [jour, v] of entrees) {
-        if (!jourValide(jour) || jour > aujourdhui) return { ok: false, erreur: 'date de voyage invalide ou future : ' + jour };
+        if (!jourValide(jour) || jour > limite) return { ok: false, erreur: `date de voyage invalide ou à plus de ${VOYAGE_FUTUR_MAX_JOURS} jours : ` + jour };
         const r = validerVoyage(v);
         if (!r.ok) return { ok: false, erreur: `${jour} : ${r.erreur}` };
         const note = (v as any)?.note == null || (v as any).note === '' ? null : String((v as any).note).slice(0, 200);
