@@ -193,6 +193,11 @@ async function enregistrerOp(o: Op) {
   // Base refusée ou voie fermée : l'appel part sans lignes (et sans lecture du catalogue) ;
   // la base efface alors ce panier s'il existe encore.
   const lignes = garde ? await lignesAuCatalogue(o.quantites) : {};
+  // Articles envoyés mais tous absents du catalogue actif (rupture masquée,
+  // produit retiré) : ce n'est pas un vidage. Sans cette garde, la base
+  // classerait le panier « vide » pour de bon (étape finale) alors que le
+  // visiteur le garde. On n'écrit rien : le dernier état connu reste.
+  if (garde && Object.keys(o.quantites).length > 0 && Object.keys(lignes).length === 0) return;
   await supabaseAdmin.rpc('paniers_op_enregistrer_v1', {
     p_boutique: BOUTIQUE_DEFAUT, p_panier: o.pid, p_base: o.base, p_action: o.action, p_lignes: lignes, p_bases: bases, p_seq: o.seq,
   });

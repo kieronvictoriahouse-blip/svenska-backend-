@@ -237,6 +237,22 @@ test('Voie op : numéro d’envoi transmis s’il est un entier de 1 à 2³¹ �
   assert.deepEqual(appels.map(a => a.args.p_seq), [1, 2_147_483_647, null, null, null, null, null, null]);
 });
 
+test('Voie op : articles tous sortis du catalogue actif (rupture masquée) = rien d’écrit, pas un vidage (R1 Supply 8/12)', async () => {
+  // U1 est actif, U2 et U3 ne le sont plus (masquer_ruptures les passe is_active = false).
+  const { appels, envoyer } = routeEcriture({ env: { PANIERS_OP_MODE: 'accord' }, produits: [{ id: U1, price: 3, categories: null }] });
+  await envoyer({ v: 3, op: { pid: PID, base: 'accord', action: 'etat', lignes: { [U2]: 1, [U3]: 2 }, seq: 2 } });
+  await envoyer({ v: 3, op: { pid: PID, base: 'accord', action: 'paiement', lignes: { [U2]: 1 }, seq: 3 } });
+  assert.equal(appels.length, 0, 'aucun appel : la base garderait sinon le panier « vide » pour de bon');
+  // Panier mêlé : seul l'article actif part.
+  await envoyer({ v: 3, op: { pid: PID, base: 'accord', action: 'etat', lignes: { [U1]: 1, [U2]: 1 }, seq: 4 } });
+  // Vrai vidage (la vitrine envoie des lignes vides) : il part, la base classe « vide ».
+  await envoyer({ v: 3, op: { pid: PID, base: 'accord', action: 'etat', lignes: {}, seq: 5 } });
+  assert.deepEqual(appels.map(a => [a.args.p_action, a.args.p_lignes, a.args.p_seq]), [
+    ['etat', { [U1]: { q: 1, p: 3 } }, 4],
+    ['etat', {}, 5],
+  ]);
+});
+
 // ─── Lecture admin ──────────────────────────────────────────────
 
 function routeAdmin({ rpc = {}, tables = {}, erreurs = {}, auth = true, env = {} } = {}) {
