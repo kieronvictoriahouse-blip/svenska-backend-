@@ -94,7 +94,10 @@ export async function preparerAction(ctx: ContexteOutil, p: Preparation) {
     if (existante && !morte) return { ...presenter(ctx, existante, true), ...avis(existante) };
     if (morte) cle = null;
   }
-  const vivante = jumelles.find(x => x.statut === 'en_cours' || (x.statut === 'en_attente' && Date.parse(x.expire_le) > n));
+  // « En cours » depuis plus de 15 min = arrêt brutal (délai dépassé, redéploiement) : elle ne bloque plus ses jumelles,
+  // comme dans mcp.prendre_action ; elle-même n'est jamais reprise.
+  const vivante = jumelles.find(x => (x.statut === 'en_cours' && !!x.confirme_le && Date.parse(x.confirme_le) > n - 15 * 60_000)
+    || (x.statut === 'en_attente' && Date.parse(x.expire_le) > n));
   if (vivante) return { ...presenter(ctx, vivante, true), ...avis(vivante) };
   let a = await ctx.magasin.creerAction({
     type: t.type, niveau: t.niveau, params,

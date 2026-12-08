@@ -98,6 +98,13 @@ test('I5 : jamais deux fois la même action réelle — prise refusée si une au
   await ins(H6, `, 'echec', now()`, ', statut, execute_le');
   await ins(H6, `, 'annulee'`, ', statut');
   assert.equal(await prendre(await ins(H6), H6), 1, 'échec ou annulée : acceptée');
+  // Restée « en cours » après un arrêt brutal : elle ne bloque ses jumelles que 15 min, et n'est jamais reprise elle-même.
+  const H7 = '2'.repeat(64), H8 = '3'.repeat(64);
+  const figee = await ins(H7, `, 'en_cours', now() - interval '14 minutes'`, ', statut, confirme_le');
+  assert.equal(await prendre(await ins(H7), H7), 0, 'en cours depuis 14 min : refus');
+  await ins(H8, `, 'en_cours', now() - interval '16 minutes'`, ', statut, confirme_le');
+  assert.equal(await prendre(await ins(H8), H8), 1, 'en cours depuis 16 min : acceptée');
+  assert.equal(await prendre(figee, H7), 0, 'l’action figée elle-même n’est jamais reprise');
   // Index de lecture par empreinte présent.
   assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM pg_indexes WHERE schemaname = 'mcp' AND indexname = 'actions_empreinte_idx'`)).n, 1);
 });

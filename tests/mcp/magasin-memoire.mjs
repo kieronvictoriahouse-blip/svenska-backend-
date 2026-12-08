@@ -63,7 +63,8 @@ export function magasinMemoire(init = {}) {
       if (!a || a.statut !== 'en_attente' || a.empreinte !== empreinte || Date.parse(a.expire_le) <= Date.now()) return null;
       const n = Date.parse(maintenant());
       const jumelle = [...t.actions.values()].some(x => x.id !== id && x.empreinte === empreinte
-        && (x.statut === 'en_cours' || (x.statut === 'executee' && !!x.execute_le && Date.parse(x.execute_le) > n - 60 * 60_000)));
+        && ((x.statut === 'en_cours' && !!x.confirme_le && Date.parse(x.confirme_le) > n - 15 * 60_000)
+          || (x.statut === 'executee' && !!x.execute_le && Date.parse(x.execute_le) > n - 60 * 60_000)));
       if (jumelle) return null;
       Object.assign(a, { statut: 'en_cours', confirme_le: maintenant(), confirme_par: par, canal });
       return { ...a };

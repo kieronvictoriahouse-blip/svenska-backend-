@@ -210,7 +210,9 @@ CREATE INDEX actions_empreinte_idx ON mcp.actions (empreinte, statut);
 -- Prise de l'action pour exécution : une seule fois, par la bonne personne, avant expiration.
 -- Jamais deux fois la même action réelle (I5) : sous un verrou sur l'empreinte, la prise est refusée
 -- (zéro ligne) si une AUTRE action de même empreinte est en cours, ou exécutée depuis moins de 60 minutes,
--- quel que soit l'assistant ou la clé d'idempotence qui l'a préparée.
+-- quel que soit l'assistant ou la clé d'idempotence qui l'a préparée. Une action restée « en cours »
+-- après un arrêt brutal (délai dépassé, redéploiement) ne bloque ses jumelles que 15 minutes ; elle-même
+-- n'est jamais reprise.
 CREATE FUNCTION mcp.prendre_action(p_id uuid, p_empreinte text, p_par uuid, p_canal text)
 RETURNS SETOF mcp.actions LANGUAGE plpgsql AS $$
 BEGIN
@@ -218,7 +220,8 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM mcp.actions
      WHERE empreinte = p_empreinte AND id <> p_id
-       AND (statut = 'en_cours' OR (statut = 'executee' AND execute_le > now() - interval '60 minutes'))
+       AND ((statut = 'en_cours' AND confirme_le > now() - interval '15 minutes')
+            OR (statut = 'executee' AND execute_le > now() - interval '60 minutes'))
   ) THEN
     RETURN;
   END IF;
