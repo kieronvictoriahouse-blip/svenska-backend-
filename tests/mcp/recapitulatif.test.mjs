@@ -135,6 +135,12 @@ test('lot modifié après le récapitulatif (action retirée, ajoutée ou emprei
     assert.equal(x.isError, true);
     assert.match(x.content[0].text, /ne correspond pas au récapitulatif/);
   }
+  // Lot recalculé avec une empreinte fausse pour le n° 3 : refusé AVANT d'exécuter les n° 1 et 2.
+  const faux = r.lot.map((x, i) => (i === 2 ? { ...x, empreinte: 'a'.repeat(64) } : x));
+  const recalcule = await appel(w, acteur(w.m), 'actions_confirmer_lot', { empreinte_lot: actions.empreinteLot(faux), lot: faux });
+  assert.equal(recalcule.isError, true);
+  assert.match(recalcule.content[0].text, /Rien exécuté : n° 3 \(supply\.parametre\) : Empreinte différente/);
+  assert.equal(w.ecritures.length, 0, 'aucune des deux premières n’a été exécutée');
   // L'ordre seul n'est pas une modification du lot (même ensemble) : accepté.
   const inverse = ok(await appel(w, acteur(w.m), 'actions_confirmer_lot', { empreinte_lot: r.empreinte_lot, lot: [...r.lot].reverse() }));
   assert.equal(inverse.executees, 3);
