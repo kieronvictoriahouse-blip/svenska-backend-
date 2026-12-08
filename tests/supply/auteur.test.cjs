@@ -20,6 +20,8 @@ test('auteur : back-office = titulaire ; pont MCP = mcp:<libellé>', () => {
   // Un e-mail « mcp:… » sans le fournisseur MCP n'est pas cru.
   assert.equal(api.auteurDecision({ email: 'mcp:Faux', app_metadata: { role: 'admin', provider: 'google' } }), 'titulaire');
   assert.equal(api.auteurDecision({ email: null, app_metadata: { provider: 'mcp' } }), 'mcp:inconnu');
+  // Préfixe seul : « mcp: » serait refusé par la contrainte de 316 (500 à l'enregistrement).
+  assert.equal(api.auteurDecision({ email: 'mcp:', app_metadata: { provider: 'mcp' } }), 'mcp:inconnu');
   assert.equal(api.auteurDecision({ email: 'mcp:' + 'x'.repeat(100), app_metadata: { provider: 'mcp' } }).length, 60);
 });
 

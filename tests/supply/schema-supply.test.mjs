@@ -269,10 +269,11 @@ test('Supply 300–309 : schéma privé, contraintes, journal de publication, co
     const mcp = (email) => apiTs.auteurDecision({ email, app_metadata: { provider: 'mcp' } });
     const produits = [mcp('mcp:Kieron'), mcp('mcp:Victoria V'), mcp(null), mcp('mcp:' + 'x'.repeat(100)), apiTs.auteurDecision({ email: 'admin@example.com' }), 'moteur'];
     assert.deepEqual(produits.slice(0, 3), ['mcp:Kieron', 'mcp:Victoria V', 'mcp:inconnu']);
+    assert.equal(mcp('mcp:'), 'mcp:inconnu', 'préfixe seul : jamais « mcp: », que la contrainte refuserait (500)');
     assert.equal(produits[3].length, 60);
     for (const [i, par] of produits.entries()) await ins('mcp:ok:' + i, par);
     // Refusés : préfixe seul, autre valeur, casse, trop long, espace devant, ancien format des achats.
-    for (const par of ['mcp:', 'autre', 'MCP:Kieron', 'mcp:' + 'x'.repeat(57), ' mcp:Kieron', 'titulaire:abc', '']) {
+    for (const par of ['mcp:', 'autre', 'MCP:Kieron', 'mcpKieron', 'mcp-Kieron', 'mcp:' + 'x'.repeat(57), ' mcp:Kieron', 'titulaire:abc', '']) {
       await assert.rejects(ins('mcp:ko:' + par, par), /check/i, JSON.stringify(par));
     }
     // Une seule contrainte sur decide_par, même après plusieurs passages de 316.
