@@ -94,8 +94,11 @@ test('effacements : payé, opposition, vidage ; toujours acceptés, même voie f
   for (const i of [5, 6, 7]) await ecrire(pid(i), 'etat', { [P1]: { q: 1, p: 3 } });
   assert.deepEqual(await ecrire(pid(5), 'paye', {}, { bases: [] }), { ok: true, etat: 'efface', efface: 1 });
   assert.deepEqual(await ecrire(pid(6), 'effacer', {}, { bases: [] }), { ok: true, etat: 'efface', efface: 1 });
-  assert.deepEqual(await ecrire(pid(7), 'etat', {}), { ok: true, etat: 'efface', efface: 1 });
-  assert.equal(await nombre(`select count(*) from public.paniers_operationnels`), 0);
+  // Vidage : étape « vide » gardée depuis le 8/12 (fiche du titulaire « Paniers en cours »,
+  // migration 20261208200000, détail dans paniers-en-cours-sql.test.mjs) ; payé ou effacé voie fermée : effacés.
+  assert.deepEqual(await ecrire(pid(7), 'etat', {}), { ok: true, etat: 'vide' });
+  assert.equal(await nombre(`select count(*) from public.paniers_operationnels`), 1);
+  assert.equal((await lire(pid(7))).statut, 'vide');
   assert.deepEqual(await ecrire(pid(8), 'etat', {}), { ok: true, etat: 'efface', efface: 0 }, 'un panier vide n’est jamais créé');
   assert.deepEqual(await ecrire(pid(8), 'effacer'), { ok: true, etat: 'efface', efface: 0 });
 });

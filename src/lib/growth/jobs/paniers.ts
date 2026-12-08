@@ -27,7 +27,8 @@ const fonctionAbsente = (error: { code?: string; message?: string }, nom: string
   error.code === 'PGRST202' || (error.code === '42883' && new RegExp(nom).test(error.message || ''));
 
 /* Paniers en direct (migration 20261207050000_paniers_operationnels) : 7 jours
-   après la dernière modification, et effacement de toute base que
+   après la dernière modification (réglable de 1 à 7 jours depuis 20261208200000,
+   table paniers_op_reglages, lue par la base à chaque purge), et effacement de toute base que
    PANIERS_OP_MODE n'autorise plus (variable absente = voie fermée = tout est
    effacé). Même règle que /api/paniers/live et /api/admin/paniers. */
 function basesOperationnelles(): string[] {
@@ -42,6 +43,23 @@ async function purgerPaniersDirect(): Promise<number | null> {
     throw new Error(`Entretien des paniers en direct : ${error.message}`);
   }
   return nombre(data);
+}
+
+/* Chaque passage de la purge est journalisé dans system_events (fiche du
+   titulaire du 8/12, « Paniers en cours ») : nombre de paniers effacés et
+   bases autorisées, jamais un identifiant ni un contenu de panier. Ligne
+   d'information, marquée résolue (ce n'est pas une erreur). Un journal
+   indisponible ne bloque pas l'entretien. La durée appliquée (1 à 7 jours,
+   paniers_op_reglages) est relue par la base elle-même à chaque purge. */
+async function journaliserPurge(purges: number, maintenant: Date): Promise<void> {
+  try {
+    await supabaseAdmin.from('system_events').insert({
+      level: 'info', source: 'paniers-op-purge', resolved: true, resolved_at: maintenant.toISOString(),
+      message: `Paniers en cours : purge quotidienne, ${purges} panier(s) effacé(s)`,
+      context: { purges, bases: basesOperationnelles(), portee: 'toutes les boutiques' },
+      fingerprint: 'paniers-op-purge-' + maintenant.toISOString().slice(0, 10),
+    });
+  } catch { /* journal indisponible : l'entretien continue */ }
 }
 
 /* Refus « plafond » de la voie opérationnelle sur les dernières 24 h : une ligne
@@ -72,6 +90,7 @@ const entretien: Tache = async ({ boutique, maintenant }) => {
   const purge = await purgerPaniersDirect();
   const direct: Record<string, number> = purge === null ? {} : { paniers_direct_purges: purge };
   if (purge !== null) {
+    await journaliserPurge(purge, maintenant instanceof Date ? maintenant : new Date());
     const refus = await refusPaniersDirect(boutique, maintenant instanceof Date ? maintenant : new Date());
     if (refus !== null) {
       direct.paniers_direct_refus = refus;

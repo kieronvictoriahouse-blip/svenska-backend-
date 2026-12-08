@@ -82,6 +82,8 @@ export async function GET(req: NextRequest) {
       ? supabaseAdmin.from('paniers_operationnels')
         .select('panier_id, base, lignes, nb, valeur, statut, mouvements, cree_le, modifie_le, paiement_le')
         .eq('boutique_id', boutique).in('base', bases).gte('modifie_le', directDepuis)
+        // Étapes « vide » et « converti » (20261208200000) : réservées à l'écran Paniers en cours ; celui-ci reste inchangé.
+        .in('statut', ['ouvert', 'paiement'])
         .order('modifie_le', { ascending: false }).limit(300)
       : vide,
     supabaseAdmin.rpc('paniers_mesure_imports_v1', { p_boutique: boutique }),

@@ -63,6 +63,7 @@ test('routes importées par le MCP : liste et méthodes figées', () => {
     'GET admin/conversion-drapeaux',
     'GET admin/conversion-intelligence',
     'GET admin/paniers',
+    'GET admin/paniers-en-cours',
     'GET email',
     'GET growth/acquisition',
     'GET growth/actions',

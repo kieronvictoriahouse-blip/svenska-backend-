@@ -10,12 +10,15 @@ const { chargerTs } = require('./charger-ts.cjs');
 // resultat et erreur : réponse de paniers_mesure_entretien_v1 ; purge : réponse de paniers_op_purger_v1 ;
 // journal : réponse de la lecture de system_events (refus « plafond » de la voie opérationnelle).
 function doublure({ resultat = {}, erreur = null, purge = { data: 0, error: null }, journal = { data: [], error: null } } = {}) {
-  const appels = { rpc: [], alertes: [], journal: [] };
+  const appels = { rpc: [], alertes: [], journal: [], purges: [] };
   const lectureJournal = (table) => {
     const etat = { table, filtres: [] };
     appels.journal.push(etat);
     const c = {
       select: () => c, limit: () => c,
+      // Journal de chaque purge (Paniers en cours, 8/12).
+      // (une écriture, pas une lecture : retirée de appels.journal)
+      insert: (v) => { appels.journal.splice(appels.journal.indexOf(etat), 1); appels.purges.push(v); return Promise.resolve({ data: null, error: null }); },
       eq: (k, v) => { etat.filtres.push(['eq', k, v]); return c; },
       gte: (k, v) => { etat.filtres.push(['gte', k, v]); return c; },
       then: (ok, ko) => Promise.resolve(journal).then(ok, ko),
@@ -170,4 +173,32 @@ test('registre : la tâche est connue de l’orchestrateur', () => {
   const { doublures } = doublure();
   const { TACHES } = chargerTs('src/lib/growth/jobs/index.ts', doublures);
   assert.equal(typeof TACHES['orc.paniers_entretien'], 'function');
+});
+
+test('paniers en cours : chaque purge est journalisée dans system_events, sans identifiant ni contenu (fiche du 8/12)', async () => {
+  const avant = process.env.PANIERS_OP_MODE;
+  try {
+    process.env.PANIERS_OP_MODE = 'tous';
+    const { appels, doublures } = doublure({ purge: { data: 3, error: null } });
+    const r = await chargerTs('src/lib/growth/jobs/paniers.ts', doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
+    assert.equal(r.compteurs.paniers_direct_purges, 3);
+    assert.equal(appels.purges.length, 1);
+    const l = appels.purges[0];
+    assert.equal(l.source, 'paniers-op-purge');
+    assert.equal(l.level, 'info');
+    assert.equal(l.resolved, true);
+    assert.equal(l.fingerprint, 'paniers-op-purge-2026-12-07');
+    assert.deepEqual(l.context, { purges: 3, bases: ['accord', 'sans_accord'], portee: 'toutes les boutiques' });
+    assert.ok(!/panier_id|lignes|mouvements|[0-9a-f]{8}-[0-9a-f]{4}-/i.test(JSON.stringify(l)));
+    // Purge sans effet : le passage est journalisé quand même (0 effacé).
+    const zero = doublure({ purge: { data: 0, error: null } });
+    await chargerTs('src/lib/growth/jobs/paniers.ts', zero.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
+    assert.equal(zero.appels.purges[0].context.purges, 0);
+  } finally {
+    if (avant === undefined) delete process.env.PANIERS_OP_MODE; else process.env.PANIERS_OP_MODE = avant;
+  }
+  // Voie non installée : rien à journaliser ; journal en panne : l'entretien continue.
+  const absente = doublure({ purge: { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.paniers_op_purger_v1' } } });
+  await chargerTs('src/lib/growth/jobs/paniers.ts', absente.doublures).TACHES_PANIERS['orc.paniers_entretien'](contexte);
+  assert.equal(absente.appels.purges.length, 0);
 });
