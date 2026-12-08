@@ -526,3 +526,15 @@ test('rehostImage : plus de fetch direct ; adresse publique résolue, redirectio
   assert.ok(/octetsMax: MAX_BYTES/.test(src) && /if \(l\.tronque\) return null/.test(src));
   assert.ok(!/await fetch\(/.test(src), 'aucun fetch direct');
 });
+
+test('notes Conversion 87b9886 : un seul minuteur de message ; avertissement à la création lisible 9 s avant le retour à la liste', () => {
+  for (const f of ['src/app/admin/import/page.tsx', 'src/app/admin/produits/nouveau/page.tsx']) {
+    const src = fs.readFileSync(path.join(racine, f), 'utf8');
+    assert.ok(/if \(minuteurToast\.current\) clearTimeout\(minuteurToast\.current\);/.test(src), f + ' : l’ancien minuteur est annulé');
+    assert.ok(!/setToast\(m => \(m === msg/.test(src), f + ' : plus d’effacement comparé au texte');
+  }
+  const nouveau = fs.readFileSync(path.join(racine, 'src/app/admin/produits/nouveau/page.tsx'), 'utf8');
+  assert.ok(/const delai = json\.warning \? 9000 : 1000;/.test(nouveau));
+  assert.ok(/showToast\(json\.warning \? '⚠️ ' \+ json\.warning : t\('msgCree'\), delai\);/.test(nouveau));
+  assert.ok(/setTimeout\(\(\) => router\.push\('\/admin\/produits'\), delai\);/.test(nouveau));
+});

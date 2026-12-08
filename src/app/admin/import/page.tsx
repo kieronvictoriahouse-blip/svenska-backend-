@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { adminFetch } from '@/lib/auth-client';
 import { T } from '@/lib/admin-theme';
 import { useT } from '@/lib/admin-i18n';
@@ -33,7 +33,15 @@ export default function ImportPage() {
   const mobile = useIsMobile();
 
   // Un avertissement reste le temps d'être lu (contre-audit Conversion de 91a5dd1).
-  function showToast(msg: string, ms = 3500) { setToast(msg); setTimeout(() => setToast(m => (m === msg ? '' : m)), ms); }
+  /* Un seul minuteur : un nouveau message annule l'effacement prévu pour
+     le précédent (sinon le même texte affiché deux fois disparaissait au
+     terme du premier délai). */
+  const minuteurToast = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function showToast(msg: string, ms = 3500) {
+    if (minuteurToast.current) clearTimeout(minuteurToast.current);
+    setToast(msg);
+    minuteurToast.current = setTimeout(() => { minuteurToast.current = null; setToast(''); }, ms);
+  }
   function get(key: string): string { return product?.[`${key}_${lang}`] || ''; }
   function set(key: string, val: string) { setProduct((p: any) => ({ ...p, [`${key}_${lang}`]: val })); }
 
