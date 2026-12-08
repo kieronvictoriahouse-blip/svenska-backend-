@@ -83,12 +83,11 @@ export default function EditProduitPage() {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.error || 'Erreur serveur');
-      }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || 'Erreur serveur');
       setProduct((p: any) => ({ ...p, ...data, updated_at: new Date().toISOString() }));
-      say(t('msgEnregistre'));
+      // Image dont l'adresse n'est pas publique : retirée par le serveur, et dit ici.
+      say(d.warning ? '⚠️ ' + d.warning : t('msgEnregistre'));
     } catch (e: any) {
       say(e.message || 'Enregistrement impossible');
       // Remonté au formulaire : l'autosave affiche « non enregistré » au lieu d'« Enregistré ».

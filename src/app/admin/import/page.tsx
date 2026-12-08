@@ -101,11 +101,10 @@ export default function ImportPage() {
         body: JSON.stringify(body),
       });
       // Le motif du refus (prix à 0, EAN déjà pris…) est affiché, pas un message générique.
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.error || 'Erreur lors de la sauvegarde');
-      }
-      showToast(ajouteAuCatalogue(product.name_fr, langUi));
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || 'Erreur lors de la sauvegarde');
+      // Avertissement du serveur (image retirée, stock initial non enregistré…) : affiché, pas avalé.
+      showToast(d.warning ? `${ajouteAuCatalogue(product.name_fr, langUi)} ⚠️ ${d.warning}` : ajouteAuCatalogue(product.name_fr, langUi));
       setProduct(null); setUrl('');
     } catch (e: any) { setError(e.message); }
     finally { setSaving(false); }
