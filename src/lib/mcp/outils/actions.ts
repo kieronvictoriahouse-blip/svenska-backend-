@@ -186,9 +186,13 @@ export const outilsActions: Outil[] = [
       });
       if (refus.length) throw new ErreurOutil(`Rien exécuté : ${refus.join(' ; ')}.`, conflit ? 'conflit' : 'refuse');
 
-      // 2. Exécuter dans l'ordre du récapitulatif ; le premier échec arrête le lot.
+      // 2. Exécuter dans l'ordre du récapitulatif ; le premier échec arrête le lot. Les réglages sont RELUS avant chaque
+      //    action (Conversion, 8/12) : un arrêt d'urgence ou execution.active coupé pendant le lot arrête le lot aussitôt ;
+      //    réglages illisibles = lot arrêté (jamais exécuté sur des réglages périmés).
       const resultats: Array<Record<string, unknown>> = [];
       let arret: number | null = null;
+      let coupe: number | null = null;
+      let reglagesLot = ctx.reglages;
       for (let i = 0; i < lues.length; i++) {
         const x = lues[i];
         const t = typeAction(x.type)!;
@@ -196,8 +200,17 @@ export const outilsActions: Outil[] = [
           resultats.push({ rang: i + 1, action_id: x.id, type: x.type, statut: 'en_attente', note: `non tentée : le lot s’est arrêté sur l’échec du n° ${arret}` });
           continue;
         }
+        if (coupe === null) {
+          const frais = await ctx.magasin.reglages().catch(() => null);
+          if (!frais || frais['arret_urgence'] === true || frais['execution.active'] !== true) coupe = i + 1;
+          else reglagesLot = frais;
+        }
+        if (coupe !== null) {
+          resultats.push({ rang: i + 1, action_id: x.id, type: x.type, statut: 'en_attente', note: 'non tentée : exécution coupée en cours de lot' });
+          continue;
+        }
         const r = await confirmerAction({
-          magasin: ctx.magasin, reglages: ctx.reglages, id: x.id, empreinte: lot[i].empreinte,
+          magasin: ctx.magasin, reglages: reglagesLot, id: x.id, empreinte: lot[i].empreinte,
           par: ctx.acteur, canal: 'conversation', pontPour: () => ctx.pont, db: ctx.db,
         });
         const apres = r.ok ? r.action : (await ctx.magasin.action(x.id)) ?? x;
@@ -212,10 +225,12 @@ export const outilsActions: Outil[] = [
       }
       const executees = resultats.filter(r => r.statut === 'executee').length;
       return {
-        donnees: { empreinte_lot: a.empreinte_lot, executees, echec: arret === null ? 0 : 1, non_tentees: arret === null ? 0 : lues.length - arret, resultats },
+        donnees: { empreinte_lot: a.empreinte_lot, executees, echec: arret === null ? 0 : 1, non_tentees: arret !== null ? lues.length - arret : coupe !== null ? lues.length - coupe + 1 : 0, coupee_en_cours: coupe !== null, resultats },
         statut_donnees: 'reel',
         sources: ['mcp.actions', 'mcp.journal'],
-        avertissements: arret === null ? undefined : [`Lot arrêté sur le n° ${arret} : ${executees} action(s) exécutée(s) avant, les suivantes restent en attente (à confirmer une par une ou dans un nouveau récapitulatif).`],
+        avertissements: arret !== null ? [`Lot arrêté sur le n° ${arret} : ${executees} action(s) exécutée(s) avant, les suivantes restent en attente (à confirmer une par une ou dans un nouveau récapitulatif).`]
+          : coupe !== null ? [`Exécution coupée en cours de lot (arrêt d’urgence ou execution.active) avant le n° ${coupe} : ${executees} action(s) exécutée(s) avant, les suivantes restent en attente.`]
+          : undefined,
       };
     },
   },

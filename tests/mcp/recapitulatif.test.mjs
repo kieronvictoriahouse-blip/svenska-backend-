@@ -187,6 +187,46 @@ test('premier échec pendant l’exécution : le lot s’arrête, les suivantes 
   assert.equal(ok(avert).confirmables_ici, 1);
 });
 
+test('réglages relus avant chaque action (Conversion 8/12) : arrêt d’urgence ou exécution coupée pendant le lot → le lot s’arrête, le reste attend', async () => {
+  for (const [cle, valeur] of [['arret_urgence', true], ['execution.active', false]]) {
+    const w = monde();
+    const d = await troisReglages(w);
+    const r = ok(await appel(w, acteur(w.m), 'actions_recapitulatif', { action_ids: d.map(x => x.action_id) }));
+    // Le titulaire coupe pendant l'exécution du n° 1 (après son écriture).
+    const ecrire = w.pont.appeler;
+    w.pont.appeler = async (h, a) => { const x = await ecrire(h, a); w.m.t.reglages.set(cle, valeur); return x; };
+    const l = ok(await appel(w, acteur(w.m), 'actions_confirmer_lot', { empreinte_lot: r.empreinte_lot, lot: r.lot }));
+    assert.equal(l.executees, 1, cle);
+    assert.equal(l.echec, 0);
+    assert.equal(l.non_tentees, 2);
+    assert.equal(l.coupee_en_cours, true);
+    assert.deepEqual(l.resultats.map(x => x.statut), ['executee', 'en_attente', 'en_attente']);
+    assert.ok(l.resultats.slice(1).every(x => x.note === 'non tentée : exécution coupée en cours de lot'));
+    assert.deepEqual(w.ecritures.map(e => e.corps.cle), ['achats.minimum_tournee_eur'], 'rien écrit après la coupure');
+    assert.ok(d.slice(1).every(x => w.m.t.actions.get(x.action_id).statut === 'en_attente'));
+  }
+  // Réglages illisibles en cours de lot : arrêt (jamais d'exécution sur des réglages périmés).
+  const w = monde();
+  const d = await troisReglages(w);
+  const r = ok(await appel(w, acteur(w.m), 'actions_recapitulatif', { action_ids: d.map(x => x.action_id) }));
+  const env = { acteur: acteur(w.m), outils: OUTILS, desactives: new Set(), arret: false, limiteOctets: 60000, contexte: { magasin: w.m, config: C, reglages: await w.m.reglages(), pont: w.pont, maintenant: new Date(), db: w.db } };
+  w.m.reglages = async () => { throw new Error('base indisponible'); };
+  const l = (await proto.traiterMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'actions_confirmer_lot', arguments: { empreinte_lot: r.empreinte_lot, lot: r.lot } } }, env)).result.structuredContent.donnees;
+  assert.equal(l.executees, 0);
+  assert.equal(l.non_tentees, 3);
+  assert.equal(w.ecritures.length, 0);
+  // Un type retiré de la conversation pendant le lot : les réglages frais sont passés à confirmerAction → refusé.
+  const w3 = monde();
+  const d3 = await troisReglages(w3);
+  const r3 = ok(await appel(w3, acteur(w3.m), 'actions_recapitulatif', { action_ids: d3.map(x => x.action_id) }));
+  const ecrire3 = w3.pont.appeler;
+  w3.pont.appeler = async (h, a) => { const x = await ecrire3(h, a); w3.m.t.reglages.set('actions.supply.parametre.conversation', false); return x; };
+  const l3 = ok(await appel(w3, acteur(w3.m), 'actions_confirmer_lot', { empreinte_lot: r3.empreinte_lot, lot: r3.lot }));
+  assert.equal(l3.executees, 1);
+  assert.deepEqual(w3.ecritures.map(e => e.corps.cle), ['achats.minimum_tournee_eur']);
+  assert.match(String(l3.resultats[1].erreur), /non autorisée/);
+});
+
 test('types sensibles : jamais dans le lot (back-office), et un lot qui en contiendrait un est refusé', async () => {
   const w = monde({ ...OUVERT, 'actions.produit.prix.conversation': false });
   const d = await troisReglages(w);
