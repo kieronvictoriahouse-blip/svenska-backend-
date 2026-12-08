@@ -1,4 +1,4 @@
-import { adressePubliqueEcrite, lirePublique, resoudreDns } from './import/adresse';
+import { lirePublique, resoudreDns } from './import/adresse';
 import { supabaseAdmin } from './supabase';
 
 const BUCKET       = process.env.NEXT_PUBLIC_SUPABASE_STORAGE_BUCKET || 'svenska-media';
@@ -11,24 +11,24 @@ const EXT_BY_MIME: Record<string, string> = {
 };
 
 /**
- * True si l'URL pointe déjà sur un stockage Supabase public (rien à rapatrier) :
- * notre projet, ou un autre projet Supabase en https sur *.supabase.co.
- * Avant, toute adresse contenant « /storage/v1/object/public/ » passait, même
- * http://10.0.0.5/storage/v1/object/public/x.jpg, enregistrée telle quelle en
- * image_url (contre-audit Conversion du 8/12, point 5). Le 8/12, les 90 produits
- * actifs ont tous leur image sur notre projet.
+ * True si l'URL est déjà chez nous (rien à rapatrier) : même origine que notre
+ * projet Supabase, sans identifiant. Avant, toute adresse contenant
+ * « /storage/v1/object/public/ » passait, même http://10.0.0.5/…, et était
+ * enregistrée telle quelle en image_url (contre-audit Conversion du 8/12,
+ * point 5). Une image sur un AUTRE projet Supabase est copiée chez nous : son
+ * propriétaire pourrait la changer (contre-audit de 6755317). Le 8/12, les 90
+ * produits actifs ont tous leur image sur notre projet : rien ne change pour eux.
  */
 export function isSelfHosted(url: string): boolean {
   if (!url || !SUPABASE_URL) return false;
-  let u: URL;
-  try { u = new URL(url); } catch { return false; }
-  // Même origine que notre projet (un simple startsWith laissait passer
-  // https://<projet>.supabase.co.exemple.com/…).
-  try { if (u.origin === new URL(SUPABASE_URL).origin) return true; } catch { /* SUPABASE_URL illisible */ }
-  return u.protocol === 'https:'
-    && /^[a-z0-9-]+\.supabase\.co$/i.test(u.hostname)
-    && u.pathname.startsWith('/storage/v1/object/public/')
-    && adressePubliqueEcrite(url);
+  try {
+    const u = new URL(url);
+    // L'origine exacte (un simple startsWith laissait passer
+    // https://<projet>.supabase.co.exemple.com/…).
+    return u.origin === new URL(SUPABASE_URL).origin && !u.username && !u.password;
+  } catch {
+    return false;
+  }
 }
 
 /**

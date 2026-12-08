@@ -425,30 +425,43 @@ test('restes 34f48aa (2) : conteneur « with-reviews » sans le titre (dans <hea
   assert.match(ecran, /ia\?\.avertissement &&/);
 });
 
+test('contre-audit 6755317 (Y11) : conteneur de fiche entre 40 et 90 % de la page, porteur du premier <h1> → fouillé, pas retiré, pas d’avertissement', () => {
+  const fiche = `<div class="product with-reviews"><h1>Kalles</h1><p>${'Kaviar med rökt torskrom, 300 g. '.repeat(6)}</p><div class="review">Olle: gott</div></div>`;
+  const reste = `<p>${'Leverans inom 3 dagar. '.repeat(10)}</p>`;
+  const page = fiche + reste;
+  const part = fiche.length / page.length;
+  assert.ok(part > 0.42 && part < 0.85, `part du conteneur : ${part}`);
+  const r = F.texteDePage(page);
+  assert.ok(r.texte.includes('torskrom') && !r.texte.includes('Olle'), r.texte);
+  assert.equal(r.grosBlocAvisRetire, false);
+});
+
 test('restes 34f48aa (3) : classes camelCase starRating / averageRating retirées ; decoratingTips gardé', () => {
   const r = F.texteDePage('<h1>Plopp</h1><p>Mjölkchoklad 40 g</p><div class="starRating">Nils: 5</div><span id="averageRating">Eva: 4,8</span><div data-widget="userRating">Ola: 3</div><div class="decoratingTips">Tips: kyl ner</div><div class="ratingList">Per: 2</div>');
   for (const nom of ['Nils', 'Eva', 'Ola', 'Per']) assert.ok(!r.texte.includes(nom), nom);
   assert.ok(r.texte.includes('Mjölkchoklad 40 g') && r.texte.includes('Tips: kyl ner'), r.texte);
 });
 
-test('restes 34f48aa (5) : isSelfHosted — notre origine ou un stockage public https sur *.supabase.co, rien d’autre', () => {
+test('restes 34f48aa (5) : isSelfHosted — notre origine exacte, sans identifiant ; tout autre projet Supabase est copié chez nous', () => {
   const avant = process.env.NEXT_PUBLIC_SUPABASE_URL;
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projet.supabase.co';
   try {
     const { isSelfHosted } = chargerTs('src/lib/rehost-image.ts', { './supabase': { supabaseAdmin: {} } });
     assert.equal(isSelfHosted('https://projet.supabase.co/storage/v1/object/public/svenska-media/a.jpg'), true);
-    assert.equal(isSelfHosted('https://autre.supabase.co/storage/v1/object/public/b/x.jpg'), true);
+    assert.equal(isSelfHosted('https://PROJET.supabase.co:443/storage/v1/object/public/svenska-media/a.jpg'), true);
     for (const u of [
-      'http://10.0.0.5/storage/v1/object/public/x.jpg',
-      'https://10.0.0.5/storage/v1/object/public/x.jpg',
-      'http://autre.supabase.co/storage/v1/object/public/x.jpg',
+      'https://autre.supabase.co/storage/v1/object/public/b/x.jpg',
+      'http://projet.supabase.co/storage/v1/object/public/svenska-media/a.jpg',
+      'https://projet.supabase.co:8443/storage/v1/object/public/svenska-media/a.jpg',
+      'https://moi@projet.supabase.co/storage/v1/object/public/svenska-media/a.jpg',
+      'https://:secret@projet.supabase.co/storage/v1/object/public/svenska-media/a.jpg',
       'https://projet.supabase.co.exemple.com/storage/v1/object/public/x.jpg',
+      'http://10.0.0.5/storage/v1/object/public/x.jpg',
       'https://exemple.com/storage/v1/object/public/x.jpg',
-      'https://autre.supabase.co/rest/v1/produits',
-      'https://moi@autre.supabase.co/storage/v1/object/public/x.jpg',
-      'https://autre.supabase.co:8443/storage/v1/object/public/x.jpg',
       'pas une adresse', '',
     ]) assert.equal(isSelfHosted(u), false, u);
+    const src = fs.readFileSync(path.join(racine, 'src/lib/rehost-image.ts'), 'utf8');
+    assert.ok(!/supabase\\\.co\$/.test(src), 'plus d’exception pour les autres projets *.supabase.co');
   } finally {
     if (avant === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL; else process.env.NEXT_PUBLIC_SUPABASE_URL = avant;
   }
