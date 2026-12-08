@@ -57,11 +57,24 @@ async function lireParametre(db: Lecteur, cle: string): Promise<unknown> {
   return r?.data ? r.data.valeur : undefined;
 }
 
-/** Écriture par la route Supply ; jamais de message brut de la base dans le retour. */
-async function ecrireParametre(pont: any, cle: string, valeur: unknown) {
+/** Écriture par la route Supply ; jamais de message brut de la base dans le retour. Rend la valeur telle que la
+ *  route l'a enregistrée (validerParametre la normalise : euros → centimes, etc.). */
+async function ecrireParametre(pont: any, cle: string, valeur: unknown): Promise<unknown> {
   const r = await pont.appeler(routeParametres, { methode: 'POST', chemin: '/api/supply/parametres', corps: { cle, valeur } });
   if (r.statut === 400) throw new Error(('refusé par Supply : ' + String(r.json?.error || 'valeur invalide')).slice(0, 200));
   if (r.statut !== 200 || r.json?.ok !== true) throw new Error(`écriture refusée (${r.statut})`);
+  if (r.json && 'valeur' in r.json) return r.json.valeur;
+  const v = validerParametre(cle, valeur, jourParis(new Date()));
+  return v.ok ? v.valeur : valeur;
+}
+
+/* Vérification du résultat (titulaire, 8/12 : préparer, confirmer, exécuter, VÉRIFIER) : la valeur est relue
+   en base après l'écriture. Relue différente = écrite puis modifiée par quelqu'un d'autre dans l'intervalle, ou
+   écriture perdue : l'action passe en échec (le lot s'arrête) et le message dit où regarder. Aucune valeur dans
+   le message : le résultat est relu par tous les assistants de la personne. */
+async function verifierRelecture(db: Lecteur, cle: string, attendu: unknown, ou: string) {
+  const relu = await lireParametre(db, cle);
+  if (canonique(relu ?? null) !== canonique(attendu ?? null)) throw new Error(`écrit, mais la relecture diffère (modifié en même temps ?) : vérifier ${ou}`);
 }
 
 function lireJson(texte: string): unknown {
@@ -78,8 +91,9 @@ declarerTypeAction({
     const p = action.params as { cle: string; valeur: unknown };
     if (!(CLES_PARAMETRES as readonly string[]).includes(p.cle)) throw new Error('réglage hors liste');
     if (versionDe(await lireParametre(db, p.cle)) !== action.version_objet) throw new Error('le réglage a changé depuis la préparation : rien écrit, préparer de nouveau');
-    await ecrireParametre(pont, p.cle, p.valeur);
-    return { cle: p.cle, enregistre: true };
+    const ecrit = await ecrireParametre(pont, p.cle, p.valeur);
+    await verifierRelecture(db, p.cle, ecrit, 'Supply → Paramètres');
+    return { cle: p.cle, enregistre: true, relu_conforme: true };
   },
 });
 
@@ -93,8 +107,9 @@ declarerTypeAction({
     const p = action.params as { jour: string; voyage: Record<string, unknown> | null };
     const courant = await lireParametre(db, VOYAGES);
     if (versionDe(courant) !== action.version_objet) throw new Error('les voyages ont changé depuis la préparation : rien écrit, préparer de nouveau');
-    await ecrireParametre(pont, VOYAGES, fusionVoyages(courant, p.jour, p.voyage));
-    return { jour: p.jour, retire: p.voyage === null, enregistre: true };
+    const ecrit = await ecrireParametre(pont, VOYAGES, fusionVoyages(courant, p.jour, p.voyage));
+    await verifierRelecture(db, VOYAGES, ecrit, 'Supply → Paramètres (voyages)');
+    return { jour: p.jour, retire: p.voyage === null, enregistre: true, relu_conforme: true };
   },
 });
 
@@ -126,8 +141,13 @@ declarerTypeAction({
     if (String(r.data.updated_at ?? '') !== action.version_objet) throw new Error('la fiche a changé depuis la préparation : rien écrit, préparer de nouveau');
     const w = await pont.appeler(routeContact, { methode: 'PUT', chemin: `/api/contacts/${p.id}`, params: { id: p.id }, corps: champs });
     if (w.statut !== 200) throw new Error(`mise à jour refusée (${w.statut})`);
+    // Vérification du résultat : fiche relue. La route Contacts peut normaliser un texte : un écart est signalé par le
+    // NOM du champ (jamais sa valeur), sans mettre l'action en échec — l'écriture a bien eu lieu.
+    const l = await db.from('contacts').select(['id', ...Object.keys(champs)].join(', ')).eq('id', p.id).maybeSingle();
+    const relue = l?.error || !l?.data ? null : l.data as Record<string, unknown>;
+    const differents = relue ? Object.keys(champs).filter(k => canonique(relue[k] ?? null) !== canonique(champs[k] ?? null)).sort() : null;
     // Rien que les noms des champs : le résultat est relu par tous les assistants de la personne, avec ou sans finance.
-    return { fournisseur_id: p.id, champs_modifies: Object.keys(champs).sort() };
+    return { fournisseur_id: p.id, champs_modifies: Object.keys(champs).sort(), relu_conforme: differents === null ? null : differents.length === 0, ...(differents?.length ? { champs_relus_differents: differents } : {}), ...(relue ? {} : { relecture: 'impossible : vérifier la fiche dans Contacts' }) };
   },
 });
 
@@ -141,7 +161,10 @@ declarerTypeAction({
     if (versionDe(await lireInterrupteur(db, p.code)) !== action.version_objet) throw new Error('l’interrupteur a changé depuis la préparation : rien fait, préparer de nouveau');
     const r = await pont.appeler(routeDrapeaux, { methode: 'POST', chemin: '/api/admin/conversion-drapeaux', corps: { code: p.code, actif: p.actif, motif: p.motif } });
     if (r.statut !== 200 || r.json?.ok !== true) throw new Error(('refusé : ' + String(r.json?.erreur || r.json?.error || r.statut)).slice(0, 200));
-    return { code: p.code, actif: r.json.interrupteur?.actif === true };
+    // Vérification du résultat : l'interrupteur relu en base doit être dans l'état demandé.
+    const relu = await lireInterrupteur(db, p.code);
+    if ((relu?.actif === true) !== p.actif) throw new Error('écrit, mais l’interrupteur relu n’est pas dans l’état demandé : vérifier Conversion → Drapeaux');
+    return { code: p.code, actif: relu?.actif === true, relu_conforme: true };
   },
 });
 

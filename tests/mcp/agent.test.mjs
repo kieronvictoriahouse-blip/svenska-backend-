@@ -432,7 +432,10 @@ test('point 3 (contre-audit Conversion) : réglages et voyages préparés AVEC l
     ecritures.push(a);
     // Une écriture refusée par Supply avec la valeur dans son message : le détail d'erreur ne doit pas la porter.
     if (a.corps?.cle === 'tresorerie.dettes_fournisseurs') return { statut: 400, json: { error: 'dettes 7531,19 € au-dessus du plafond 9876,54 €' } };
-    return { statut: 200, json: { ok: true } };
+    // La route écrit vraiment : la relecture après exécution (8/12) la retrouve.
+    const ligne = params.find(p => p.cle === a.corps?.cle);
+    if (ligne) ligne.valeur = a.corps.valeur; else if (a.corps?.cle) params.push({ cle: a.corps.cle, valeur: a.corps.valeur });
+    return { statut: 200, json: { ok: true, cle: a.corps?.cle, valeur: a.corps?.valeur } };
   } };
   const db = { schema: () => ({ from: () => { const f = []; const ch = { select: () => ch, eq: (k, v) => { f.push(r => r[k] === v || k === 'boutique_id'); return ch; }, maybeSingle: async () => ({ data: params.find(p => f.every(x => x(p))) ?? null, error: null }) }; return ch; } }) };
   const fin = (() => { const p = w.m.t.profils.get(KIERON); return { userId: KIERON, libelle: p.libelle, emailMasque: null, clientId: 'c-k', assistant: 'claude', niveau: 3, domaines: new Set(['direction', 'achats', 'finance', 'actions']), outilsInterdits: new Set(), natureJeton: 'acces' }; })();

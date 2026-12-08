@@ -52,18 +52,39 @@ function monde({ parametres = [], interrupteurs = [], reglages = {} } = {}) {
   const appels = []; const lectures = [];
   // Lecture transport (GET, lecture seule) : tournées commençant hier et avant-hier ; jamais comptée dans les écritures.
   const tournees = [{ du: HIER, au: HIER, bons: ['PO-1'], magasins: ['GEKAS'] }, { du: AVANT_HIER, au: AVANT_HIER, bons: ['PO-0'], magasins: ['Willys'] }];
+  // etat.muette : la route répond « ok » sans rien écrire (écriture perdue) — pour la vérification du résultat (8/12).
+  const etat = { muette: false };
   const pont = {
     async appeler(_h, appel) {
       if (appel.chemin === '/api/supply/transport') { lectures.push(appel); return { statut: 200, json: { entrant: { tournees } } }; }
       appels.push(structuredClone(appel));
-      if (appel.chemin === '/api/supply/parametres') return { statut: 200, json: { ok: true, cle: appel.corps.cle, valeur: appel.corps.valeur } };
-      if (appel.chemin.startsWith('/api/contacts/')) return { statut: 200, json: { contact: { id: appel.params.id, email: 'achat@exemple.test', min_order_sek: 999 } } };
-      if (appel.chemin === '/api/admin/conversion-drapeaux') return { statut: 200, json: { ok: true, interrupteur: { code: appel.corps.code, actif: appel.corps.actif } } };
+      // Les routes factices écrivent comme les vraies : la relecture après exécution lit ce qu'elles ont écrit.
+      if (appel.chemin === '/api/supply/parametres') {
+        if (!etat.muette) {
+          const ligne = supply.parametres.find(p => p.cle === appel.corps.cle);
+          if (ligne) ligne.valeur = structuredClone(appel.corps.valeur);
+          else supply.parametres.push({ boutique_id: 'sc', cle: appel.corps.cle, valeur: structuredClone(appel.corps.valeur), modifie_par: 'mcp:x', modifie_le: new Date().toISOString() });
+        }
+        return { statut: 200, json: { ok: true, cle: appel.corps.cle, valeur: appel.corps.valeur } };
+      }
+      if (appel.chemin.startsWith('/api/contacts/')) {
+        const c = tables.contacts.find(x => x.id === appel.params.id);
+        if (c && !etat.muette) Object.assign(c, structuredClone(appel.corps), { updated_at: new Date().toISOString() });
+        return { statut: 200, json: { contact: { id: appel.params.id, email: 'achat@exemple.test', min_order_sek: 999 } } };
+      }
+      if (appel.chemin === '/api/admin/conversion-drapeaux') {
+        if (!etat.muette) {
+          const i = tables.conversion_interrupteurs.find(x => x.code === appel.corps.code);
+          if (i) Object.assign(i, { actif: appel.corps.actif, modifie_le: new Date().toISOString() });
+          else tables.conversion_interrupteurs.push({ boutique_id: 'sc', code: appel.corps.code, actif: appel.corps.actif, decision: 'go_conditions', modifie_le: new Date().toISOString() });
+        }
+        return { statut: 200, json: { ok: true, interrupteur: { code: appel.corps.code, actif: appel.corps.actif } } };
+      }
       return { statut: 404, json: {} };
     },
   };
   const db = { from: (t) => requete(() => tables[t] || [], t), schema: (s) => ({ from: (t) => requete(() => (s === 'supply' ? supply[t] || [] : []), `${s}.${t}`) }) };
-  return { m, tables, supply, appels, lectures, tournees, db, pont };
+  return { m, tables, supply, appels, lectures, tournees, db, pont, etat };
 }
 
 function acteur(m, domaines, niveau = 3) {
@@ -89,7 +110,43 @@ test('réglage Supply : aperçu avant/après, rien écrit à la préparation, un
   const c = await confirmer(w, d);
   assert.equal(c.ok, true, c.raison);
   assert.deepEqual(w.appels, [{ methode: 'POST', chemin: '/api/supply/parametres', corps: { cle: 'achats.minimum_tournee_eur', valeur: 575 } }]);
-  assert.deepEqual(c.action.resultat, { cle: 'achats.minimum_tournee_eur', enregistre: true });
+  assert.deepEqual(c.action.resultat, { cle: 'achats.minimum_tournee_eur', enregistre: true, relu_conforme: true });
+  assert.equal(w.supply.parametres[0].valeur, 575, 'relu en base après l’écriture');
+});
+
+test('vérification du résultat (8/12) : écriture perdue ou interrupteur resté dans l’autre état → échec explicite, sans valeur', async () => {
+  // Réglage : la route répond ok mais rien n'est écrit.
+  const w = monde({ parametres: [{ cle: 'achats.minimum_tournee_eur', valeur: 500 }] });
+  const d = (await appel(w, acteur(w.m, FIN), 'parametres_preparer', { cle: 'achats.minimum_tournee_eur', valeur_json: '575', motif: 'Seuil' })).structuredContent.donnees;
+  w.etat.muette = true;
+  const c = await confirmer(w, d);
+  assert.equal(c.ok, false);
+  assert.match(c.raison, /écrit, mais la relecture diffère .*Supply → Paramètres/);
+  assert.doesNotMatch(c.raison, /575|500/);
+  assert.equal(w.m.t.actions.get(d.action_id).statut, 'echec');
+  // Voyages : même contrôle sur l'objet entier.
+  const v = monde();
+  const dv = (await appel(v, acteur(v.m, FIN), 'logistique_preparer_voyage', { jour: HIER, type: 'professionnel', transport: 'vehicule', motif: 'Tournée' })).structuredContent.donnees;
+  v.etat.muette = true;
+  const cv = await confirmer(v, dv);
+  assert.equal(cv.ok, false);
+  assert.match(cv.raison, /relecture diffère .*voyages/);
+  // Interrupteur : relu dans l'état demandé, sinon échec.
+  const code = CODES_INTERRUPTEUR[0];
+  const i = monde({ interrupteurs: [{ boutique_id: 'sc', code, actif: true, decision: 'go', modifie_le: '2026-12-07T10:00:00Z' }] });
+  const di = (await appel(i, acteur(i.m, SANS), 'conversion_preparer_interrupteur', { code, actif: false, motif: 'Pause' })).structuredContent.donnees;
+  i.etat.muette = true;
+  const ci = await confirmer(i, di, acteur(i.m, SANS));
+  assert.equal(ci.ok, false);
+  assert.match(ci.raison, /interrupteur relu n’est pas dans l’état demandé/);
+  // Fournisseur : la route peut normaliser un texte → écart signalé par le NOM du champ, l'action reste exécutée.
+  const f = monde();
+  const df = (await appel(f, acteur(f.m, FIN), 'fournisseur_preparer_modification', { nom: 'Gekås', notes: 'Commander le lundi', min_order_sek: 1500, motif: 'Délai' })).structuredContent.donnees;
+  f.etat.muette = true;
+  const cf = await confirmer(f, df);
+  assert.equal(cf.ok, true, cf.raison);
+  assert.deepEqual(cf.action.resultat, { fournisseur_id: GEKAS, champs_modifies: ['min_order_sek', 'notes'], relu_conforme: false, champs_relus_differents: ['min_order_sek', 'notes'] });
+  assert.doesNotMatch(JSON.stringify(cf.action.resultat), /1500|1000|lundi/);
 });
 
 test('réglage Supply : valeur refusée par validerParametre dès la préparation ; clé hors liste refusée par le schéma', async () => {
@@ -269,7 +326,7 @@ test('fournisseur : liste blanche, type vérifié, PUT avec les seuls champs cha
   const c = await confirmer(w, d, acteur(w.m, SANS));
   assert.equal(c.ok, true, c.raison);
   assert.deepEqual(w.appels, [{ methode: 'PUT', chemin: `/api/contacts/${GEKAS}`, params: { id: GEKAS }, corps: { lead_time_days: 5, notes: 'Commander le lundi' } }]);
-  assert.deepEqual(c.action.resultat, { fournisseur_id: GEKAS, champs_modifies: ['lead_time_days', 'notes'] });
+  assert.deepEqual(c.action.resultat, { fournisseur_id: GEKAS, champs_modifies: ['lead_time_days', 'notes'], relu_conforme: true });
   for (const champ of ['email', 'is_active', 'type', 'lang', 'id', 'created_at']) {
     const x = await appel(w, acteur(w.m, FIN), 'fournisseur_preparer_modification', { fournisseur_id: GEKAS, [champ]: 'x', motif: 'Essai' });
     assert.equal(x.isError, true, champ);
