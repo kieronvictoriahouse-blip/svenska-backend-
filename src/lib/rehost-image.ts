@@ -108,7 +108,6 @@ export async function rehostImage(srcUrl: string, folder = 'products'): Promise<
        lire une adresse interne au serveur par ce chemin). */
     const l = await lirePublique(new URL(srcUrl), {
       resoudre: resoudreDns,
-      fetch,
       lireEpinglee: lireHttpEpinglee,
       entetes: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',

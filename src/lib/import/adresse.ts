@@ -136,6 +136,10 @@ async function lireCorps(res: any, max: number): Promise<{ octets: Uint8Array; t
 
 export type Lecture = { octets: Uint8Array; tronque: boolean; adresse: URL; type: string };
 
+/** Le lecteur épinglé est obligatoire : un appelant qui l'oublie ne compile pas
+ *  (contre-audit Conversion de 72b78ad, il serait retombé sur fetch sans bruit). */
+export type OptionsLecture = { resoudre: Resoudre; lireEpinglee: LireEpinglee; entetes: Record<string, string>; delaiMs: number };
+
 /** Corps non lu (redirection, erreur) : la connexion est fermée tout de suite. */
 async function abandonnerCorps(res: any): Promise<void> {
   try { if (res?.body && typeof res.body.cancel === 'function') await res.body.cancel(); } catch { /* déjà fermé */ }
@@ -148,17 +152,19 @@ async function abandonnerCorps(res: any): Promise<void> {
  */
 export async function lirePublique(
   depart: URL,
-  d: { resoudre: Resoudre; fetch: typeof fetch; lireEpinglee?: LireEpinglee; entetes: Record<string, string>; delaiMs: number; octetsMax: number },
+  d: OptionsLecture & { octetsMax: number },
 ): Promise<Lecture> {
   let adresse = depart;
   for (let etape = 0; etape <= REDIRECTIONS_MAX; etape++) {
     const { motif, ip } = await verifierAdresse(adresse, d.resoudre);
     if (motif || !ip) throw new Error(`adresse refusée (${motif || 'adresse introuvable'})`);
     const signal = AbortSignal.timeout(d.delaiMs);
-    // Production : connexion sur l'IP contrôlée ci-dessus. fetch (qui résout à nouveau) ne sert qu'aux doublures de test.
+    // Connexion sur l'IP contrôlée ci-dessus. Le repli fetch (qui résout à nouveau) n'existe que pour les doublures de test.
+    const repli = (d as { fetch?: typeof fetch }).fetch;
+    if (!d.lireEpinglee && !repli) throw new Error('lecteur épinglé manquant');
     const res: any = d.lireEpinglee
       ? await d.lireEpinglee(adresse, ip, { headers: d.entetes, signal })
-      : await d.fetch(adresse.toString(), { headers: d.entetes, redirect: 'manual', signal });
+      : await repli!(adresse.toString(), { headers: d.entetes, redirect: 'manual', signal });
     if (res.status >= 300 && res.status < 400) {
       const vers = res.headers.get('location');
       await abandonnerCorps(res);
@@ -179,7 +185,7 @@ export const PAGE_OCTETS_MAX = 5 * 1024 * 1024;
 
 export async function lirePagePublique(
   depart: URL,
-  d: { resoudre: Resoudre; fetch: typeof fetch; lireEpinglee?: LireEpinglee; entetes: Record<string, string>; delaiMs: number; octetsMax?: number },
+  d: OptionsLecture & { octetsMax?: number },
 ): Promise<{ html: string; adresse: URL; tronque: boolean }> {
   const l = await lirePublique(depart, { ...d, octetsMax: d.octetsMax ?? PAGE_OCTETS_MAX });
   return { html: new TextDecoder('utf-8').decode(l.octets), adresse: l.adresse, tronque: l.tronque };

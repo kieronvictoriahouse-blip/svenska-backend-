@@ -32,7 +32,8 @@ export default function ImportPage() {
   const [ia, setIa] = useState<{ modele: string; cout_usd: number; depuis_cache: boolean; avertissement?: string | null } | null>(null);
   const mobile = useIsMobile();
 
-  function showToast(msg: string) { setToast(msg); setTimeout(() => setToast(''), 3500); }
+  // Un avertissement reste le temps d'être lu (contre-audit Conversion de 91a5dd1).
+  function showToast(msg: string, ms = 3500) { setToast(msg); setTimeout(() => setToast(m => (m === msg ? '' : m)), ms); }
   function get(key: string): string { return product?.[`${key}_${lang}`] || ''; }
   function set(key: string, val: string) { setProduct((p: any) => ({ ...p, [`${key}_${lang}`]: val })); }
 
@@ -104,7 +105,8 @@ export default function ImportPage() {
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || 'Erreur lors de la sauvegarde');
       // Avertissement du serveur (image retirée, stock initial non enregistré…) : affiché, pas avalé.
-      showToast(d.warning ? `${ajouteAuCatalogue(product.name_fr, langUi)} ⚠️ ${d.warning}` : ajouteAuCatalogue(product.name_fr, langUi));
+      if (d.warning) showToast(`${ajouteAuCatalogue(product.name_fr, langUi)} ⚠️ ${d.warning}`, 9000);
+      else showToast(ajouteAuCatalogue(product.name_fr, langUi));
       setProduct(null); setUrl('');
     } catch (e: any) { setError(e.message); }
     finally { setSaving(false); }

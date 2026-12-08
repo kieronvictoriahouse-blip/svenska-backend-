@@ -60,6 +60,21 @@ test('lecture épinglée : gzip décompressé, redirection rendue telle quelle (
   } finally { await fermer(); }
 });
 
+test('lecture épinglée : br et deflate décompressés aussi (contre-audit D16, D17)', async () => {
+  const { port, fermer } = await serveur((req, res) => {
+    if (req.url === '/br') { res.writeHead(200, { 'content-encoding': 'br' }); res.end(zlib.brotliCompressSync(Buffer.from('brötli'))); return; }
+    res.writeHead(200, { 'content-encoding': 'deflate' }); res.end(zlib.deflateSync(Buffer.from('déflaté')));
+  });
+  try {
+    assert.equal(await lireTout(await lireHttpEpinglee(new URL(`http://boutique.invalid:${port}/br`), '127.0.0.1', init())), 'brötli');
+    assert.equal(await lireTout(await lireHttpEpinglee(new URL(`http://boutique.invalid:${port}/d`), '127.0.0.1', init())), 'déflaté');
+  } finally { await fermer(); }
+});
+
+test('lirePublique sans lecteur : refus net, jamais de lecture non épinglée', async () => {
+  await assert.rejects(A.lirePublique(new URL('https://boutique.example/p'), { resoudre: async () => [PUBLIQUE], entetes: {}, delaiMs: 1000, octetsMax: 10 }), /lecteur épinglé manquant/);
+});
+
 test('lecture épinglée : encodage inconnu refusé, IP invalide refusée, délai respecté', async () => {
   const { port, fermer } = await serveur((req, res) => {
     if (req.url === '/lent') { setTimeout(() => { try { res.end('trop tard'); } catch {} }, 3000); return; }
@@ -141,7 +156,9 @@ test('production : les deux routes passent le lecteur épinglé', () => {
   for (const src of [route, image]) {
     assert.match(src, /import \{ lireHttpEpinglee \} from '(?:@\/lib|\.)\/import\/http-epingle'/);
     assert.match(src, /lireEpinglee: lireHttpEpinglee,/);
+    assert.doesNotMatch(src, /^\s*fetch,\s*$/m, 'aucun fetch passé en production');
   }
+  assert.match(fs.readFileSync(path.join(racine, 'src/lib/import/adresse.ts'), 'utf8'), /lireEpinglee: LireEpinglee;/, 'lecteur obligatoire dans le type');
   const adresse = fs.readFileSync(path.join(racine, 'src/lib/import/adresse.ts'), 'utf8');
   assert.doesNotMatch(adresse, /Limite connue/);
 });
