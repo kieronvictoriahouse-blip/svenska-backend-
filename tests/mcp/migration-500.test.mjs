@@ -72,6 +72,36 @@ test('actions : prise unique par empreinte avant expiration, paramètres figés,
   await refuse(`INSERT INTO mcp.actions (type, niveau, params, empreinte, resume, user_id, client_id, expire_le) VALUES ('x.y', 2, '{}', '${H}', 'r', '${U}', 'c', now())`, /check/i);
 });
 
+test('I5 : jamais deux fois la même action réelle — prise refusée si une autre action de même empreinte est en cours ou exécutée depuis moins de 60 min', async () => {
+  const ins = async (h, extra = '', cols = '') => (await valeur(db, `INSERT INTO mcp.actions (type, niveau, params, empreinte, resume, user_id, client_id, expire_le${cols})
+    VALUES ('achats.proposition', 3, '{}', '${h}', 'r', '${U}', 'c1', now() + interval '10 minutes'${extra}) RETURNING id`)).id;
+  const prendre = async (id, h) => (await db.query(`SELECT * FROM mcp.prendre_action($1, $2, $3, 'back_office')`, [id, h, U])).rows.length;
+  const H2 = 'c'.repeat(64), H3 = 'd'.repeat(64), H4 = 'e'.repeat(64), H5 = 'f'.repeat(64);
+  // Deux actions identiques (deux assistants, deux clés) : la première est prise, la seconde refusée tant que la première est en cours.
+  const x1 = await ins(H2), x2 = await ins(H2);
+  assert.equal(await prendre(x1, H2), 1);
+  assert.equal(await prendre(x2, H2), 0, 'identique en cours : refus');
+  // Une empreinte différente passe pendant ce temps.
+  const x5 = await ins(H5);
+  assert.equal(await prendre(x5, H5), 1, 'empreinte différente : acceptée');
+  // Exécutée à l'instant : toujours refusée.
+  await db.exec(`UPDATE mcp.actions SET statut = 'executee', execute_le = now() WHERE id = '${x1}'`);
+  assert.equal(await prendre(x2, H2), 0, 'identique exécutée il y a moins de 60 min : refus');
+  assert.equal((await valeur(db, `SELECT statut FROM mcp.actions WHERE id = '${x2}'`)).statut, 'en_attente', 'la refusée reste en attente, rien d’autre ne bouge');
+  // Exécutée il y a 59 min : refus ; il y a 61 min : acceptée (aucune capacité retirée).
+  await ins(H4, `, 'executee', now() - interval '59 minutes'`, ', statut, execute_le');
+  assert.equal(await prendre(await ins(H4), H4), 0, '59 min : refus');
+  await ins(H3, `, 'executee', now() - interval '61 minutes'`, ', statut, execute_le');
+  assert.equal(await prendre(await ins(H3), H3), 1, '61 min : acceptée');
+  // Une identique en échec ou annulée ne bloque pas.
+  const H6 = '1'.repeat(64);
+  await ins(H6, `, 'echec', now()`, ', statut, execute_le');
+  await ins(H6, `, 'annulee'`, ', statut');
+  assert.equal(await prendre(await ins(H6), H6), 1, 'échec ou annulée : acceptée');
+  // Index de lecture par empreinte présent.
+  assert.equal((await valeur(db, `SELECT count(*)::int AS n FROM pg_indexes WHERE schemaname = 'mcp' AND indexname = 'actions_empreinte_idx'`)).n, 1);
+});
+
 test('contraintes : jetons hachés seulement, clés de réglage bornées, compteur atomique', async () => {
   await db.exec(`INSERT INTO mcp.clients (client_id, type, nom) VALUES ('sc_client_test', 'dcr', 'Test')`);
   await refuse(`INSERT INTO mcp.jetons (empreinte, famille, nature, client_id, user_id, scope, resource, expire_le)

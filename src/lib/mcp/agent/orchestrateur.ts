@@ -18,7 +18,7 @@
       administrateurs MCP (Kieron, Victoria) quand le moteur est réel.
    ═══════════════════════════════════════════════════════════════════ */
 import { traiterMessage } from '../protocole';
-import { financeVue, typeAction } from '../actions';
+import { texteSansFinance } from '../outils/communs';
 import { OUTILS } from '../outils';
 import type { ConfigMcp } from '../config';
 import type { Acteur, Magasin, Outil, Politique, Pont } from '../types';
@@ -246,10 +246,11 @@ async function construireRapport(d: DepsAgent, signaux: Signal[], memo: Awaited<
   if (mcpExec.error) sourcesKo.push('mcp.actions');
   if (gExec.error) sourcesKo.push('growth.actions');
   const canal: Record<string, string> = { politique: 'agent, sous autorisation', back_office: 'confirmée au back-office', conversation: 'confirmée en conversation' };
-  // L'agent n'a jamais la finance : une action préparée avec n'y figure que par son titre (contre-audit Supply I1/I2).
-  const quoiAction = (a: any) => (financeVue(a) ? `${typeAction(a.type)?.titre ?? a.type} (préparée avec la portée finance : détail au back-office)` : String(a.resume).slice(0, 200));
+  // L'agent n'a jamais la finance : ses textes passent par le filtre d'un lecteur sans finance (contre-audit Supply I1),
+  // quelle que soit la portée de qui a préparé l'action. Masquer avant de couper : un montant coupé en deux échapperait au filtre.
+  const quoiAction = (a: any) => (texteSansFinance(String(a.resume ?? '')) ?? '').slice(0, 200);
   const actions_executees: Rapport['actions_executees'] = [
-    ...((mcpExec.data || []) as any[]).map(a => ({ quand: a.execute_le, quoi: quoiAction(a), par: canal[a.canal] || 'MCP', statut: a.statut === 'executee' ? 'exécutée' : 'échec', detail: a.erreur && !financeVue(a) ? String(a.erreur).slice(0, 160) : null })),
+    ...((mcpExec.data || []) as any[]).map(a => ({ quand: a.execute_le, quoi: quoiAction(a), par: canal[a.canal] || 'MCP', statut: a.statut === 'executee' ? 'exécutée' : 'échec', detail: a.erreur ? (texteSansFinance(String(a.erreur)) ?? '').slice(0, 160) : null })),
     ...((gExec.data || []) as any[]).map(a => ({ quand: a.executed_at, quoi: `${a.engine} : ${String(a.title).slice(0, 180)}`, par: a.simulated ? 'Growth (simulation)' : 'Growth', statut: String(a.status) })),
   ];
   const resultats: Rapport['resultats'] = [

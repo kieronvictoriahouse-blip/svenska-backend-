@@ -102,6 +102,12 @@ export const magasinSupabase: Magasin = {
   async actionParCle(cle) {
     return ok(await db().from('actions').select('*').eq('cle_idempotence', cle).maybeSingle(), 'actions') as Action | null;
   },
+  async actionsParEmpreinte(h) {
+    if (!/^[0-9a-f]{64}$/.test(h)) return [];
+    return (ok(await db().from('actions').select('*').eq('empreinte', h).in('statut', ['en_attente', 'en_cours', 'executee'])
+      .order('cree_le', { ascending: false }).limit(10), 'actions') as Action[]) || [];
+  },
+  // mcp.prendre_action (migration 500) verrouille l'empreinte et refuse si une action identique est en cours ou exécutée depuis moins de 60 min.
   async prendreAction(id, h, par, canal) {
     const r = ok(await db().rpc('prendre_action', { p_id: id, p_empreinte: h, p_par: par, p_canal: canal }), 'prendre_action') as any[];
     return (r && r[0]) || null;

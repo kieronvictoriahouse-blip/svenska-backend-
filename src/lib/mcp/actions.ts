@@ -16,6 +16,8 @@
    Tout est coupé tant que le réglage execution.active vaut false.
    ═══════════════════════════════════════════════════════════════════ */
 import { empreinteAction } from './crypto';
+import { retirerFinance } from './confidentialite';
+import { texteSansFinance } from './outils/communs';
 import type { Acteur, Action, CanalPolitique, ContexteOutil, Magasin, Pont } from './types';
 import { ErreurOutil } from './types';
 
@@ -64,29 +66,48 @@ export async function preparerAction(ctx: ContexteOutil, p: Preparation) {
   const t = typeAction(p.type);
   if (!t) throw new ErreurOutil('Type d’action inconnu : ' + p.type);
   if (ctx.acteur.niveau < t.niveau) throw new ErreurOutil(`Préparer « ${t.titre} » demande le niveau ${t.niveau}.`, 'refuse');
-  if (p.cleIdempotence) {
-    const existante = await ctx.magasin.actionParCle(`${ctx.acteur.userId}:${p.cleIdempotence}`);
-    // Reprise par un assistant sans la portée finance d'une action préparée avec : présentation réduite (contre-audit Supply I1).
-    if (existante) return presenter(ctx, existante, true);
-  }
+  // Clé d'idempotence PAR PERSONNE (jamais par assistant) : la même clé, d'où qu'elle vienne, rend la même action.
+  // La présentation est filtrée selon la portée du LECTEUR (contre-audit Supply I1/I2), jamais celle du préparateur.
+  // Une action de même clé expirée, annulée ou échouée ne bloque pas une nouvelle préparation (sinon : coincé jusqu'au
+  // lendemain) ; la nouvelle ligne part alors sans clé, l'empreinte ci-dessous suffit à dédoublonner les rejeux.
   const minutes = Math.min(60, Math.max(2, Number(ctx.reglages['actions.validite_minutes']) || 15));
   const montant = p.montantMinor ?? null;
   const version = p.versionObjet ?? null;
-  // Portée finance vue à la préparation : figée dans les paramètres (donc dans l'empreinte). Un assistant
-  // sans cette portée ne lit alors ni le résumé, ni les conséquences, ni le résultat de l'action (I1/I2).
-  const params = ctx.acteur.domaines.has('finance') ? { ...p.params, [PORTEE_FINANCE]: true } : p.params;
+  const params = p.params;
+  const empreinte = empreinteAction({ type: t.type, params, userId: ctx.acteur.userId, montantMinor: montant, versionObjet: version });
+  const n = ctx.maintenant.getTime();
+  // I5 (titulaire) : la même intention, préparée par deux assistants avec des clés différentes ou sans clé, a la même
+  // empreinte. Une action identique encore en attente (non expirée) ou en cours est rendue telle quelle : aucune
+  // deuxième ligne, donc aucune deuxième exécution sous autorisation permanente.
+  const jumelles = await ctx.magasin.actionsParEmpreinte(empreinte);
+  // Identique exécutée il y a moins de 60 minutes : une action en attente se prépare ou se rend (rien n'est retiré) mais
+  // la prise la refusera jusqu'à la fin de la fenêtre ; on le dit tout de suite, sans aucun montant.
+  const avis = (a: Action) => {
+    const r = a.statut === 'en_attente' && jumelles.find(x => x.id !== a.id && x.statut === 'executee' && !!x.execute_le && Date.parse(x.execute_le) > n - 60 * 60_000);
+    return r ? { identique_recente: { action_id: r.id, execute_le: r.execute_le, note: 'Une action identique a été exécutée il y a moins de 60 minutes : celle-ci ne pourra pas être exécutée avant la fin de ce délai.' } } : {};
+  };
+  let cle = p.cleIdempotence ? `${ctx.acteur.userId}:${p.cleIdempotence}`.slice(0, 120) : null;
+  if (cle) {
+    const existante = await ctx.magasin.actionParCle(cle);
+    const morte = existante && (['expiree', 'annulee', 'echec'].includes(existante.statut)
+      || (existante.statut === 'en_attente' && Date.parse(existante.expire_le) <= n));
+    if (existante && !morte) return { ...presenter(ctx, existante, true), ...avis(existante) };
+    if (morte) cle = null;
+  }
+  const vivante = jumelles.find(x => x.statut === 'en_cours' || (x.statut === 'en_attente' && Date.parse(x.expire_le) > n));
+  if (vivante) return { ...presenter(ctx, vivante, true), ...avis(vivante) };
   let a = await ctx.magasin.creerAction({
     type: t.type, niveau: t.niveau, params,
-    empreinte: empreinteAction({ type: t.type, params, userId: ctx.acteur.userId, montantMinor: montant, versionObjet: version }),
+    empreinte,
     resume: p.resume.slice(0, 1000), consequences: p.consequences.slice(0, 12).map(c => c.slice(0, 300)),
     montant_minor: montant, devise: p.devise ?? (montant !== null ? 'EUR' : null), version_objet: version,
     user_id: ctx.acteur.userId, client_id: ctx.acteur.clientId,
     expire_le: new Date(ctx.maintenant.getTime() + minutes * 60_000).toISOString(),
-    cle_idempotence: p.cleIdempotence ? `${ctx.acteur.userId}:${p.cleIdempotence}`.slice(0, 120) : null,
+    cle_idempotence: cle,
   });
   const delegue = await executerSousPolitique(ctx, t, a);
-  if (delegue) { a = delegue.action; return { ...presenter(ctx, a, false), politique: delegue.resume }; }
-  return presenter(ctx, a, false);
+  if (delegue) { a = delegue.action; return { ...presenter(ctx, a, false), ...avis(a), politique: delegue.resume }; }
+  return { ...presenter(ctx, a, false), ...avis(a) };
 }
 
 /* Délégation D2 : si une autorisation permanente de la personne couvre ce
@@ -151,34 +172,36 @@ export function backOfficeSeulement(a?: Pick<Action, 'params'> | null): boolean 
   return (a?.params as Record<string, unknown> | undefined)?.[BACK_OFFICE_SEULEMENT] === true;
 }
 
-/** Marque posée à la préparation quand l'assistant avait la portée finance (dans l'empreinte). */
-export const PORTEE_FINANCE = 'portee_finance';
-export function financeVue(a?: Pick<Action, 'params'> | null): boolean {
-  return (a?.params as Record<string, unknown> | undefined)?.[PORTEE_FINANCE] === true;
+/* Lecture d'une action selon la portée du LECTEUR (contre-audit Supply I1/I2, consigne du titulaire) :
+   les actions sont rangées par personne, la portée finance se règle par assistant. Sans la finance,
+   toute lecture (reprise, liste, détail, confirmation) passe par le même filtre qu'une réponse neuve :
+   montants et taux financiers masqués dans les textes, clés financières retirées du résultat (en
+   profondeur), textes du résultat masqués aussi. Rien d'autre ne change : mêmes outils, mêmes droits. */
+export function vueLecteur(acteur: Pick<Acteur, 'domaines'>, a: Pick<Action, 'resume' | 'consequences' | 'resultat' | 'erreur'>) {
+  if (acteur.domaines.has('finance')) return { resume: a.resume, consequences: a.consequences, resultat: a.resultat ?? null, erreur: a.erreur ?? null };
+  const profond = (v: unknown, n = 0): unknown =>
+    typeof v === 'string' ? texteSansFinance(v)
+    : n > 12 || v === null || typeof v !== 'object' ? v
+    : Array.isArray(v) ? v.map(x => profond(x, n + 1))
+    : Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, profond(x, n + 1)]));
+  return {
+    resume: texteSansFinance(a.resume) ?? '',
+    consequences: (a.consequences || []).map(c => texteSansFinance(c) ?? ''),
+    resultat: profond(retirerFinance(a.resultat ?? null)),
+    erreur: a.erreur ? texteSansFinance(a.erreur) : null,
+  };
 }
-/** Cette personne-ci, par cet assistant-ci, ne doit rien lire du contenu de l'action (préparée avec la finance, appelant sans). */
-export function contenuMasque(acteur: Pick<Acteur, 'domaines'>, a: Pick<Action, 'params'>): boolean {
-  return financeVue(a) && !acteur.domaines.has('finance');
-}
-export const MOTIF_MASQUE = 'Action préparée avec la portée finance : détail, confirmation et suivi depuis le back-office.';
 
 function presenter(ctx: ContexteOutil, a: Action, existante: boolean) {
   const t = typeAction(a.type)!;
-  if (contenuMasque(ctx.acteur, a)) {
-    // Ni résumé, ni conséquences, ni montant, ni empreinte : rien de ce que la finance a fait écrire.
-    return {
-      action_id: a.id, type: a.type, titre: t.titre, statut: a.statut, expire_le: a.expire_le, deja_preparee: existante,
-      contenu_masque: true,
-      confirmation: { back_office: lienConfirmation(ctx.config.origine, a.id), conversation: MOTIF_MASQUE },
-    };
-  }
+  const v = vueLecteur(ctx.acteur, a);
   return {
     action_id: a.id,
     empreinte: a.empreinte,
     type: a.type,
     statut: a.statut,
-    resume: a.resume,
-    consequences: a.consequences,
+    resume: v.resume,
+    consequences: v.consequences,
     montant_eur: a.montant_minor === null ? null : a.montant_minor / 100,
     expire_le: a.expire_le,
     deja_preparee: existante,
@@ -204,8 +227,6 @@ export async function confirmerAction(p: {
   if (!a) return { ok: false, raison: 'Action introuvable', code: 'introuvable' };
   const t = typeAction(a.type);
   if (!t) return { ok: false, raison: 'Type d’action retiré du serveur', code: 'refuse' };
-  // Préparée avec la finance, confirmée en conversation par un assistant sans : refus (même si l'empreinte était connue).
-  if (p.canal === 'conversation' && contenuMasque(p.par, a)) return { ok: false, raison: MOTIF_MASQUE, code: 'refuse' };
   if (a.statut !== 'en_attente') return { ok: false, raison: `Action déjà ${a.statut}`, code: 'conflit' };
   if (Date.parse(a.expire_le) <= Date.now()) {
     await p.magasin.terminerAction(a.id, 'expiree', null, 'expirée avant confirmation');
@@ -219,7 +240,9 @@ export async function confirmerAction(p: {
   if (p.canal === 'conversation' && !conversationAutorisee(p.reglages, t, a)) return { ok: false, raison: 'Confirmation dans la conversation non autorisée pour cette action : confirmer depuis le back-office', code: 'refuse' };
 
   const prise = await p.magasin.prendreAction(a.id, p.empreinte, p.par.userId, p.canal);
-  if (!prise) return { ok: false, raison: 'Empreinte différente, action expirée ou déjà prise', code: 'conflit' };
+  // I5 : mcp.prendre_action refuse aussi quand une action IDENTIQUE (même empreinte) est en cours ou a été exécutée
+  // il y a moins de 60 minutes (verrou sur l'empreinte) : jamais deux fois la même action réelle.
+  if (!prise) return { ok: false, raison: 'Non exécutée : empreinte différente, action expirée ou déjà prise, ou action identique en cours ou exécutée il y a moins de 60 minutes', code: 'conflit' };
   const fin = await executerPrise(p.magasin, t, prise, p.pontPour(p.par), p.db);
   return fin.ok ? { ok: true, action: fin.action } : { ok: false, raison: 'Échec de l’exécution : ' + fin.raison, code: 'conflit' };
 }

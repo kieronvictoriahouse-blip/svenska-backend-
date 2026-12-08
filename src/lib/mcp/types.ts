@@ -89,6 +89,8 @@ export interface Magasin {
   creerAction(a: Omit<Action, 'id' | 'statut' | 'cree_le' | 'confirme_le' | 'confirme_par' | 'canal' | 'execute_le' | 'resultat' | 'erreur'>): Promise<Action>;
   action(id: string): Promise<Action | null>;
   actionParCle(cle: string): Promise<Action | null>;
+  /** Actions de même empreinte (en attente, en cours ou exécutées), les plus récentes d'abord : même action réelle, quel que soit l'assistant (I5). */
+  actionsParEmpreinte(empreinte: string): Promise<Action[]>;
   prendreAction(id: string, empreinte: string, par: string, canal: 'back_office' | 'conversation' | 'politique'): Promise<Action | null>;
   /** Autorisations permanentes en vigueur (non révoquées, non expirées) d'une personne pour un type. */
   politiquesActives(userId: string, type: string): Promise<Politique[]>;

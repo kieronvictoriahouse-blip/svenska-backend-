@@ -205,14 +205,29 @@ BEGIN
 END $$;
 CREATE TRIGGER actions_figees BEFORE UPDATE ON mcp.actions FOR EACH ROW EXECUTE FUNCTION mcp.actions_figees();
 
+CREATE INDEX actions_empreinte_idx ON mcp.actions (empreinte, statut);
+
 -- Prise de l'action pour exécution : une seule fois, par la bonne personne, avant expiration.
+-- Jamais deux fois la même action réelle (I5) : sous un verrou sur l'empreinte, la prise est refusée
+-- (zéro ligne) si une AUTRE action de même empreinte est en cours, ou exécutée depuis moins de 60 minutes,
+-- quel que soit l'assistant ou la clé d'idempotence qui l'a préparée.
 CREATE FUNCTION mcp.prendre_action(p_id uuid, p_empreinte text, p_par uuid, p_canal text)
-RETURNS SETOF mcp.actions LANGUAGE sql AS $$
-  UPDATE mcp.actions
-     SET statut = 'en_cours', confirme_le = now(), confirme_par = p_par, canal = p_canal
-   WHERE id = p_id AND statut = 'en_attente' AND empreinte = p_empreinte AND expire_le > now()
-  RETURNING *;
-$$;
+RETURNS SETOF mcp.actions LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_empreinte, 0));
+  IF EXISTS (
+    SELECT 1 FROM mcp.actions
+     WHERE empreinte = p_empreinte AND id <> p_id
+       AND (statut = 'en_cours' OR (statut = 'executee' AND execute_le > now() - interval '60 minutes'))
+  ) THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+    UPDATE mcp.actions
+       SET statut = 'en_cours', confirme_le = now(), confirme_par = p_par, canal = p_canal
+     WHERE id = p_id AND statut = 'en_attente' AND empreinte = p_empreinte AND expire_le > now()
+    RETURNING *;
+END $$;
 
 -- ── Propositions (niveau 2 : brouillons internes, jamais publiés) ───
 CREATE TABLE mcp.propositions (

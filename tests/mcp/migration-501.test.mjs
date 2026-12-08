@@ -52,9 +52,11 @@ test('actions : le canal « politique » est accepté, un canal inconnu refusé'
   const a = (await valeur(db, `INSERT INTO mcp.actions (type, niveau, params, empreinte, resume, user_id, client_id, expire_le)
     VALUES ('client.email_operationnel', 3, '{}', '${H}', 'r', '${U}', 'c1', now() + interval '10 minutes') RETURNING id`)).id;
   assert.equal((await db.query(`SELECT * FROM mcp.prendre_action($1, $2, $3, 'politique')`, [a, H, U])).rows.length, 1);
+  // Autre empreinte : avec la même, la prise serait refusée avant (I5, identique en cours) et le contrôle du canal jamais atteint.
+  const H2 = '2'.repeat(64);
   const b = (await valeur(db, `INSERT INTO mcp.actions (type, niveau, params, empreinte, resume, user_id, client_id, expire_le)
-    VALUES ('client.email_operationnel', 3, '{}', '${H}', 'r', '${U}', 'c1', now() + interval '10 minutes') RETURNING id`)).id;
-  await assert.rejects(db.query(`SELECT * FROM mcp.prendre_action($1, $2, $3, 'courriel')`, [b, H, U]), /check/i);
+    VALUES ('client.email_operationnel', 3, '{}', '${H2}', 'r', '${U}', 'c1', now() + interval '10 minutes') RETURNING id`)).id;
+  await assert.rejects(db.query(`SELECT * FROM mcp.prendre_action($1, $2, $3, 'courriel')`, [b, H2, U]), /check/i);
 });
 
 test('retour arrière vers 500 : table retirée, canal ramené, schéma mcp conservé', async () => {

@@ -52,9 +52,19 @@ export function magasinMemoire(init = {}) {
     },
     async action(id) { const a = t.actions.get(id); return a ? { ...a } : null; },
     async actionParCle(cle) { const a = [...t.actions.values()].find(x => x.cle_idempotence === cle); return a ? { ...a } : null; },
+    async actionsParEmpreinte(h) {
+      return [...t.actions.values()].filter(x => x.empreinte === h && ['en_attente', 'en_cours', 'executee'].includes(x.statut))
+        .sort((x, y) => String(y.cree_le).localeCompare(String(x.cree_le))).slice(0, 10).map(x => ({ ...x }));
+    },
+    // Réplique de mcp.prendre_action (migration 500) : refus si une AUTRE action de même empreinte est en cours,
+    // ou exécutée depuis moins de 60 minutes (I5). JS est mono-fil : rien ne s'intercale dans ce bloc, comme sous le verrou.
     async prendreAction(id, empreinte, par, canal) {
       const a = t.actions.get(id);
       if (!a || a.statut !== 'en_attente' || a.empreinte !== empreinte || Date.parse(a.expire_le) <= Date.now()) return null;
+      const n = Date.parse(maintenant());
+      const jumelle = [...t.actions.values()].some(x => x.id !== id && x.empreinte === empreinte
+        && (x.statut === 'en_cours' || (x.statut === 'executee' && !!x.execute_le && Date.parse(x.execute_le) > n - 60 * 60_000)));
+      if (jumelle) return null;
       Object.assign(a, { statut: 'en_cours', confirme_le: maintenant(), confirme_par: par, canal });
       return { ...a };
     },
@@ -62,7 +72,7 @@ export function magasinMemoire(init = {}) {
       const a = t.actions.get(id);
       const depuis = statut === 'executee' || statut === 'echec' ? 'en_cours' : 'en_attente';
       if (!a || a.statut !== depuis) return false;
-      Object.assign(a, { statut, resultat: resultat ?? null, erreur });
+      Object.assign(a, { statut, resultat: resultat ?? null, erreur }, depuis === 'en_cours' ? { execute_le: maintenant() } : {});
       return true;
     },
     async politiquesActives(userId, type) {

@@ -145,22 +145,25 @@ test('A12 (Conversion) : rapport e-mail — tout texte est échappé, champ par 
     assert.ok(html.includes(`&lt;img src=x onerror=alert('${champ}')&gt;&amp;`), `champ ${champ} non échappé`);
 });
 
-test('portée finance (Supply I1/I2) : le rapport de l’agent ne cite une action préparée avec la finance que par son titre', async () => {
+test('portée finance (Supply I1) : le rapport de l’agent lit les actions comme un lecteur sans finance, quel que soit le préparateur', async () => {
   const w = monde({ simulation: true });
   const h = (n) => new Date(MAINTENANT.getTime() + n * 3_600_000).toISOString();
-  const base = { type: 'achats.proposition', niveau: 3, user_id: KIERON, client_id: 'c-claude', empreinte: 'e'.repeat(64), montant_minor: null, devise: null, version_objet: null, consequences: ['Marge attendue 31,4 %'], cle_idempotence: null, cree_le: h(-2) };
+  const base = { type: 'achats.proposition', niveau: 3, user_id: KIERON, client_id: 'c-claude', empreinte: 'e'.repeat(64), montant_minor: null, devise: null, version_objet: null, consequences: ['Marge attendue 31,4 %'], cle_idempotence: null, cree_le: h(-2), params: {} };
   const ajoute = (id, champs) => w.m.t.actions.set(id, { id, ...base, ...champs });
-  ajoute('a1', { statut: 'executee', canal: 'back_office', execute_le: h(-1), expire_le: h(-1), params: { portee_finance: true }, resume: 'Gekås : budget 4 444,44 € (S07), dépense prévue 3 333,33 €', erreur: null });
-  ajoute('a2', { statut: 'en_attente', execute_le: null, expire_le: h(1), params: { portee_finance: true }, resume: 'Gekås : budget 4 444,44 €, dépense prévue 2 222,22 €', erreur: null });
-  ajoute('a3', { statut: 'echec', canal: 'back_office', execute_le: h(-1), expire_le: h(-1), params: { portee_finance: true }, resume: 'Gekås : dépense 1 111,11 €', erreur: 'plafond 4 444,44 € dépassé' });
-  ajoute('a4', { statut: 'en_attente', execute_le: null, expire_le: h(1), params: {}, resume: 'Relance commande SD-0301', erreur: null });
+  ajoute('a1', { statut: 'executee', canal: 'back_office', execute_le: h(-1), expire_le: h(-1), resume: 'Gekås : budget 4 444,44 € (S07), dépense prévue 3 333,33 €, marge visée 31,4 %', erreur: null });
+  ajoute('a2', { statut: 'en_attente', execute_le: null, expire_le: h(1), resume: 'Gekås : budget 4 444,44 €, dépense prévue 2 222,22 €', erreur: null });
+  ajoute('a3', { statut: 'echec', canal: 'back_office', execute_le: h(-1), expire_le: h(-1), resume: 'Gekås : dépense 1 111,11 €', erreur: 'plafond 4 444,44 € dépassé' });
+  ajoute('a4', { statut: 'en_attente', execute_le: null, expire_le: h(1), resume: 'Relance commande SD-0301', erreur: null });
   const b = await agent.cycleAgent(w.deps);
   assert.notEqual(b.statut, 'erreur', b.message);
   const texte = JSON.stringify(b.rapport) + agent.rapportHtml(b.rapport);
   assert.doesNotMatch(texte, /4 444|3 333|2 222|1 111|31,4/);
-  assert.equal(b.rapport.actions_executees.filter(x => /préparée avec la portée finance/.test(x.quoi)).length, 2);
-  assert.equal(b.rapport.decisions.filter(x => /préparée avec la portée finance/.test(x.quoi)).length, 1);
-  assert.ok(b.rapport.decisions.some(x => x.quoi === 'Relance commande SD-0301'), 'une action sans finance garde son résumé');
+  // Rien n'est retiré : les actions restent citées, montants et taux remplacés.
+  assert.equal(b.rapport.actions_executees.filter(x => /^Gekås : .*\[montant\]/.test(x.quoi)).length, 2);
+  assert.ok(b.rapport.actions_executees.some(x => /marge visée \[taux\]/.test(x.quoi)));
+  assert.ok(b.rapport.actions_executees.some(x => x.detail === 'plafond [montant] dépassé'));
+  assert.equal(b.rapport.decisions.filter(x => /^Gekås : budget \[montant\]/.test(x.quoi)).length, 1);
+  assert.ok(b.rapport.decisions.some(x => x.quoi === 'Relance commande SD-0301'), 'une action sans chiffre garde son résumé');
 });
 
 test('A2 : profil MCP du titulaire de l’autorisation désactivé → l’agent n’agit plus en son nom (observation par un autre profil actif seulement)', async () => {

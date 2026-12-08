@@ -70,4 +70,16 @@ export function masquerMontants(s: unknown): string | null {
   return typeof s === 'string' ? s.replace(MONTANT_TEXTE, '[montant]') : null;
 }
 
+/* Texte lu sans la portée finance : montants masqués, et taux qui suivent un mot financier
+   (« Marge catalogue TTC : 31,4 % → 28,0 % », « contribution 12 % ») masqués aussi. Un taux de
+   remise (« −10 % ») reste lisible : c'est un prix de vente, pas une donnée financière. */
+const TAUX_FINANCE = /((?:marge|margin|contribution|rentabilit|co[uû]t|cost|b[ée]n[ée]fice|plancher|budget|d[ée]pense|tr[ée]sorerie)[^.;\n]{0,80}?)[-+−]?\d+(?:[.,]\d+)?\s?%/gi;
+export function texteSansFinance(s: unknown): string | null {
+  const m = masquerMontants(s);
+  if (m === null) return null;
+  let t: string = m;
+  for (let i = 0; i < 6; i++) { const u: string = t.replace(TAUX_FINANCE, '$1[taux]'); if (u === t) break; t = u; }
+  return t;
+}
+
 export const UUID_RE =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

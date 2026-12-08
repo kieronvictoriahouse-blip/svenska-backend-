@@ -1,5 +1,5 @@
-import { confirmerAction, contenuMasque, conversationAutorisee, lienConfirmation, MOTIF_MASQUE, typeAction } from '../actions';
-import { masquerMontants, voirFinance } from './communs';
+import { confirmerAction, conversationAutorisee, lienConfirmation, typeAction, vueLecteur } from '../actions';
+import { texteSansFinance, voirFinance } from './communs';
 import { S } from '../schema';
 import type { Action, ContexteOutil, Outil } from '../types';
 import { ErreurOutil } from '../types';
@@ -11,21 +11,15 @@ import { ErreurOutil } from '../types';
 
 function presenter(ctx: ContexteOutil, a: Action) {
   const t = typeAction(a.type);
-  if (contenuMasque(ctx.acteur, a)) {
-    // Préparée avec la portée finance, lue sans (contre-audit Supply I2) : ni résumé, ni conséquences, ni montant,
-    // ni résultat, ni erreur, ni empreinte. Le back-office montre tout au titulaire.
-    return {
-      action_id: a.id, type: a.type, titre: t?.titre ?? a.type, statut: a.statut, cree_le: a.cree_le, expire_le: a.expire_le,
-      contenu_masque: true, confirmable_ici: false, lien_back_office: lienConfirmation(ctx.config.origine, a.id), motif: MOTIF_MASQUE,
-    };
-  }
+  // Filtre selon la portée du LECTEUR (I1), jamais celle de qui a préparé : même vue en liste, détail, confirmation.
+  const v = vueLecteur(ctx.acteur, a);
   return {
-    action_id: a.id, type: a.type, titre: t?.titre ?? a.type, statut: a.statut, resume: a.resume, consequences: a.consequences,
+    action_id: a.id, type: a.type, titre: t?.titre ?? a.type, statut: a.statut, resume: v.resume, consequences: v.consequences,
     montant_eur: a.montant_minor === null ? null : a.montant_minor / 100, cree_le: a.cree_le, expire_le: a.expire_le,
     empreinte: a.statut === 'en_attente' ? a.empreinte : undefined,
     confirmable_ici: !!t && a.statut === 'en_attente' && conversationAutorisee(ctx.reglages, t, a),
     lien_back_office: lienConfirmation(ctx.config.origine, a.id),
-    resultat: a.resultat ?? null, erreur: a.erreur ?? null,
+    resultat: v.resultat, erreur: v.erreur,
   };
 }
 
@@ -75,8 +69,7 @@ export const outilsActions: Outil[] = [
       empreinte: S.texte('Empreinte renvoyée à la préparation', 64, { pattern: '^[0-9a-f]{64}$' }),
     }, ['action_id', 'empreinte']),
     async executer(ctx, a) {
-      const act = await maMienne(ctx, a.action_id);
-      if (contenuMasque(ctx.acteur, act)) throw new ErreurOutil('Confirmation refusée à cet assistant. ' + MOTIF_MASQUE, 'refuse');
+      await maMienne(ctx, a.action_id);
       const r = await confirmerAction({
         magasin: ctx.magasin, reglages: ctx.reglages, id: a.action_id, empreinte: a.empreinte,
         // ctx.pont est déjà le pont au nom de ctx.acteur (serveur.ts) : la personne qui confirme.
@@ -113,9 +106,9 @@ export const outilsActions: Outil[] = [
     entree: S.objet({ limite: S.entier('Nombre maximum', 1, 50, 20) }),
     async executer(ctx, a) {
       const l = await ctx.magasin.listerPropositions({ userId: ctx.acteur.userId, limite: a.limite });
-      // Titre libre (motif) écrit peut-être par un assistant qui avait la finance : montants masqués sans elle.
+      // Titre libre (motif) écrit peut-être par un assistant qui avait la finance : montants et taux financiers masqués sans elle.
       const fin = voirFinance(ctx);
-      return { donnees: l.map(p => ({ id: p.id, type: p.type, titre: fin ? p.titre : masquerMontants(p.titre), statut: p.statut, cree_le: p.cree_le })), statut_donnees: 'reel', sources: ['mcp.propositions'] };
+      return { donnees: l.map(p => ({ id: p.id, type: p.type, titre: fin ? p.titre : texteSansFinance(p.titre), statut: p.statut, cree_le: p.cree_le })), statut_donnees: 'reel', sources: ['mcp.propositions'] };
     },
   },
 ];
