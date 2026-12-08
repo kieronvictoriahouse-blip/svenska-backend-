@@ -32,8 +32,21 @@ export type TypeAction = {
   conversationPossible: boolean;
   /** Peut être couverte par une autorisation permanente (D2). Absent = jamais : confirmation à chaque fois. */
   delegation?: { canal: CanalPolitique; categories: readonly string[]; categorie: (params: Record<string, unknown>) => string };
+  /** Point 2 (titulaire) : « longue » = brouillon ou proposition commerciale, disponible plusieurs jours
+   *  (réglage actions.validite_longue_heures). Réservé aux types dont l'EXÉCUTEUR revalide tout à la
+   *  confirmation (état, version, contenu, date, stocks, garde-fous) et qui ne dépensent rien, n'envoient
+   *  rien à un client et ne publient rien. Absent = courte (actions.validite_minutes) : actions sensibles. */
+  validite?: 'courte' | 'longue';
   executeur: Executeur;
 };
+
+export const VALIDITE_LONGUE_HEURES_DEFAUT = 72;
+
+/** Durée de validité d'une action préparée de ce type, en millisecondes, bornée quel que soit le réglage. */
+export function dureeValiditeMs(t: Pick<TypeAction, 'validite'>, reglages: Record<string, unknown>): number {
+  if (t.validite === 'longue') return Math.min(168, Math.max(1, Number(reglages['actions.validite_longue_heures']) || VALIDITE_LONGUE_HEURES_DEFAUT)) * 3_600_000;
+  return Math.min(60, Math.max(2, Number(reglages['actions.validite_minutes']) || 15)) * 60_000;
+}
 
 const types = new Map<string, TypeAction>();
 
@@ -70,7 +83,7 @@ export async function preparerAction(ctx: ContexteOutil, p: Preparation) {
   // La présentation est filtrée selon la portée du LECTEUR (contre-audit Supply I1/I2), jamais celle du préparateur.
   // Une action de même clé expirée, annulée ou échouée ne bloque pas une nouvelle préparation (sinon : coincé jusqu'au
   // lendemain) ; la nouvelle ligne part alors sans clé, l'empreinte ci-dessous suffit à dédoublonner les rejeux.
-  const minutes = Math.min(60, Math.max(2, Number(ctx.reglages['actions.validite_minutes']) || 15));
+  const validiteMs = dureeValiditeMs(t, ctx.reglages);
   const montant = p.montantMinor ?? null;
   const version = p.versionObjet ?? null;
   const params = p.params;
@@ -105,7 +118,7 @@ export async function preparerAction(ctx: ContexteOutil, p: Preparation) {
     resume: p.resume.slice(0, 1000), consequences: p.consequences.slice(0, 12).map(c => c.slice(0, 300)),
     montant_minor: montant, devise: p.devise ?? (montant !== null ? 'EUR' : null), version_objet: version,
     user_id: ctx.acteur.userId, client_id: ctx.acteur.clientId,
-    expire_le: new Date(ctx.maintenant.getTime() + minutes * 60_000).toISOString(),
+    expire_le: new Date(ctx.maintenant.getTime() + validiteMs).toISOString(),
     cle_idempotence: cle,
   });
   const delegue = await executerSousPolitique(ctx, t, a);
@@ -207,6 +220,9 @@ function presenter(ctx: ContexteOutil, a: Action, existante: boolean) {
     consequences: v.consequences,
     montant_eur: a.montant_minor === null ? null : a.montant_minor / 100,
     expire_le: a.expire_le,
+    validite: t.validite === 'longue'
+      ? 'longue : brouillon ou proposition, disponible plusieurs jours ; données revérifiées à la confirmation (refusée si elles ont changé)'
+      : 'courte : action sensible, à confirmer rapidement',
     deja_preparee: existante,
     execution_active: ctx.reglages['execution.active'] === true,
     confirmation: {

@@ -41,6 +41,8 @@ function controlerReglage(cle: string, valeur: unknown): string | null {
   if (cle === 'limite.appels_jour') return entier(10, 20000) ? null : 'entier 10–20000';
   if (cle === 'limite.octets_reponse') return entier(8000, 200000) ? null : 'entier 8000–200000';
   if (cle === 'actions.validite_minutes') return entier(2, 60) ? null : 'entier 2–60';
+  // Point 2 : brouillons et propositions commerciales (types « validite: longue »), 1 h à 7 jours.
+  if (cle === 'actions.validite_longue_heures') return entier(1, 168) ? null : 'entier 1–168';
   if (cle === 'journal.conservation_jours') return entier(90, 3650) ? null : 'entier 90–3650';
   // Lot 4 : écart minimal entre deux campagnes e-mail (plafond de sollicitation au niveau campagne).
   if (cle === 'marketing.ecart_heures') return entier(24, 336) ? null : 'entier 24–336';
@@ -103,7 +105,7 @@ export async function etatEcran(user: User, d: DepsAdmin) {
     comptes_admin: admins,
     connexions: Array.from(connexions.values()),
     outils: d.outils.map(o => ({ nom: o.nom, titre: o.titre, domaine: o.domaine, niveau: o.niveau, lecture_seule: o.lectureSeule, actif: etatOutils.get(o.nom)?.actif !== false, motif: etatOutils.get(o.nom)?.motif ?? null })),
-    types_actions: typesActions().map(t => ({ type: t.type, titre: t.titre, niveau: t.niveau, conversation_possible: t.conversationPossible, conversation: reglages[`actions.${t.type}.conversation`] === true, active: reglages[`actions.${t.type}.active`] !== false })),
+    types_actions: typesActions().map(t => ({ type: t.type, titre: t.titre, niveau: t.niveau, validite: t.validite ?? 'courte', conversation_possible: t.conversationPossible, conversation: reglages[`actions.${t.type}.conversation`] === true, active: reglages[`actions.${t.type}.active`] !== false })),
     actions: ((ok(actions, 'actions') as any[]) || []).filter(a => admin || a.user_id === user.id).map(a => ({ ...a, personne: libelle.get(a.user_id) ?? '?', a_moi: a.user_id === user.id, empreinte: a.user_id === user.id && a.statut === 'en_attente' ? a.empreinte : undefined })),
     agent_rapport: rapportAgent.error ? null : (rapportAgent.data || [])[0] ?? null,
     types_delegables: typesActions().filter(t => t.delegation).map(t => ({ type: t.type, titre: t.titre, niveau: t.niveau, canal: t.delegation!.canal, categories: t.delegation!.categories })),

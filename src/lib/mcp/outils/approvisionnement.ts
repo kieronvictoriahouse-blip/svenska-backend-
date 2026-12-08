@@ -30,6 +30,8 @@ declarerTypeAction({
   niveau: 3,
   titre: 'Enregistrer une proposition d’achat (décision au titulaire)',
   conversationPossible: true,
+  // Point 2 : proposition commerciale, recalculée par le moteur Supply à la confirmation ; rien n'est acheté.
+  validite: 'longue',
   async executeur({ pont, action }) {
     const p = action.params as ParamsProposition;
     const r = await pont.appeler(routeAchatsEnregistrer, { methode: 'POST', chemin: '/api/supply/achats', corps: { ...(p.budget_eur != null ? { budget_eur: p.budget_eur } : {}), ...(p.fournisseur_id ? { fournisseur_id: p.fournisseur_id } : {}) } });

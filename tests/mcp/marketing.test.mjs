@@ -488,6 +488,26 @@ test('L21 : l’exécuteur refuse une date d’envoi devenue trop proche ou pass
   assert.equal(w.tables.marketing_campaigns.find(x => x.id === id).status, 'draft');
 });
 
+test('point 2 : programmation disponible 72 h et revérifiée à la confirmation ; le test reste court', async () => {
+  const w = monde({ 'execution.active': true });
+  const r0 = await appel(w, acteur(w.m, KIERON, 3), 'marketing_preparer_campagne', CAMPAGNE);
+  const ecart = (d) => Date.parse(d.expire_le) - Date.now();
+  assert.ok(Math.abs(ecart(r0.structuredContent.donnees) - 72 * 3_600_000) < 60_000, 'brouillon : 72 h');
+  await confirmer(w, r0.structuredContent.donnees);
+  const id = w.tables.marketing_campaigns.at(-1).id;
+  const t = await appel(w, acteur(w.m, KIERON, 3), 'marketing_preparer_test', { campagne_id: id });
+  assert.ok(Math.abs(ecart(t.structuredContent.donnees) - 15 * 60_000) < 60_000, 'test (envoi réel) : 15 min');
+  await confirmer(w, t.structuredContent.donnees);
+  const r = await appel(w, acteur(w.m, KIERON, 3), 'marketing_preparer_programmation', { campagne_id: id, envoi_le: dans(96) });
+  assert.ok(Math.abs(ecart(r.structuredContent.donnees) - 72 * 3_600_000) < 60_000, 'programmation : 72 h');
+  // Deux jours plus tard (toujours valide), la campagne a été modifiée au back-office : refusée, rien de programmé.
+  const c = w.tables.marketing_campaigns.find(x => x.id === id);
+  c.updated_at = new Date(Date.now() + 1000).toISOString();
+  const ko = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(ko.ok, false); assert.match(ko.raison, /a changé depuis la préparation/);
+  assert.equal(c.status, 'draft');
+});
+
 test('L22 : contenu modifié sans changer la date de mise à jour → programmation refusée à la confirmation', async () => {
   const w = monde({ 'execution.active': true });
   const id = await brouillonTeste(w);

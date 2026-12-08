@@ -139,6 +139,8 @@ declarerTypeAction({
   niveau: 3,
   titre: 'Créer un brouillon de campagne e-mail',
   conversationPossible: true,
+  // Point 2 : crée un brouillon, rien n'est envoyé.
+  validite: 'longue',
   async executeur({ pont, action }) {
     const p = action.params as { nom: string; objet: string; segment: string; html: string };
     const r = await pont.appeler(routeMarketingPost, { methode: 'POST', chemin: '/api/marketing', corps: { name: p.nom, type: 'email', status: 'draft', subject: p.objet, target_segment: p.segment, content: JSON.stringify({ html: p.html, design: null }) } });
@@ -173,6 +175,9 @@ declarerTypeAction({
   niveau: 3,
   titre: 'Programmer l’envoi d’une campagne e-mail',
   conversationPossible: false,
+  // Point 2 : revalidé à la confirmation (statut + updated_at, contenu testé, date > 30 min, écart entre campagnes) ;
+  // confirmation au back-office seulement, déprogrammable tant que l'envoi n'a pas commencé.
+  validite: 'longue',
   async executeur({ pont, action, db }) {
     const p = action.params as { campagne_id: string; envoi_le: string; empreinte: string; ecart_heures: number };
     const c = await lireCampagne(db, p.campagne_id);

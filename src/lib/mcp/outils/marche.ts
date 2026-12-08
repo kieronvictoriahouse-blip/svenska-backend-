@@ -19,6 +19,7 @@ async function opportunite(pont: Pont, id: string): Promise<any> {
 
 declarerTypeAction({
   type: 'marche.transmission', niveau: 3, titre: 'Transmettre une opportunité aux achats', conversationPossible: true,
+  validite: 'longue', // Point 2 : décision Supply revérifiée à la confirmation ; seulement « à étudier ».
   async executeur({ pont, action }) {
     const p = action.params as { opportunite_id: string };
     const o = await opportunite(pont, p.opportunite_id);

@@ -113,6 +113,7 @@ declarerTypeAction({
 });
 declarerTypeAction({
   type: 'produit.creation', niveau: 3, titre: 'Créer une fiche produit en brouillon (non publiée)', conversationPossible: true,
+  validite: 'longue', // Point 2 : fiche créée masquée (is_active forcé à faux), contrôlée par la route à la confirmation.
   async executeur({ pont, action }) {
     const r = await pont.appeler(routeProduitCreer, { methode: 'POST', chemin: '/api/products', corps: { ...(action.params as any).fiche, is_active: false } });
     if (r.statut >= 400) throw new Error(String(r.json?.error || 'création refusée (' + r.statut + ')'));

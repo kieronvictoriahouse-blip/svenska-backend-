@@ -159,7 +159,7 @@ export default function AssistantsMcpPage() {
                    onChange={e => op({ op: 'reglage', cle: 'execution.active', valeur: e.target.checked }, e.target.checked ? 'Autoriser l’exécution des actions confirmées ?' : undefined)} />
             Exécution des actions confirmées
           </label>
-          {[['limite.appels_minute', 'Appels par minute (par assistant)'], ['limite.appels_jour', 'Appels par jour (par personne)'], ['actions.validite_minutes', 'Validité d’une action préparée (minutes)']].map(([cle, libelle]) => (
+          {[['limite.appels_minute', 'Appels par minute (par assistant)'], ['limite.appels_jour', 'Appels par jour (par personne)'], ['actions.validite_minutes', 'Validité d’une action sensible (minutes)'], ['actions.validite_longue_heures', 'Validité d’un brouillon ou d’une proposition (heures)']].map(([cle, libelle]) => (
             <label key={cle} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, margin: '6px 0', flexWrap: 'wrap' }}>
               <span style={{ minWidth: 230 }}>{libelle}</span>
               <input className="sc-input" style={{ width: 110 }} type="number" defaultValue={String(etat.reglages[cle] ?? '')}
@@ -169,7 +169,7 @@ export default function AssistantsMcpPage() {
           <div style={{ ...h2, fontSize: 14, marginTop: 14 }}>Types d’action</div>
           {etat.types_actions.map((t: any) => (
             <div key={t.type} style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '6px 0', borderTop: `1px solid ${T.border}`, flexWrap: 'wrap', fontSize: 13 }}>
-              <span style={{ flex: '1 1 220px' }}>{t.titre} <span style={petit}>({t.type}, niveau {t.niveau})</span></span>
+              <span style={{ flex: '1 1 220px' }}>{t.titre} <span style={petit}>({t.type}, niveau {t.niveau}, validité {t.validite === 'longue' ? 'longue' : 'courte'})</span></span>
               <label><input type="checkbox" checked={t.active} disabled={occupe} onChange={e => op({ op: 'reglage', cle: `actions.${t.type}.active`, valeur: e.target.checked })} /> active</label>
               <label title={t.conversation_possible ? '' : 'Jamais confirmable dans la conversation'}>
                 <input type="checkbox" checked={t.conversation} disabled={occupe || !t.conversation_possible}
