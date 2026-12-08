@@ -194,9 +194,20 @@ function telephone(brut: string): boolean {
   return false;
 }
 
-/** Natures de données personnelles trouvées dans un texte (vide = rien trouvé). */
+/** Natures de données personnelles trouvées dans un texte (vide = rien trouvé).
+ *  Le texte est lu tel quel ET sous sa forme de compatibilité NFKC : « ＠ » et
+ *  « ﹫ » deviennent « @ », les chiffres pleine chasse (０７０-１２３ ４５ ６７)
+ *  deviennent des chiffres (contre-audit Conversion du 8/12). Union des deux :
+ *  la forme réduite ne peut qu'ajouter un refus. */
 export function donneesPersonnelles(texte: string): DonneePersonnelle[] {
-  const t = String(texte || '');
+  const brut = String(texte || '');
+  const out = natures(brut);
+  const compatible = brut.normalize('NFKC');
+  if (compatible !== brut) for (const n of natures(compatible)) if (!out.includes(n)) out.push(n);
+  return out;
+}
+
+function natures(t: string): DonneePersonnelle[] {
   const out: DonneePersonnelle[] = [];
   if (EMAIL.test(t) || emailDetourne(t)) out.push('email');
   if (telephone(t)) out.push('telephone');

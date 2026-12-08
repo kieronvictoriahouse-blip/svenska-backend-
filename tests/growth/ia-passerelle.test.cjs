@@ -222,6 +222,20 @@ test('N1 (contre-audit Conversion du 8/12) : adresses e-mail détournées refus�
   }
 });
 
+test('formes pleine chasse (contre-audit Conversion du 8/12) : lues aussi sous forme NFKC', () => {
+  const { donneesPersonnelles: d } = chargerTs('src/lib/ia/confidentialite.ts');
+  assert.deepEqual(d('info＠firma.se'), ['email'], '＠ pleine chasse');
+  assert.deepEqual(d('kontakt﹫firma.se'), ['email'], '﹫ petite');
+  assert.deepEqual(d('ring ０７０-１２３ ４５ ６７'), ['telephone'], 'chiffres pleine chasse');
+  assert.deepEqual(d('ＦＲ７６ ３０００ ６０００ ０１１２ ３４５６ ７８９０ １８９'), ['iban'], 'IBAN pleine chasse');
+  // Ce que NFKC change sans rien révéler reste permis.
+  for (const t of ['Kakaopulver¹, 4,90 €', 'ﬁkabröd ½ kg', 'Rainforest Alliance¹ · 100 g']) assert.deepEqual(d(t), [], t);
+  const long = '４'.repeat(75_000);
+  const t0 = Date.now();
+  d(long);
+  assert.ok(Date.now() - t0 < 1500, `pleine chasse longue : ${Date.now() - t0} ms`);
+});
+
 test('réservation refusée en base : le motif remonte tel quel, aucun appel', async () => {
   for (const motif of ['passerelle_inactive', 'opus_non_autorise', 'niveau_insuffisant', 'plafond_atteint', 'budget_insuffisant', 'arret']) {
     const { s, deps } = monter({ reservation: { ok: false, motif, id: 7 } });

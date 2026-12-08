@@ -100,6 +100,9 @@ test('schéma : accepté par la passerelle, chaque texte borné, plancher sous l
   assert.equal(F.SCHEMA_IMPORT.properties.price, undefined);
   assert.equal(F.SCHEMA_IMPORT.properties.is_bestseller, undefined);
   assert.equal(donneesPersonnelles(`${F.SYSTEME_IMPORT}\n${JSON.stringify(schemaPourApi(F.SCHEMA_IMPORT))}`).length, 0);
+  // Import réel du 8/12 (Ballerina) : « fullhärdat » rendu par « hydrogénée » seul ; le règlement 1169/2011 veut « totalement ».
+  assert.match(F.SYSTEME_IMPORT, /fullhärdat.*totalement hydrogéné/);
+  assert.match(F.SYSTEME_IMPORT, /delvis härdat.*partiellement hydrogéné/);
 });
 
 test('lignesSures : retire les lignes à e-mail ou téléphone, garde GTIN, prix, dates et valeurs nutritionnelles', () => {
@@ -335,6 +338,69 @@ test('route /api/scrape : lit la page par lirePagePublique (DNS contrôlé), plu
   const route = fs.readFileSync(path.join(racine, 'src/app/api/scrape/route.ts'), 'utf8');
   assert.ok(/lirePagePublique\(depart/.test(route));
   assert.ok(/motifAdresse\(depart\)/.test(route));
-  assert.ok(/lookup\(hote, \{ all: true/.test(route));
+  assert.ok(/resoudre: resoudreDns/.test(route));
+  assert.ok(/lookup\(hote, \{ all: true, verbatim: true \}\)/.test(fs.readFileSync(path.join(racine, 'src/lib/import/adresse.ts'), 'utf8')));
   assert.ok(!/await fetch\(/.test(route), 'aucun fetch direct');
+  // Images proposées : adresses publiques seulement (contre-audit Conversion du 8/12).
+  assert.ok(/\.filter\(adressePubliqueEcrite\)/.test(route));
+});
+
+/* ─── Contre-audit Conversion du 8/12, restes : avis (N2 bis), IPv6, lecture bornée, images ─── */
+
+test('N2 bis : gros bloc d’avis sans <h1> retiré en entier ; data-*, rating, shopreview ; preview gardé', () => {
+  const avis = Array.from({ length: 40 }, (_, i) => `<div class="item"><span class="name">Kund${i} Andersson</span><p>Mycket gott, köper igen ${i}</p></div>`).join('');
+  const page = `<h1>Kexchoklad</h1><p>Rån med choklad, 60 g</p><div class="reviews">${avis}</div><p>Förvaring: torrt</p>`;
+  const r = F.texteDePage(page);
+  assert.ok(!/Kund\d+/.test(r.texte), 'aucun nom d’avis');
+  assert.ok(r.texte.includes('Rån med choklad, 60 g') && r.texte.includes('Förvaring: torrt'), r.texte);
+  // Le conteneur de la fiche (gros, porteur du <h1>) reste ; ses avis partent.
+  const fiche = `<div class="product with-reviews"><h1>Daim</h1><p>Mjölkchoklad med knäck</p><div class="review">Olle: gott</div></div>`;
+  const f = F.texteDePage(fiche);
+  assert.ok(f.texte.includes('Daim') && f.texte.includes('Mjölkchoklad med knäck') && !f.texte.includes('Olle'), f.texte);
+  const divers = F.texteDePage('<h1>Bubs</h1><p>Skumgodis 90 g</p><div data-hook="review"><b>Sara L.</b> toppen</div><ul class="rating-list"><li>Pelle: 5/5</li></ul><div class="shopreview">Maja: bra</div><div class="decorating-tips">Tips: servera kall</div>');
+  for (const nom of ['Sara L.', 'Pelle', 'Maja']) assert.ok(!divers.texte.includes(nom), nom);
+  assert.ok(divers.texte.includes('Skumgodis 90 g') && divers.texte.includes('Tips: servera kall'), divers.texte);
+});
+
+test('IPv6 : forme canonique d’abord ; seule l’unicast globale passe (hors documentation, Teredo, 6to4)', () => {
+  for (const ip of ['::7f00:1', '::127.0.0.1', '::ffff:0:7f00:1', '::ffff:7f00:1', 'fec0::1', 'feff::1', '2002:7f00:1::1', '0:0:0:0:0:0:0:1',
+    '2001:0:4136:e378::1', '2001::1', '2001:db8::1', '2001:0db8::1', '2001:0000:4136:e378::1', '3fff::1', 'fc00::1', 'fe80::1', 'ff02::1', '64:ff9b::7f00:1', '100::1', '::']) {
+    assert.equal(A.ipNonPublique(ip), true, `${ip} refusée`);
+  }
+  for (const ip of ['2a00:1450:4001::1', '2606:4700::1111', '2001:4860:4860::8888']) assert.equal(A.ipNonPublique(ip), false, `${ip} publique`);
+  for (const u of ['http://[::127.0.0.1]/', 'http://[::ffff:0:7f00:1]/', 'http://[fec0::1]/', 'http://[2002:a00:1::1]/', 'http://[0:0:0:0:0:0:0:1]/']) {
+    assert.ok(A.motifAdresse(new URL(u)), `${u} refusée`);
+  }
+});
+
+test('lecture bornée : flux coupé à octetsMax, signalé tronqué ; jamais lu en entier', async () => {
+  let lus = 0;
+  let annule = false;
+  const morceau = new Uint8Array(64 * 1024).fill(97);
+  const flux = () => ({
+    getReader: () => ({
+      read: async () => { if (lus >= 100) return { done: true }; lus++; return { done: false, value: morceau }; },
+      cancel: async () => { annule = true; },
+    }),
+  });
+  const rep = { status: 200, ok: true, headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'image/png' : null) }, body: flux() };
+  const d = { resoudre: async () => ['93.184.216.34'], entetes: {}, delaiMs: 1000, fetch: async () => rep };
+  const l = await A.lirePublique(new URL('https://cdn.example.com/x.png'), { ...d, octetsMax: 200 * 1024 });
+  assert.equal(l.tronque, true);
+  assert.equal(l.octets.byteLength, 200 * 1024);
+  assert.equal(l.type, 'image/png');
+  assert.ok(annule && lus <= 4, `flux interrompu (${lus} morceaux lus)`);
+  lus = 0; annule = false;
+  const p = await A.lirePagePublique(new URL('https://a.example.com/p'), { ...d, fetch: async () => ({ ...rep, body: flux() }), octetsMax: 100 * 1024 });
+  assert.equal(p.tronque, true);
+  assert.equal(p.html.length, 100 * 1024);
+  assert.equal(A.PAGE_OCTETS_MAX, 5 * 1024 * 1024);
+});
+
+test('rehostImage : plus de fetch direct ; adresse publique résolue, redirections contrôlées, 8 Mo au plus', () => {
+  const src = fs.readFileSync(path.join(racine, 'src/lib/rehost-image.ts'), 'utf8');
+  assert.ok(/lirePublique\(new URL\(srcUrl\)/.test(src));
+  assert.ok(/resoudre: resoudreDns/.test(src));
+  assert.ok(/octetsMax: MAX_BYTES/.test(src) && /if \(l\.tronque\) return null/.test(src));
+  assert.ok(!/await fetch\(/.test(src), 'aucun fetch direct');
 });

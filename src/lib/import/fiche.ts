@@ -92,6 +92,7 @@ export const SYSTEME_IMPORT = [
   'Règles :',
   '- N’invente rien. Un champ introuvable sur la page reste une chaîne vide. Ingrédients, allergènes, valeurs nutritionnelles, poids et origine viennent de la page seulement.',
   '- Ingrédients : la liste complète. Pour _sv, le texte d’origine si la page est suédoise ; pour _fr et _en, sa traduction fidèle.',
+  '- Mentions réglementaires traduites exactement, jamais raccourcies : « fullhärdat » ou « helt härdat » = « totalement hydrogéné(e) » / « fully hydrogenated » ; « delvis härdat » = « partiellement hydrogéné(e) » / « partially hydrogenated ». Pourcentages, numéros E et renvois (¹) restent tels quels.',
   '- Allergènes : ceux que la page signale (souvent en gras ou en majuscules dans la liste d’ingrédients), dans chaque langue.',
   '- Descriptions : 2 à 4 phrases, ton éditorial chaleureux, sur le goût, l’usage et l’origine. Jamais « Ce produit… ». Aucune allégation de santé, aucun prix, aucune promotion.',
   '- Nutrition : les valeurs pour 100 g ou 100 ml, unité comprise, telles qu’écrites.',
@@ -155,9 +156,12 @@ export function lignesSures(brut: string, max = TEXTE_MAX): { texte: string; ret
   return { texte: gardees.join('\n'), retirees };
 }
 
-/* Éléments d'avis client : microdonnées (itemprop) ou classe / id qui en parle.
-   « preview » n'est pas un avis : un bloc « product-preview » porte souvent la description. */
-const ATTR_AVIS = /(?:\bitemprop\s*=\s*["']?[^"'>]*\b(?:review|reviews|reviewBody|author|comment)\b|\b(?:class|id)\s*=\s*(?:"[^"]*|'[^']*|[^\s>]*)(?:(?<!p)review|recension|omd[öo]me|betyg|avis|testimonial|kommentar|comment))/i;
+/* Éléments d'avis client : microdonnées (itemprop), ou classe / id / attribut
+   data-* qui en parle (data-hook="review"). « preview » n'est pas un avis : un
+   bloc « product-preview » porte souvent la description (dans « preview »,
+   « review » suit un « p ») ; « shopreview » en est un, nommé à part. « rating »
+   compte en début de mot (star-rating), pas dans « decorating ». */
+const ATTR_AVIS = /(?:\bitemprop\s*=\s*["']?[^"'>]*\b(?:review|reviews|reviewBody|author|comment)\b|\b(?:class|id|data-[\w-]+)\s*=\s*(?:"[^"]*|'[^']*|[^\s>]*)(?:(?<!p)review|shopreview|(?<![a-z])rating|recension|omd[öo]me|betyg|avis|testimonial|kommentar|comment))/i;
 const BALISES_VIDES = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 
 /* Conteneurs jamais retirés en bloc (une classe « has-reviews » sur body ne vide pas la page). */
@@ -166,9 +170,10 @@ const CONTENEURS = new Set(['html', 'body', 'main', 'form']);
 /**
  * Retire du HTML chaque élément d'avis, avec tout son contenu (imbrication
  * suivie). Un élément jamais fermé emporte la fin de la page : sens sûr.
- * Un élément qui ferait plus de 40 % de la page (conteneur de la fiche
- * marqué « with-reviews ») n'est pas retiré en bloc : on cherche les avis
- * à l'intérieur.
+ * Seul le conteneur de la fiche est gardé (on cherche les avis dedans) :
+ * plus de 40 % de la page ET porteur du titre <h1>. Un gros bloc d'avis
+ * sans <h1> (40 avis, noms dans des <span class="name">) part en entier
+ * (contre-audit Conversion du 8/12).
  */
 export function retirerAvis(html: string): string {
   const source = String(html || '');
@@ -189,7 +194,7 @@ export function retirerAvis(html: string): string {
       else if (!/\/\s*>$/.test(n[0])) profondeur++;
     }
     if (fin < 0) fin = source.length; // jamais fermé : la fin part
-    else if (fin - m.index > source.length * 0.4) continue; // conteneur de la fiche : on cherche dedans
+    else if (fin - m.index > source.length * 0.4 && /<h1\b/i.test(source.slice(m.index, fin))) continue; // conteneur de la fiche : on cherche dedans
     sortie += source.slice(reprise, m.index) + '\n';
     reprise = fin;
     ouverture.lastIndex = fin;

@@ -1,3 +1,4 @@
+import { lirePublique, resoudreDns } from './import/adresse';
 import { supabaseAdmin } from './supabase';
 
 const BUCKET       = process.env.NEXT_PUBLIC_SUPABASE_STORAGE_BUCKET || 'svenska-media';
@@ -29,17 +30,23 @@ export async function rehostImage(srcUrl: string, folder = 'products'): Promise<
   let contentType = '';
   let buffer: ArrayBuffer;
   try {
-    const res = await fetch(srcUrl, {
-      headers: {
+    /* Adresse publique seulement, redirections contrôlées une à une, 8 Mo lus
+       au plus (contre-audit Conversion du 8/12 : une page piégée pouvait faire
+       lire une adresse interne au serveur par ce chemin). */
+    const l = await lirePublique(new URL(srcUrl), {
+      resoudre: resoudreDns,
+      fetch,
+      entetes: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
         'Accept': 'image/avif,image/webp,image/png,image/jpeg,*/*',
       },
-      signal: AbortSignal.timeout(15000),
+      delaiMs: 15000,
+      octetsMax: MAX_BYTES,
     });
-    if (!res.ok) return null;
-    contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (l.tronque) return null;
+    contentType = l.type;
     if (!contentType.startsWith('image/')) return null;
-    buffer = await res.arrayBuffer();
+    buffer = l.octets.buffer.slice(l.octets.byteOffset, l.octets.byteOffset + l.octets.byteLength) as ArrayBuffer;
   } catch {
     return null;
   }

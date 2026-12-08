@@ -1,7 +1,6 @@
-import { lookup } from 'node:dns/promises';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
-import { lirePagePublique, motifAdresse } from '@/lib/import/adresse';
+import { adressePubliqueEcrite, lirePagePublique, motifAdresse, resoudreDns } from '@/lib/import/adresse';
 import { boutiqueDeRequete } from '@/lib/boutique';
 import { demander } from '@/lib/ia';
 import {
@@ -29,12 +28,12 @@ export async function POST(req: NextRequest) {
   if (motif) return NextResponse.json({ error: `URL refusée : ${motif}` }, { status: 400 });
 
   /* Page publique seulement : chaque adresse (départ, redirections) est
-     résolue et contrôlée avant d'être lue (lib/import/adresse.ts). */
+     résolue et contrôlée avant d'être lue ; 5 Mo lus au plus (lib/import/adresse.ts). */
   let html: string;
   let adresse: URL;
   try {
     ({ html, adresse } = await lirePagePublique(depart, {
-      resoudre: async (hote) => (await lookup(hote, { all: true, verbatim: true })).map(a => a.address),
+      resoudre: resoudreDns,
       fetch,
       entetes: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
@@ -130,7 +129,10 @@ export async function POST(req: NextRequest) {
       expanded.push(u);
     }
   }
-  const imageUrls = Array.from(new Set(expanded)).slice(0, 12);
+  /* Une page piégée peut citer une image « interne » (http://10.0.0.5/x.jpg) :
+     seules les adresses publiques sont proposées (contre-audit Conversion du
+     8/12) ; rehostImage refait le contrôle, résolution DNS comprise. */
+  const imageUrls = Array.from(new Set(expanded)).filter(adressePubliqueEcrite).slice(0, 12);
 
   // ── Analyse par la passerelle IA commune ─────────────────────────
   const produitsLd = produitsJsonLd(jsonLdParsed);
