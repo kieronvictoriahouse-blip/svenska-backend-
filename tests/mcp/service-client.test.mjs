@@ -142,6 +142,19 @@ test('autorisation permanente : envoi immédiat, canal politique, journalisé', 
   assert.ok(w.m.t.journal.some(l => l.methode === 'politique' && l.resultat === 'ok'));
 });
 
+test('autorisation permanente : jamais pour une action marquée « back-office seulement » (L5-B, défense en profondeur)', async () => {
+  const w = monde({ 'execution.active': true });
+  const k = acteur(w.m, KIERON, 3);
+  const prep = (await appel(w, k, 'client_preparer_email', MAIL)).structuredContent.donnees;
+  const params = { ...w.m.t.actions.get(prep.action_id).params, [actions.BACK_OFFICE_SEULEMENT]: true };
+  politique(w, { categories: ['retard', 'suivi'] });
+  const ctx = { magasin: w.m, config: C, reglages: await w.m.reglages(), pont: w.pont, maintenant: new Date(), db: w.db, acteur: k };
+  const d = await actions.preparerAction(ctx, { type: 'client.email_operationnel', params, resume: 'Essai', consequences: [] });
+  assert.equal(d.statut, 'en_attente');
+  assert.equal(d.politique, undefined);
+  assert.equal(w.envois.length, 0);
+});
+
 test('autorisation : ne couvre ni une autre catégorie, ni un autre assistant, ni après révocation, expiration, arrêt ou exécution coupée', async () => {
   const cas = [
     { reglages: { 'execution.active': true }, pol: { categories: ['suivi'] } },
@@ -308,4 +321,69 @@ test('MCP-01 : plafond global des e-mails préparés et des exécutions sous aut
   assert.equal((await appel(w2, k2, 'client_preparer_email', MAIL)).structuredContent.donnees.statut, 'executee');
   assert.equal((await appel(w2, k2, 'client_preparer_email', { ...MAIL, commande: 'SD-0241' })).structuredContent.donnees.statut, 'en_attente');
   assert.equal(w2.envois.length, 1);
+});
+
+// ─── Contre-audit Conversion des lots 1–2 : un test par contrôle ─────
+const MID_ENVOYE = '77777777-0000-4000-8000-000000000001';
+function avecEnvoye(w) {
+  // Message du même client, rangé hors de la boîte de réception (dossier des envoyés) : jamais lu ni répondu par l'assistant.
+  w.tables.inbox_messages.push({ ...w.tables.inbox_messages[0], id: MID_ENVOYE, folder: 'Sent', message_id: '<sent@boutique>', subject: 'Copie envoyée', sent_at: '2026-12-06T10:00:00Z' });
+  return w;
+}
+
+test('E1b/E1g/E1h : seuls les messages de la boîte de réception se listent, se lisent et se répondent', async () => {
+  const w = avecEnvoye(monde({ 'execution.active': true }));
+  const k = acteur(w.m, KIERON, 3);
+  const l = await appel(w, k, 'service_client_messages', { jours: 30, sans_reponse: false });
+  assert.equal(l.isError, false, l.content[0].text);
+  assert.ok(!l.structuredContent.donnees.some(x => x.id === MID_ENVOYE), 'message hors INBOX listé');
+  assert.ok(l.structuredContent.donnees.some(x => x.id === MID));
+  const det = await appel(w, k, 'service_client_message', { id: MID_ENVOYE });
+  assert.equal(det.isError, true);
+  assert.match(det.content[0].text, /introuvable/);
+  const rep = await appel(w, k, 'client_preparer_email', { ...MAIL, categorie: 'reponse', inbox_id: MID_ENVOYE });
+  assert.equal(rep.isError, true);
+  assert.match(rep.content[0].text, /introuvable/);
+  assert.equal(w.m.t.actions.size, 0);
+});
+
+test('E1d : message d’origine déplacé hors de la boîte de réception après la préparation → rien ne part', async () => {
+  const w = monde({ 'execution.active': true });
+  const k = acteur(w.m, KIERON, 3);
+  const d = (await appel(w, k, 'client_preparer_email', { ...MAIL, categorie: 'reponse', inbox_id: MID })).structuredContent.donnees;
+  assert.equal(d.statut, 'en_attente');
+  w.tables.inbox_messages[0].folder = 'Trash';
+  const r = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: k, canal: 'back_office', pontPour: () => w.pont, db: w.db });
+  assert.equal(r.ok, false);
+  assert.match(r.raison, /introuvable/);
+  assert.equal(w.envois.length, 0);
+});
+
+test('E1d : expéditeur changé après la préparation → refus à l’exécution (le contrôle de l’exécuteur, pas celui de la préparation)', async () => {
+  const w = monde({ 'execution.active': true });
+  const k = acteur(w.m, KIERON, 3);
+  const d = (await appel(w, k, 'client_preparer_email', { ...MAIL, categorie: 'reponse', inbox_id: MID })).structuredContent.donnees;
+  w.tables.inbox_messages[0].from_email = 'usurpateur@exemple.test';
+  const r = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: k, canal: 'back_office', pontPour: () => w.pont, db: w.db });
+  assert.equal(r.ok, false);
+  assert.match(r.raison, /ne vient pas du client/);
+  assert.equal(w.envois.length, 0);
+});
+
+test('E2c/E2e : numéro de carte, identifiants de connexion et BankID refusés, chacun seul', () => {
+  for (const x of ['Merci de nous envoyer le numéro de carte utilisée', 'Please send the card number used', 'Skicka kortnummer', 'Envoyez-nous vos identifiants de connexion', 'Send us your login details', 'Bekräfta med BankID']) {
+    assert.match(sc.controleOperationnel(x + ' pour terminer le dossier.', 'Suivi') || '', /jamais mot de passe/, x);
+  }
+});
+
+test('E4b : plafond global par défaut à 30 e-mails préparés sur 24 h (réglage absent ou hors bornes)', async () => {
+  for (const reglages of [{}, { 'service_client.max_jour': 500 }, { 'service_client.max_jour': 0 }]) {
+    const w = monde(reglages);
+    const k = acteur(w.m, KIERON, 3);
+    w.m.t.compteurs.set('cli:jour|' + Math.floor(Date.now() / 1000 / 86_400), 29);
+    assert.equal((await appel(w, k, 'client_preparer_email', MAIL)).isError, false, JSON.stringify(reglages));
+    const r = await appel(w, k, 'client_preparer_email', { ...MAIL, texte: MAIL.texte + ' Deuxième.' });
+    assert.equal(r.isError, true, JSON.stringify(reglages));
+    assert.match(r.content[0].text, /Plafond global atteint : 30 /);
+  }
 });

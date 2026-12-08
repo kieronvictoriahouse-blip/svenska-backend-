@@ -69,6 +69,11 @@ test('secrets (Conversion) : clés Resend, clés d’API Google, jetons Google O
   for (const v of ['re_assort', 'pre_commande_2026', 'AIzaBC', 'ya29', 'Le ya29 du rayon']) assert.equal(conf.caviarder(v), v, v);
 });
 
+test('B2d : secret de webhook avec « + », « / » et « = » (base64) masqué en entier', () => {
+  const sonde = ['whsec', 'Ab3+Cd4/Ef5=Gh6+Ij7/Kl8='].join('_');
+  assert.equal(conf.caviarder(`Signature : ${sonde}.`), 'Signature : [secret].');
+});
+
 test('garde de sortie (Conversion) : un morceau de jeton qui forme un IBAN valide ne coupe plus le masque ; 20 000 jetons masqués en entier', () => {
   const crypto = charger('src/lib/mcp/crypto.ts');
   // Jeton factice de la sonde de Conversion (jamais émis), reconstitué à l'exécution : « JA74… » forme un IBAN valide.

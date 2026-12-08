@@ -3,11 +3,12 @@ import { POST as routePageCreer } from '@/app/api/pages/route';
 import { PUT as routeProduitMaj } from '@/app/api/products/[id]/route';
 import { GET as routeBrouillonLire, PATCH as routeBrouillonDecider } from '@/app/api/growth/redaction/[id]/route';
 import { SLUG } from '@/lib/fiche-produit';
-import { declarerTypeAction, preparerAction } from '../actions';
+import { BACK_OFFICE_SEULEMENT, declarerTypeAction, preparerAction } from '../actions';
 import { S } from '../schema';
 import type { ContexteOutil, Outil, Pont } from '../types';
 import { ErreurOutil } from '../types';
 import { jourParis, lu, UUID_RE, voirFinance } from './communs';
+import { coutAConfirmation } from './catalogue';
 import { controleCampagne, rejouerOffre, verdictPublic } from './marketing';
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -58,6 +59,8 @@ declarerTypeAction({
     const p = action.params as { lignes: Array<{ product_id: string; prix: number }> };
     const rows = await lireProduits(db, p.lignes.map(l => l.product_id));
     if (versionPrixGroupe(rows) !== action.version_objet) throw new Error('un prix a changé depuis la préparation : rien n’a été modifié, préparer de nouveau');
+    // Coûts contrôlés à la confirmation, avant tout envoi (sans la portée finance, c'est le seul contrôle).
+    await coutAConfirmation(db, p.lignes.map(l => ({ id: l.product_id, prix: l.prix })));
     const faits: string[] = [];
     for (const l of p.lignes) {
       try { await majProduit(pont, l.product_id, { price: l.prix }); faits.push(l.product_id); } catch (e: any) {
@@ -87,6 +90,10 @@ declarerTypeAction({
     const p = action.params as Promo;
     const rows = await lireProduits(db, p.produits);
     if (versionPromo(rows) !== action.version_objet) throw new Error('prix ou remise modifiés depuis la préparation : rien n’a été modifié');
+    // Coûts contrôlés à la confirmation : connus, et prix remisé au-dessus (message sans montant).
+    for (const r of rows) {
+      if (!(Number(r.cost_price) > 0) || Number(r.price) * (1 - p.pourcentage / 100) < Number(r.cost_price)) throw new Error('contrôle du coût d’achat à la confirmation : coût inconnu ou prix remisé sous le coût, rien n’a été modifié');
+    }
     // Garde-fou rejoué à la confirmation : coûts et plancher ont pu changer.
     const v = await jugerPromo(db, p, rows, new Date());
     if (!v.accepte) throw new Error('garde-fou de rentabilité : refusé à la confirmation (préparer à nouveau pour le détail)');
@@ -173,9 +180,11 @@ export const outilsOffresContenu: Outil[] = [
         const ancien = Number(r.price), nouveau = Math.round(l.nouveau_prix_eur * 100) / 100;
         // Coût ≤ 0 ou illisible = inconnu, comme Supply (S01, S06, finance, PIE) et le garde-fou via S06.
         const cout = Number(r.cost_price) > 0 ? Number(r.cost_price) : null;
-        if (cout !== null && nouveau < cout) throw new ErreurOutil(`${r.name_fr} : prix sous le coût d’achat connu${finance ? ` (${cout.toFixed(2)} €)` : ''}.`, 'refuse');
+        // Contre-audit Conversion L5-B : sans la portée finance, aucun contrôle de coût ici (un refus serait un oracle du coût) ;
+        // il est fait à la confirmation, et l'action ne se confirme alors qu'au back-office.
+        if (finance && cout !== null && nouveau < cout) throw new ErreurOutil(`${r.name_fr} : prix sous le coût d’achat connu (${cout.toFixed(2)} €).`, 'refuse');
         // Contre-audit Supply : une baisse sans coût connu n'est jamais jugeable ; une hausse reste possible.
-        if (cout === null && nouveau < ancien) throw new ErreurOutil(`${r.name_fr} : coût d’achat inconnu, baisse de prix refusée (hausse possible).`, 'refuse');
+        if (finance && cout === null && nouveau < ancien) throw new ErreurOutil(`${r.name_fr} : coût d’achat inconnu, baisse de prix refusée (hausse possible).`, 'refuse');
         const variation = ancien > 0 ? (nouveau - ancien) / ancien : 1;
         if (Math.abs(variation) > VARIATION_MAX) throw new ErreurOutil(`${r.name_fr} : variation de ${(variation * 100).toFixed(0)} %, au-delà de ±50 % (à faire depuis la fiche).`, 'refuse');
         if (Math.abs(variation) > 0.15) fortes++;
@@ -183,9 +192,9 @@ export const outilsOffresContenu: Outil[] = [
         return { product_id: r.id, prix: nouveau };
       });
       const r = await preparerAction(ctx, {
-        type: 'produit.prix_groupe', params: { lignes, motif: a.motif },
+        type: 'produit.prix_groupe', params: { lignes, motif: a.motif, ...(finance ? {} : { [BACK_OFFICE_SEULEMENT]: true }) },
         resume: `${lignes.length} prix — ${a.motif}`.slice(0, 1000),
-        consequences: [...resume.slice(0, 9), ...(resume.length > 9 ? [`… et ${resume.length - 9} autres.`] : []), ...(fortes ? [`${fortes} variation(s) de plus de 15 % : changement de prix important.`] : []), 'Site, flux Merchant et caisse suivent au prochain rafraîchissement ; les commandes payées ne changent pas.'].slice(0, 12),
+        consequences: [...resume.slice(0, 9), ...(resume.length > 9 ? [`… et ${resume.length - 9} autres.`] : []), ...(fortes ? [`${fortes} variation(s) de plus de 15 % : changement de prix important.`] : []), ...(finance ? [] : ['Sans la portée finance : coûts d’achat contrôlés à la confirmation (back-office).']), 'Site, flux Merchant et caisse suivent au prochain rafraîchissement ; les commandes payées ne changent pas.'].slice(0, 12),
         versionObjet: versionPrixGroupe(rows),
         cleIdempotence: 'prixg:' + empreinte(lignes),
       });
@@ -240,6 +249,7 @@ export const outilsOffresContenu: Outil[] = [
     }, ['produits', 'pourcentage', 'du', 'au', 'motif']),
     async executer(ctx, a) {
       const ids = Array.from(new Set((a.produits as string[]).map(x => x.toLowerCase())));
+      const finance = voirFinance(ctx);
       const jour = jourParis(ctx.maintenant);
       if (a.du < jour || a.au < a.du) throw new ErreurOutil('Dates invalides : début aujourd’hui ou plus tard, fin après le début.');
       if ((Date.parse(a.au) - Date.parse(a.du)) / 86_400_000 > 45) throw new ErreurOutil('Une promotion produit dure 45 jours au plus.');
@@ -250,20 +260,22 @@ export const outilsOffresContenu: Outil[] = [
       for (const r of rows) {
         if (remiseEnCours(r, jour)) throw new ErreurOutil(`${r.name_fr} : une remise est déjà en cours sur ce produit.`, 'refuse');
         if (catEnPromo.has(r.category_id)) throw new ErreurOutil(`${r.name_fr} : sa catégorie (${catEnPromo.get(r.category_id)}) a déjà une remise en cours.`, 'refuse');
-        if (!(Number(r.cost_price) > 0)) throw new ErreurOutil(`${r.name_fr} : coût d’achat inconnu, promotion refusée.`, 'refuse');
-        if (Number(r.price) * (1 - a.pourcentage / 100) < Number(r.cost_price)) throw new ErreurOutil(`${r.name_fr} : le prix remisé passerait sous le coût d’achat.`, 'refuse');
+        // Sans la portée finance : coûts contrôlés à la confirmation seulement (L5-B), au back-office.
+        if (finance && !(Number(r.cost_price) > 0)) throw new ErreurOutil(`${r.name_fr} : coût d’achat inconnu, promotion refusée.`, 'refuse');
+        if (finance && Number(r.price) * (1 - a.pourcentage / 100) < Number(r.cost_price)) throw new ErreurOutil(`${r.name_fr} : le prix remisé passerait sous le coût d’achat.`, 'refuse');
       }
       const promo: Promo = { produits: ids, pourcentage: a.pourcentage, du: a.du, au: a.au };
       const v = await jugerPromo(ctx.db, promo, rows, ctx.maintenant);
-      const g = verdictPublic(v, voirFinance(ctx));
+      const g = verdictPublic(v, finance);
       if (!v.accepte) throw new ErreurOutil(g.message, 'refuse');
       const r = await preparerAction(ctx, {
-        type: 'produit.promotion', params: promo,
+        type: 'produit.promotion', params: finance ? promo : { ...promo, [BACK_OFFICE_SEULEMENT]: true },
         resume: `−${a.pourcentage} % du ${a.du} au ${a.au} sur ${rows.length} produit(s) : ${rows.map(x => x.name_fr).join(', ')}`.slice(0, 1000),
         consequences: [
           `Prix barrés sur le site pendant la période ; ${a.motif}.`.slice(0, 300),
           g.message,
           'Les codes fidélité et parrainage ne s’appliquent pas aux articles en promotion.',
+          ...(finance ? [] : ['Sans la portée finance : coûts d’achat contrôlés à la confirmation (back-office).']),
         ],
         versionObjet: versionPromo(rows),
         cleIdempotence: 'promo-p:' + empreinte(promo),

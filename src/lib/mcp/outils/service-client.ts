@@ -124,8 +124,9 @@ declarerTypeAction({
     let inReplyTo: string | undefined;
     if (REPONSES.includes(p.categorie) && !p.inbox_id) throw new Error('réponse sans message d’origine');
     if (p.inbox_id) {
-      const m = await db.from('inbox_messages').select('message_id, from_email').eq('id', p.inbox_id).maybeSingle();
-      if (m.error || !m.data) throw new Error('message d’origine introuvable');
+      const m = await db.from('inbox_messages').select('message_id, from_email, folder').eq('id', p.inbox_id).maybeSingle();
+      // Relu à l'envoi (contre-audit Conversion E1d) : message toujours dans la boîte de réception, du client de la commande.
+      if (m.error || !m.data || m.data.folder !== 'INBOX') throw new Error('message d’origine introuvable');
       if (emailNorme(m.data.from_email) !== to) throw new Error('le message d’origine ne vient pas du client de cette commande');
       inReplyTo = m.data.message_id || undefined;
     }

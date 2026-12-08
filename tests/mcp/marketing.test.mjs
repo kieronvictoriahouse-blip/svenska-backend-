@@ -576,3 +576,24 @@ test('lignes offertes (prix 0 au checkout) : rejouées à 0, jamais au prix de l
   assert.equal(r.isError, false, r.content[0].text);
   assert.equal(r.structuredContent.donnees.garde_fou.ecartees_hors_vente, 0);
 });
+
+test('G3 (Supply) : le COÛT d’un cadeau compte (plancher le plus haut accepté plus bas avec le cadeau que sans)', async () => {
+  const P2 = P2c;
+  const src = (plancherMinor) => sources({ plancherMinor, produits: new Map([[P1, { cout: 3, lot: false, categorieId: null, fournisseurId: null }], [P2, { cout: 3, lot: false, categorieId: null, fournisseurId: null }]]) });
+  const produits = [prodC(), prodC({ id: P2 })];
+  const accepte = async (plancherMinor, cadeau) => {
+    const payees = commandesPayees(40).map(o => ({ ...o, lines: cadeau ? [...o.lines, { product_id: P2, qty: 1, price: 0 }] : o.lines }));
+    return !(await jugerC(monde({}, { payees, src: src(plancherMinor), produits }), {})).isError;
+  };
+  const seuil = async (cadeau) => {
+    let bas = 1, haut = 50_000;
+    assert.equal(await accepte(bas, cadeau), true);
+    assert.equal(await accepte(haut, cadeau), false);
+    while (haut - bas > 1) { const mil = (bas + haut) >> 1; if (await accepte(mil, cadeau)) bas = mil; else haut = mil; }
+    return bas;
+  };
+  const sans = await seuil(false);
+  const avec = await seuil(true);
+  // Le cadeau coûte 3 € (et ne rapporte rien) : la contribution baisse d'au moins 2,50 €.
+  assert.ok(sans - avec >= 250, `sans cadeau : ${sans} ; avec : ${avec}`);
+});

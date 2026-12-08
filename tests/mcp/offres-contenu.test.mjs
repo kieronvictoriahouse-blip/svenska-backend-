@@ -47,10 +47,10 @@ const sources = (sur = {}) => ({
   plancherMinor: 400, tauxMin: null, ...sur,
 });
 
-function monde(reglages = {}, { src = sources(), brouillon = {} } = {}) {
+function monde(reglages = {}, { src = sources(), brouillon = {}, lignes = null } = {}) {
   const m = magasinMemoire({ reglages }); profils(m);
   const payees = [];
-  for (let i = 0; i < 40; i++) payees.push({ id: `o${i}`, jour: new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() - 7 * 86_400_000)), canal: 'web', currency: 'EUR', shipping: 4.9, lines: [{ product_id: P1, qty: 2, price: 12 }] });
+  for (let i = 0; i < 40; i++) payees.push({ id: `o${i}`, jour: new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() - 7 * 86_400_000)), canal: 'web', currency: 'EUR', shipping: 4.9, lines: lignes ? lignes.map(l => ({ ...l })) : [{ product_id: P1, qty: 2, price: 12 }] });
   const tables = {
     products: [
       { id: P1, name_fr: 'Kanelbulle', price: 12, cost_price: 3, category_id: CAT_A, is_active: true, discount_type: null, discount_value: null, discount_start: null, discount_end: null },
@@ -128,11 +128,56 @@ test('prix groupés : sous le coût, variation > 50 %, doublon refusés ; un pri
   function ok(x) { return x.ok; }
 });
 
-test('prix groupés : sans la portée finance, le coût n’est jamais dit', async () => {
-  const w = monde();
-  const r = await appel(w, acteur(w.m, 3, ['catalogue']), 'produits_preparer_prix_groupes', { lignes: [{ produit_id: P1, nouveau_prix_eur: 2.5 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], motif: 'Essai' });
+test('prix groupés sans la portée finance (L5-B) : aucun contrôle de coût à la préparation (pas d’oracle), back-office seulement, coût contrôlé à la confirmation sans montant', async () => {
+  const sansFinance = (m) => acteur(m, 3, ['catalogue']);
+  const lignes = [{ produit_id: P1, nouveau_prix_eur: 12.9 }, { produit_id: P2, nouveau_prix_eur: 7 }];  // P2 : coût 8 → sous le coût
+  // Avec la portée finance : refus immédiat, coût dit.
+  let w = monde({ 'execution.active': true, 'actions.produit.prix_groupe.conversation': true });
+  w.tables.products[1].cost_price = 8;
+  let r = await appel(w, acteur(w.m, 3), 'produits_preparer_prix_groupes', { lignes, motif: 'Essai' });
   assert.equal(r.isError, true);
-  assert.ok(!/3\.00/.test(r.content[0].text));
+  assert.match(r.content[0].text, /8\.00 €/);
+  // Sans : la préparation passe et ne dit rien du coût ; même résultat qu'un prix au-dessus du coût.
+  w = monde({ 'execution.active': true });
+  w.tables.products[1].cost_price = 8;
+  r = await appel(w, sansFinance(w.m), 'produits_preparer_prix_groupes', { lignes, motif: 'Essai' });
+  assert.equal(r.isError, false, r.content[0].text);
+  const d = r.structuredContent.donnees;
+  assert.doesNotMatch(JSON.stringify(r), /8\.00|coût d’achat connu|sous le coût/);
+  assert.match(d.confirmation.conversation, /Non autorisée pour cette action/);
+  // Indiscernable d'un prix au-dessus du coût (coût 4) : mêmes résumé et conséquences.
+  const w4 = monde({ 'execution.active': true });
+  const r4 = await appel(w4, sansFinance(w4.m), 'produits_preparer_prix_groupes', { lignes, motif: 'Essai' });
+  assert.deepEqual([r4.structuredContent.donnees.resume, r4.structuredContent.donnees.consequences], [d.resume, d.consequences]);
+  const a = w.m.t.actions.get(d.action_id);
+  assert.equal(a.params.back_office_seulement, true);
+  assert.equal(actions.conversationAutorisee({ 'actions.produit.prix_groupe.conversation': true }, actions.typeAction('produit.prix_groupe'), a), false);
+  // Confirmation au back-office : coût contrôlé, refus sans montant, rien d'écrit.
+  const ko = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: sansFinance(w.m), canal: 'back_office', pontPour: () => w.pont, db: w.db });
+  assert.equal(ko.ok, false);
+  assert.match(ko.raison, /contrôle du coût d’achat à la confirmation/);
+  assert.doesNotMatch(ko.raison, /\d/);
+  assert.equal(w.ecritures.length, 0);
+  // Coût inconnu et baisse : préparée sans finance, refusée à la confirmation.
+  w = monde({ 'execution.active': true });
+  w.tables.products[1].cost_price = null;
+  r = await appel(w, sansFinance(w.m), 'produits_preparer_prix_groupes', { lignes: [{ produit_id: P1, nouveau_prix_eur: 12.9 }, { produit_id: P2, nouveau_prix_eur: 9.5 }], motif: 'Essai' });
+  assert.equal(r.isError, false, r.content[0].text);
+  const ko2 = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(ko2.ok, false);
+  assert.match(ko2.raison, /coût inconnu, baisse refusée/);
+  assert.equal(w.ecritures.length, 0);
+});
+
+test('prix groupés : coût passé au-dessus du nouveau prix entre préparation et confirmation → refus, rien d’écrit (même avec la portée finance)', async () => {
+  const w = monde({ 'execution.active': true });
+  const r = await appel(w, acteur(w.m, 3), 'produits_preparer_prix_groupes', { lignes: [{ produit_id: P1, nouveau_prix_eur: 12.9 }, { produit_id: P2, nouveau_prix_eur: 9.9 }], motif: 'Essai' });
+  assert.equal(r.isError, false, r.content[0].text);
+  w.tables.products[1].cost_price = 9.95;
+  const ko = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(ko.ok, false);
+  assert.match(ko.raison, /prix sous le coût/);
+  assert.equal(w.ecritures.length, 0);
 });
 
 const CAT_C = 'c3300000-0000-4000-8000-000000000003';
@@ -302,4 +347,73 @@ test('coût d’achat à 0 = inconnu (Supply) : baisse groupée refusée, hausse
   w2.tables.products[0].cost_price = 0;
   r = await appel(w2, acteur(w2.m, 3), 'produits_preparer_promotion', { produits: [P1], pourcentage: 10, du: jour(1), au: jour(10), motif: 'Essai' });
   assert.equal(r.isError, true); assert.match(r.content[0].text, /coût d’achat inconnu/);
+});
+// ─── Contre-audit Conversion du lot 5 : L5-B, P8, P16, P18 ─────
+test('promotion sans la portée finance (L5-B) : prix remisé sous le coût non dit à la préparation, back-office seulement, refusé à la confirmation', async () => {
+  const args = { produits: [P1], pourcentage: 10, du: jour(0), au: jour(14), motif: 'Essai' };
+  let w = monde({ 'execution.active': true });
+  w.tables.products[0].cost_price = 11;  // 12 € − 10 % = 10,80 € < 11 €
+  assert.match((await appel(w, acteur(w.m, 3), 'produits_preparer_promotion', args)).content[0].text, /sous le coût/);
+  w = monde({ 'execution.active': true, 'actions.produit.promotion.conversation': true });
+  w.tables.products[0].cost_price = 11;
+  const sansFinance = acteur(w.m, 3, ['catalogue', 'croissance', 'commandes']);
+  const r = await appel(w, sansFinance, 'produits_preparer_promotion', args);
+  assert.equal(r.isError, false, r.content[0].text);
+  assert.doesNotMatch(JSON.stringify(r), /sous le coût|coût d’achat inconnu|11[.,]00|11 €/);
+  const d = r.structuredContent.donnees;
+  assert.equal(w.m.t.actions.get(d.action_id).params.back_office_seulement, true);
+  const ko = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: sansFinance, canal: 'back_office', pontPour: () => w.pont, db: w.db });
+  assert.equal(ko.ok, false);
+  assert.match(ko.raison, /contrôle du coût d’achat à la confirmation/);
+  assert.doesNotMatch(ko.raison, /\d/);
+  assert.equal(w.ecritures.length, 0);
+  // Coût inconnu : même chose (préparée sans rien dire, refusée au back-office).
+  const w2 = monde({ 'execution.active': true });
+  w2.tables.products[0].cost_price = null;
+  const sf2 = acteur(w2.m, 3, ['catalogue', 'croissance', 'commandes']);
+  const r2 = await appel(w2, sf2, 'produits_preparer_promotion', args);
+  assert.equal(r2.isError, false, r2.content[0].text);
+  assert.doesNotMatch(JSON.stringify(r2), /inconnu/);
+  const d2 = r2.structuredContent.donnees;
+  const ko2 = await actions.confirmerAction({ magasin: w2.m, reglages: await w2.m.reglages(), id: d2.action_id, empreinte: d2.empreinte, par: sf2, canal: 'back_office', pontPour: () => w2.pont, db: w2.db });
+  assert.equal(ko2.ok, false);
+  assert.match(ko2.raison, /contrôle du coût d’achat à la confirmation/);
+  assert.equal(w2.ecritures.length, 0);
+});
+
+test('promotion (P8) : prix changé entre préparation et confirmation → refus, rien d’écrit', async () => {
+  const w = monde({ 'execution.active': true });
+  const r = await appel(w, acteur(w.m, 3), 'produits_preparer_promotion', { produits: [P1], pourcentage: 10, du: jour(0), au: jour(14), motif: 'Essai' });
+  assert.equal(r.isError, false, r.content[0].text);
+  w.tables.products[0].price = 13;
+  const ko = await confirmer(w, r.structuredContent.donnees);
+  assert.equal(ko.ok, false);
+  assert.match(ko.raison, /prix ou remise modifiés/);
+  assert.equal(w.ecritures.length, 0);
+});
+
+test('promotion (P16) : début dans le passé refusé (jour de Paris)', async () => {
+  const w = monde();
+  const r = await appel(w, acteur(w.m, 3), 'produits_preparer_promotion', { produits: [P1], pourcentage: 10, du: jour(-1), au: jour(14), motif: 'Essai' });
+  assert.equal(r.isError, true);
+  assert.match(r.content[0].text, /Dates invalides/);
+  assert.equal(w.m.t.actions.size, 0);
+});
+
+test('promotion (P18) : la remise ne touche que les lignes des produits visés (plancher le plus haut accepté : plus bas si P2 est aussi remisé)', async () => {
+  const lignes = [{ product_id: P1, qty: 2, price: 12 }, { product_id: P2, qty: 10, price: 10 }];
+  const accepte = async (plancherMinor, produits) => {
+    const w = monde({}, { src: sources({ plancherMinor }), lignes });
+    return !(await appel(w, acteur(w.m, 3), 'produits_preparer_promotion', { produits, pourcentage: 10, du: jour(0), au: jour(14), motif: 'Essai' })).isError;
+  };
+  const seuil = async (produits) => {
+    let bas = 1, haut = 50_000;
+    assert.equal(await accepte(bas, produits), true);
+    assert.equal(await accepte(haut, produits), false);
+    while (haut - bas > 1) { const mil = (bas + haut) >> 1; if (await accepte(mil, produits)) bas = mil; else haut = mil; }
+    return bas;
+  };
+  const seulP1 = await seuil([P1]);
+  const lesDeux = await seuil([P1, P2]);
+  assert.ok(seulP1 - lesDeux >= 300, `remise sur P1 seul : ${seulP1} ; sur P1 et P2 : ${lesDeux}`);
 });

@@ -1,8 +1,9 @@
+import { type DonneePersonnelle, donneesPersonnelles } from '@/lib/ia/confidentialite';
 import { caviarder, texteExterne } from '../confidentialite';
 import { S } from '../schema';
 import type { ContexteOutil, Outil } from '../types';
 import { ErreurOutil } from '../types';
-import { lu, masquerMontants, voirFinance } from './communs';
+import { jourParis, lu, masquerMontants, voirFinance } from './communs';
 
 /* Mémoire opérationnelle partagée (mcp.memoire, migration 503).
    Décisions, consignes, dossiers en cours et objectifs, relus d'une
@@ -19,17 +20,28 @@ const maxJour = (r: Record<string, unknown>) => {
 };
 
 /* Ce qui ne s'écrit jamais dans la mémoire : secrets, données personnelles
-   inutiles (adresse e-mail, téléphone, IBAN). Refus plutôt que masquage :
-   l'assistant reformule. */
+   inutiles (adresse e-mail, téléphone, IBAN, carte, numéro d'identité).
+   Refus plutôt que masquage : l'assistant reformule. Contre-audit
+   Conversion : le détecteur de la passerelle IA (adresses détournées,
+   forme NFKC, cartes, personnummer, NIR) est réutilisé, ses refus
+   s'ajoutent à ceux d'ici, jamais l'inverse. */
 const INTERDITS: Array<[RegExp, string]> = [
   [/[^\s@<>()]+@[^\s@<>()]+\.[a-z]{2,}/i, 'une adresse e-mail'],
   [/(?<!\d)(?:\+33\s?|0)[1-9](?:[\s.-]?\d{2}){4}(?!\d)/, 'un numéro de téléphone'],
   [/(?<!\d)\+46[\s-]?\d{1,3}(?:[\s-]?\d{2,4}){2,4}/, 'un numéro de téléphone'],
   [/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,3})?\b/, 'un IBAN'],
 ];
+const NATURE_DP: Record<DonneePersonnelle, string> = {
+  email: 'une adresse e-mail', telephone: 'un numéro de téléphone', iban: 'un IBAN',
+  carte: 'un numéro de carte', identifiant: 'un numéro d’identité',
+};
 export function controleNote(texte: string): string | null {
-  for (const [re, quoi] of INTERDITS) if (re.test(texte)) return quoi;
-  if (caviarder(texte) !== texte) return 'un secret ou un jeton';
+  const brut = String(texte ?? '');
+  for (const [re, quoi] of INTERDITS) if (re.test(brut)) return quoi;
+  const dp = donneesPersonnelles(brut);
+  if (dp.length) return NATURE_DP[dp[0]];
+  const compatible = brut.normalize('NFKC');
+  if (caviarder(brut) !== brut || caviarder(compatible) !== compatible) return 'un secret ou un jeton';
   return null;
 }
 
@@ -57,7 +69,7 @@ export const outilsMemoire: Outil[] = [
       const auteurs = new Map<string, string>();
       for (const id of Array.from(new Set(notes.map(n => String(n.user_id))))) auteurs.set(id, (await ctx.magasin.profil(id))?.libelle || 'ancien profil');
       const texte = (s: unknown, max: number) => texteExterne(fin ? s : masquerMontants(s), max);
-      const jour = ctx.maintenant.toISOString().slice(0, 10);
+      const jour = jourParis(ctx.maintenant);  // échéance « passée » au jour de Paris, pas d'UTC
       return {
         donnees: notes.map(n => ({
           id: n.id, nature: n.nature, sujet: texte(n.sujet, 120), contenu: texte(n.contenu, 2000),

@@ -24,7 +24,7 @@ function monde(reglages = {}) {
   const m = magasinMemoire({ reglages }); profils(m);
   const produit = { id: PID, name_fr: 'Produit test', price: 4.9, cost_price: 2.1, is_active: true, stock: 12 };
   const ecritures = [];
-  const db = { from() { const ch = { _id: null, select: () => ch, eq: (_k, v) => { ch._id = v; return ch; }, limit: () => ch, then: (ok) => ok({ data: ch._id === produit.id ? [{ ...produit }] : [], error: null }) }; return ch; } };
+  const db = { from() { const ch = { _id: null, select: () => ch, eq: (_k, v) => { ch._id = v; return ch; }, in: (_k, vs) => { ch._id = vs.includes(produit.id) ? produit.id : null; return ch; }, limit: () => ch, then: (ok) => ok({ data: ch._id === produit.id ? [{ ...produit }] : [], error: null }) }; return ch; } };
   const pont = {
     async appeler(_h, appel) {
       if ((appel.methode || 'GET') === 'GET') return { statut: 200, json: { product: { ...produit } } };
@@ -71,6 +71,39 @@ test('garde-fous métier : prix sous le coût refusé, niveau 2 refusé', async 
   assert.equal(v.isError, true);
   assert.match(v.content[0].text, /Accès refusé/);
   assert.equal(w.m.t.actions.size, 0);
+});
+
+test('prix sans la portée finance (L5-B) : rien sur le coût à la préparation, jamais confirmable en conversation, coût contrôlé au back-office', async () => {
+  const w = monde({ 'execution.active': true, 'actions.produit.prix.conversation': true });
+  const sansFinance = acteur(w.m, KIERON, 3);
+  sansFinance.domaines.delete('finance');
+  const sous = await appel(w, sansFinance, 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: 1.5, motif: 'test' });
+  const dessus = await appel(w, sansFinance, 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: 5.5, motif: 'test' });
+  for (const r of [sous, dessus]) {
+    assert.equal(r.isError, false, r.content[0].text);
+    assert.doesNotMatch(JSON.stringify(r), /2\.10|coût d’achat connu|marge catalogue ttc/i);
+    assert.equal(r.structuredContent.statut_donnees, 'reel');
+    assert.match(r.structuredContent.donnees.confirmation.conversation, /Non autorisée pour cette action/);
+  }
+  const d = sous.structuredContent.donnees;
+  const conv = await appel(w, sansFinance, 'action_confirmer', { action_id: d.action_id, empreinte: d.empreinte });
+  assert.equal(conv.isError, true);
+  assert.match(conv.content[0].text, /non autorisée/i);
+  assert.equal((await appel(w, sansFinance, 'action_consulter', { action_id: d.action_id })).structuredContent.donnees.confirmable_ici, false);
+  const ko = await actions.confirmerAction({ magasin: w.m, reglages: await w.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: sansFinance, canal: 'back_office', pontPour: () => w.pont, db: w.db });
+  assert.equal(ko.ok, false);
+  assert.match(ko.raison, /contrôle du coût d’achat à la confirmation/);
+  assert.equal(w.ecritures.length, 0);
+  // Avec la portée finance : refus dès la préparation, coût dit.
+  const avec = await appel(w, acteur(w.m, KIERON, 3), 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: 1.5, motif: 'test 2' });
+  assert.equal(avec.isError, true);
+  assert.match(avec.content[0].text, /2\.10 €/);
+  // Coût inconnu : le statut des données ne le trahit pas sans la portée finance.
+  w.produit.cost_price = null;
+  const inconnu = await appel(w, sansFinance, 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: 6.5, motif: 'test 3' });
+  assert.equal(inconnu.isError, false, inconnu.content[0].text);
+  assert.equal(inconnu.structuredContent.statut_donnees, 'reel');
+  assert.equal((await appel(w, acteur(w.m, KIERON, 3), 'produit_preparer_prix', { produit_id: PID, nouveau_prix_eur: 6.9, motif: 'test 4' })).structuredContent.statut_donnees, 'mixte');
 });
 
 test('idempotence : même clé → même action, pas de doublon', async () => {

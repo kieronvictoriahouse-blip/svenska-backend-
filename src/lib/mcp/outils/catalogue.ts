@@ -1,6 +1,6 @@
 import { GET as routeProduit, PUT as routeProduitMaj } from '@/app/api/products/[id]/route';
 import { POST as routeProduitCreer } from '@/app/api/products/route';
-import { declarerTypeAction, preparerAction } from '../actions';
+import { BACK_OFFICE_SEULEMENT, declarerTypeAction, preparerAction } from '../actions';
 import { canonique, empreinte } from '../crypto';
 import { nettoyer } from '../confidentialite';
 import { S } from '../schema';
@@ -64,6 +64,21 @@ async function verifierVersion(pont: Pont, id: string, attendue: string | null, 
   return f;
 }
 
+/** Contrôle du coût d'achat au moment de la confirmation (exécuteurs). Prix sous le coût connu :
+ *  refus ; coût inconnu (≤ 0 ou absent) et baisse : refus. Message sans montant. */
+export async function coutAConfirmation(db: any, lignes: Array<{ id: string; prix: number }>) {
+  const r = await db.from('products').select('id, price, cost_price').in('id', lignes.map(l => l.id));
+  if (r.error) throw new Error('coût d’achat illisible : rien n’a été modifié');
+  const par = new Map(((r.data || []) as any[]).map(x => [String(x.id).toLowerCase(), x]));
+  for (const l of lignes) {
+    const x = par.get(String(l.id).toLowerCase());
+    if (!x) throw new Error('produit introuvable : rien n’a été modifié');
+    const cout = Number(x.cost_price) > 0 ? Number(x.cost_price) : null;
+    if (cout !== null && l.prix < cout) throw new Error('contrôle du coût d’achat à la confirmation : prix sous le coût, rien n’a été modifié');
+    if (cout === null && l.prix < Number(x.price)) throw new Error('contrôle du coût d’achat à la confirmation : coût inconnu, baisse refusée, rien n’a été modifié');
+  }
+}
+
 async function majProduit(pont: Pont, id: string, champs: Record<string, unknown>) {
   const r = await pont.appeler(routeProduitMaj, { methode: 'PUT', chemin: `/api/products/${id}`, params: { id }, corps: champs });
   if (r.statut >= 400) throw new Error(String(r.json?.error || 'mise à jour refusée (' + r.statut + ')'));
@@ -72,9 +87,11 @@ async function majProduit(pont: Pont, id: string, champs: Record<string, unknown
 
 declarerTypeAction({
   type: 'produit.prix', niveau: 3, titre: 'Modifier un prix de vente', conversationPossible: true,
-  async executeur({ pont, action }) {
+  async executeur({ pont, action, db }) {
     const p = action.params as { product_id: string; prix: number };
     await verifierVersion(pont, p.product_id, action.version_objet, versionPrix);
+    // Coût contrôlé à la confirmation aussi (il a pu changer ; sans la portée finance, c'est le seul contrôle).
+    await coutAConfirmation(db, [{ id: p.product_id, prix: p.prix }]);
     return majProduit(pont, p.product_id, { price: p.prix });
   },
 });
@@ -281,23 +298,29 @@ export const outilsCatalogue: Outil[] = [
     }, ['produit_id', 'nouveau_prix_eur', 'motif']),
     async executer(ctx, a) {
       const p = await versionProduit(ctx, a.produit_id);
-      const cout = p.cost_price === null ? null : Number(p.cost_price);
-      // Le garde-fou s'applique toujours ; le montant du coût n'est dit qu'avec la portée finance.
-      if (cout !== null && a.nouveau_prix_eur < cout) throw new ErreurOutil(voirCouts(ctx) ? `Prix inférieur au coût d’achat connu (${cout.toFixed(2)} €) : refusé.` : 'Prix inférieur au coût d’achat connu : refusé.');
+      const finance = voirCouts(ctx);
+      // Coût ≤ 0 ou illisible = inconnu (règle Supply).
+      const cout = Number(p.cost_price) > 0 ? Number(p.cost_price) : null;
+      /* Contre-audit Conversion L5-B : sans la portée finance, AUCUN contrôle de coût ici (un refus
+         « sous le coût » permettrait de retrouver le coût par essais successifs). Le coût est
+         contrôlé à la confirmation, et l'action ne se confirme alors qu'au back-office. */
+      if (finance && cout !== null && a.nouveau_prix_eur < cout) throw new ErreurOutil(`Prix inférieur au coût d’achat connu (${cout.toFixed(2)} €) : refusé.`, 'refuse');
       const ancien = Number(p.price);
+      // Contre-audit Supply : une baisse sans coût connu n'est jamais jugeable (refusée aussi à la confirmation).
+      if (finance && cout === null && a.nouveau_prix_eur < ancien) throw new ErreurOutil('Coût d’achat inconnu : baisse de prix refusée (hausse possible).', 'refuse');
       const taux = (prix: number) => (cout === null ? 'coût inconnu' : `${(((prix - cout) / prix) * 100).toFixed(1)} %`);
       const r = await preparerAction(ctx, {
-        type: 'produit.prix', params: { product_id: p.id, prix: Math.round(a.nouveau_prix_eur * 100) / 100, motif: a.motif },
+        type: 'produit.prix', params: { product_id: p.id, prix: Math.round(a.nouveau_prix_eur * 100) / 100, motif: a.motif, ...(finance ? {} : { [BACK_OFFICE_SEULEMENT]: true }) },
         resume: `Prix de « ${p.name_fr} » : ${ancien.toFixed(2)} € → ${a.nouveau_prix_eur.toFixed(2)} €.`,
         consequences: [
           `Variation : ${(((a.nouveau_prix_eur - ancien) / ancien) * 100).toFixed(1)} %.`,
-          voirCouts(ctx) ? `Marge catalogue TTC : ${taux(ancien)} → ${taux(a.nouveau_prix_eur)}.` : 'Marge catalogue : visible avec les données financières (portée finance) ou dans le back-office.',
+          finance ? `Marge catalogue TTC : ${taux(ancien)} → ${taux(a.nouveau_prix_eur)}.` : 'Sans la portée finance : coût d’achat contrôlé à la confirmation, qui se fait depuis le back-office (jamais dans la conversation).',
           'Le prix change sur le site, le flux Google Merchant et la caisse au prochain rafraîchissement.',
           'Les paniers déjà payés ne changent pas.',
         ],
         montantMinor: Math.round(a.nouveau_prix_eur * 100), versionObjet: versionPrix(p), cleIdempotence: a.cle_idempotence,
       });
-      return { donnees: r, statut_donnees: cout === null ? 'mixte' : 'reel', sources: ['public.products', 'mcp.actions'] };
+      return { donnees: r, statut_donnees: finance && cout === null ? 'mixte' : 'reel', sources: ['public.products', 'mcp.actions'] };
     },
   },
   {

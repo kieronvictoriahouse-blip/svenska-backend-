@@ -14,7 +14,7 @@ function presenter(ctx: ContexteOutil, a: Action) {
     action_id: a.id, type: a.type, titre: t?.titre ?? a.type, statut: a.statut, resume: a.resume, consequences: a.consequences,
     montant_eur: a.montant_minor === null ? null : a.montant_minor / 100, cree_le: a.cree_le, expire_le: a.expire_le,
     empreinte: a.statut === 'en_attente' ? a.empreinte : undefined,
-    confirmable_ici: !!t && a.statut === 'en_attente' && conversationAutorisee(ctx.reglages, t),
+    confirmable_ici: !!t && a.statut === 'en_attente' && conversationAutorisee(ctx.reglages, t, a),
     lien_back_office: lienConfirmation(ctx.config.origine, a.id),
     resultat: a.resultat ?? null, erreur: a.erreur ?? null,
   };

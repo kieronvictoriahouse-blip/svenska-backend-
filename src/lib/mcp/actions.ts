@@ -92,7 +92,7 @@ export async function preparerAction(ctx: ContexteOutil, p: Preparation) {
    plus le réglage politiques.actives. Le plafond journalier de
    l'autorisation est compté AVANT l'exécution. */
 async function executerSousPolitique(ctx: ContexteOutil, t: TypeAction, a: Action) {
-  if (!t.delegation) return null;
+  if (!t.delegation || backOfficeSeulement(a)) return null;
   const r = ctx.reglages;
   if (r['arret_urgence'] === true || r['execution.active'] !== true || r[`actions.${t.type}.active`] === false) return null;
   if (r['politiques.actives'] !== true) return null;   // absent = coupé
@@ -135,8 +135,16 @@ async function executerPrise(magasin: Magasin, t: TypeAction, prise: Action, pon
   }
 }
 
-export function conversationAutorisee(reglages: Record<string, unknown>, t: TypeAction): boolean {
-  return t.conversationPossible && reglages[`actions.${t.type}.conversation`] === true;
+export function conversationAutorisee(reglages: Record<string, unknown>, t: TypeAction, a?: Pick<Action, 'params'> | null): boolean {
+  return t.conversationPossible && reglages[`actions.${t.type}.conversation`] === true && !backOfficeSeulement(a);
+}
+
+/** Paramètre figé (dans l'empreinte) posé à la préparation : cette action-ci ne se confirme
+ *  qu'au back-office, quel que soit le réglage du type (contre-audit Conversion L5-B : sans la
+ *  portée finance, le contrôle du coût d'achat se fait à la confirmation, hors conversation). */
+export const BACK_OFFICE_SEULEMENT = 'back_office_seulement';
+export function backOfficeSeulement(a?: Pick<Action, 'params'> | null): boolean {
+  return (a?.params as Record<string, unknown> | undefined)?.[BACK_OFFICE_SEULEMENT] === true;
 }
 
 function presenter(ctx: ContexteOutil, a: Action, existante: boolean) {
@@ -154,8 +162,9 @@ function presenter(ctx: ContexteOutil, a: Action, existante: boolean) {
     execution_active: ctx.reglages['execution.active'] === true,
     confirmation: {
       back_office: lienConfirmation(ctx.config.origine, a.id),
-      conversation: conversationAutorisee(ctx.reglages, t)
+      conversation: conversationAutorisee(ctx.reglages, t, a)
         ? 'Possible : appeler action_confirmer avec action_id et empreinte, après accord explicite de l’utilisateur.'
+        : backOfficeSeulement(a) ? 'Non autorisée pour cette action : le titulaire confirme depuis le back-office (contrôles financiers faits à la confirmation).'
         : 'Non autorisée pour ce type : le titulaire confirme depuis le back-office.',
     },
   };
@@ -182,7 +191,7 @@ export async function confirmerAction(p: {
   if (p.reglages[`actions.${a.type}.active`] === false) return { ok: false, raison: 'Ce type d’action est désactivé', code: 'coupee' };
   if (p.par.userId !== a.user_id) return { ok: false, raison: 'Seule la personne qui a préparé l’action peut la confirmer', code: 'refuse' };
   if (p.par.niveau < t.niveau) return { ok: false, raison: `Niveau ${t.niveau} requis pour confirmer`, code: 'refuse' };
-  if (p.canal === 'conversation' && !conversationAutorisee(p.reglages, t)) return { ok: false, raison: 'Confirmation dans la conversation non autorisée pour ce type : confirmer depuis le back-office', code: 'refuse' };
+  if (p.canal === 'conversation' && !conversationAutorisee(p.reglages, t, a)) return { ok: false, raison: 'Confirmation dans la conversation non autorisée pour cette action : confirmer depuis le back-office', code: 'refuse' };
 
   const prise = await p.magasin.prendreAction(a.id, p.empreinte, p.par.userId, p.canal);
   if (!prise) return { ok: false, raison: 'Empreinte différente, action expirée ou déjà prise', code: 'conflit' };

@@ -1,7 +1,8 @@
 import { S } from '../schema';
 import type { Outil } from '../types';
 import { ErreurOutil } from '../types';
-import { lu, UUID_RE } from './communs';
+import { dansLaPeriode } from '@/lib/promo';
+import { jourParis, lu, UUID_RE } from './communs';
 import { controleNote } from './memoire';
 
 /* Lot 7 — publications sociales, PRÉPARATION SEULEMENT.
@@ -33,15 +34,17 @@ export const outilsSocial: Outil[] = [
       date_souhaitee: S.date('Date de publication souhaitée'),
     }, ['plateforme', 'texte', 'visuel']),
     async executer(ctx, a) {
-      const motif = controleNote(`${a.texte}\n${a.visuel}`);
+      // Hashtags compris (contre-audit Conversion) : un numéro ou une adresse s'y écrit aussi.
+      const motif = controleNote(`${a.texte}\n${a.visuel}\n${((a.hashtags as string[]) || []).join(' ')}`);
       if (motif) throw new ErreurOutil(`La publication contient ${motif} : la reformuler sans.`, 'refuse');
-      if (a.date_souhaitee && a.date_souhaitee < ctx.maintenant.toISOString().slice(0, 10)) throw new ErreurOutil('Date souhaitée passée.');
-      // Codes promo cités : ils doivent exister et être actifs aujourd'hui.
+      const jour = jourParis(ctx.maintenant);  // jour de Paris : à 0 h 30 le 9, le 9 n'est pas « passé »
+      if (a.date_souhaitee && a.date_souhaitee < jour) throw new ErreurOutil('Date souhaitée passée.');
+      // Codes promo cités : ils doivent exister et être utilisables aujourd'hui (même règle que le checkout).
       const codes = Array.from(new Set(Array.from(String(a.texte).matchAll(CODE_CITE)).map(m => m[1].toUpperCase())));
       if (codes.length) {
-        const r = (lu(await ctx.db.from('promo_codes').select('code, is_active, valid_from, valid_until').in('code', codes), 'codes promo') as any[]) || [];
-        const jour = ctx.maintenant.toISOString().slice(0, 10);
-        const valides = new Set(r.filter(c => c.is_active && (!c.valid_from || String(c.valid_from).slice(0, 10) <= jour) && (!c.valid_until || String(c.valid_until).slice(0, 10) >= jour)).map(c => String(c.code).toUpperCase()));
+        const r = (lu(await ctx.db.from('promo_codes').select('code, is_active, valid_from, valid_until, max_uses, used_count').in('code', codes), 'codes promo') as any[]) || [];
+        const utilisable = (c: any) => c.is_active === true && dansLaPeriode(c, ctx.maintenant) === 'ok' && !(c.max_uses && (Number(c.used_count) || 0) >= Number(c.max_uses));
+        const valides = new Set(r.filter(utilisable).map(c => String(c.code).toUpperCase()));
         const inconnus = codes.filter(c => !valides.has(c));
         if (inconnus.length) throw new ErreurOutil(`Code promo cité inconnu ou inactif : ${inconnus.join(', ')}. Ne citer qu’un code existant et actif (ou le créer d’abord, avec confirmation).`, 'refuse');
       }

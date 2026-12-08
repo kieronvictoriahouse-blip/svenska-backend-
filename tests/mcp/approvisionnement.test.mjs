@@ -112,6 +112,13 @@ test('proposition d’achat : idempotente le même jour, 3 par jour au plus, niv
   assert.equal(bas.isError, true);
   const t = actions.typeAction('achats.proposition');
   assert.equal(t.delegation, undefined);
+  // Contre-audit Conversion : le type lui-même exige le niveau 3 (confirmation par un jeton de niveau 2 refusée, rien n'est enregistré).
+  const w2 = monde({ 'execution.active': true });
+  const d = (await appel(w2, acteur(w2.m, 3), { budget_eur: 600, motif: 'Essai' })).structuredContent.donnees;
+  const ko = await actions.confirmerAction({ magasin: w2.m, reglages: await w2.m.reglages(), id: d.action_id, empreinte: d.empreinte, par: acteur(w2.m, 2), canal: 'back_office', pontPour: () => w2.pont, db: w2.db });
+  assert.equal(ko.ok, false);
+  assert.match(ko.raison, /Niveau 3 requis/);
+  assert.equal(w2.appels.filter(x => x.methode === 'POST').length, 0);
 });
 
 const SANS_FINANCE = ['achats', 'stocks', 'commandes'];
