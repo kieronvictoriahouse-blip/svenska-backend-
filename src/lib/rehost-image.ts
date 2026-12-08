@@ -1,4 +1,4 @@
-import { lirePublique, resoudreDns } from './import/adresse';
+import { adressePubliqueEcrite, lirePublique, resoudreDns } from './import/adresse';
 import { supabaseAdmin } from './supabase';
 
 const BUCKET       = process.env.NEXT_PUBLIC_SUPABASE_STORAGE_BUCKET || 'svenska-media';
@@ -29,6 +29,33 @@ export function isSelfHosted(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Ce que la fiche garde quand le rapatriement échoue. Une adresse web
+ * (http, https ou « //hôte ») n'est gardée telle quelle que si elle est
+ * publique à l'écriture : pas d'adresse interne, d'identifiant ni de port non
+ * standard (contre-audit Conversion du 8/12 : une adresse refusée restait
+ * enregistrée). Le reste (chemin relatif…) est gardé comme avant.
+ */
+export function adresseSiEchec(url: string): string | null {
+  const s = String(url ?? '').trim();
+  if (!/^(https?:)?\/\//i.test(s)) return url;
+  return adressePubliqueEcrite(s.startsWith('//') ? `https:${s}` : s) ? url : null;
+}
+
+/** Rapatrie l'image ; en cas d'échec, l'adresse d'origine si elle est sûre, sinon null.
+ *  Une adresse refusée d'emblée n'est même pas lue. */
+export async function rapatrierOuGarder(url: string): Promise<string | null> {
+  const repli = adresseSiEchec(url);
+  if (repli === null) return null;
+  return (await rehostImage(url)) || repli;
+}
+
+/** Galerie : chaque image rapatriée ou gardée si sûre ; les adresses refusées sont retirées. */
+export async function rapatrierGalerie(urls: unknown[]): Promise<unknown[]> {
+  const sorties = await Promise.all(urls.map(async u => (typeof u === 'string' && u ? rapatrierOuGarder(u) : u)));
+  return sorties.filter(u => u !== null);
 }
 
 /**
