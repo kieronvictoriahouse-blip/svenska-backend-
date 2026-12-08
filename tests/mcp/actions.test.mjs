@@ -153,6 +153,18 @@ test('conversation : seulement si le titulaire l’autorise pour ce type, jamais
   assert.equal(actions.conversationAutorisee({ 'actions.commande.remboursement.conversation': true }, remb), false);
 });
 
+test('jamais confirmables dans la conversation (Conversion P17/P27) : liste figée, réglage forcé sans effet, refusé au back-office', async () => {
+  const JAMAIS = ['commande.remboursement', 'marketing.campagne_programmer', 'marketing.code_promo', 'produit.prix_groupe', 'produit.promotion', 'redaction.publication'];
+  assert.deepEqual(actions.typesActions().filter(t => !t.conversationPossible).map(t => t.type).sort(), [...JAMAIS].sort());
+  const w = monde();
+  const mcp = { from() { const ch = { upsert: () => ch, update: () => ch, eq: () => ch, is: () => ch, select: () => ch, then: (ok) => ok({ data: [{ id: 'x' }], error: null }) }; return ch; } };
+  const deps = { magasin: w.m, config: C, mcp, auth: { admin: { listUsers: async () => ({ data: { users: [] }, error: null }) } }, db: w.db, outils: OUTILS, administrateurs: ['titulaire@exemple.test'], pontPour: () => w.pont };
+  for (const type of JAMAIS) {
+    assert.equal(actions.conversationAutorisee({ [`actions.${type}.conversation`]: true }, actions.typeAction(type)), false, type);
+    assert.equal((await admin.operation({ id: KIERON, email: 'titulaire@exemple.test' }, { op: 'reglage', cle: `actions.${type}.conversation`, valeur: true }, deps)).status, 400, type);
+  }
+});
+
 test('back-office : réglages contrôlés, réservé aux administrateurs MCP, arrêt d’urgence dans le sens sûr', async () => {
   const w = monde();
   const ecrits = [];

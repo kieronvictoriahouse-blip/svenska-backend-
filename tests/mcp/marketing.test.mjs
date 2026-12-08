@@ -532,6 +532,27 @@ test('erreur 400 de /api/email (adresses permises) : caviardée dans la conversa
   assert.doesNotMatch(JSON.stringify(vue), /@exemple\.test/);
 });
 
+test('erreur de route avec un montant (Conversion) : masqué sans la portée finance, gardé avec', async () => {
+  for (const finance of [true, false]) {
+    const w = monde({ 'execution.active': true, 'actions.marketing.campagne_test.conversation': true });
+    const qui = acteur(w.m, KIERON, 3);
+    if (!finance) qui.domaines.delete('finance');
+    else qui.domaines.add('finance');
+    const r0 = await appel(w, acteur(w.m, KIERON, 3), 'marketing_preparer_campagne', CAMPAGNE);
+    await confirmer(w, r0.structuredContent.donnees);
+    const id = w.tables.marketing_campaigns.at(-1).id;
+    const avant = w.pont.appeler;
+    w.pont.appeler = async (h, a) => (a.methode === 'POST' && a.chemin === '/api/email'
+      ? { statut: 400, json: { error: 'Envoi refusé : dépense de 1 250,00 € au-delà du plafond' } } : avant(h, a));
+    const d = (await appel(w, qui, 'marketing_preparer_test', { campagne_id: id })).structuredContent.donnees;
+    const conf = await appel(w, qui, 'action_confirmer', { action_id: d.action_id, empreinte: d.empreinte });
+    assert.equal(conf.isError, true);
+    assert.match(conf.content[0].text, /Envoi refusé/);
+    if (finance) assert.match(conf.content[0].text, /1 250,00 €/, conf.content[0].text);
+    else { assert.doesNotMatch(JSON.stringify(conf), /1 250/, conf.content[0].text); assert.match(conf.content[0].text, /\[montant\]/); }
+  }
+});
+
 // ─── Contre-audit Supply de 1f1266b : lignes offertes, commande mixte ─────
 test('V2 : une commande mixte (ligne valide + variante disparue) est écartée EN ENTIER', async () => {
   const produits = [prodC({ product_variants: [{ label: 'Grand', price: 12 }] })];

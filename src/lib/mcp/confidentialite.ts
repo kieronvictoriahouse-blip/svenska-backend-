@@ -88,6 +88,9 @@ const SECRETS = new RegExp([
 ].join('|'), 'g');
 
 const MOTIFS_SENSIBLES: Array<[RegExp, string | ((m: string) => string)]> = [
+  // Secrets EN PREMIER (contre-audit Conversion) : sinon un morceau de jeton qui forme un IBAN valide,
+  // un numéro Luhn ou un téléphone est remplacé avant, et le reste du jeton reste visible.
+  [SECRETS, '[secret]'],
   [/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[e-mail]'],
   // International : « + », indicatif, puis 7 à 12 chiffres séparés au plus par UN espace, point ou tiret.
   // « +1 234.56 - 2 500 € » (un calcul) n'en est pas un (N1 de Supply). Pas de \b devant « + ».
@@ -95,7 +98,6 @@ const MOTIFS_SENSIBLES: Array<[RegExp, string | ((m: string) => string)]> = [
   [/\b0[1-9](?:[\s.-]?\d{2}){4}\b/g, '[téléphone]'],
   [/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/gi, (m: string) => (ibanValide(m) ? '[iban]' : m)],
   [/\b(?:\d[ -]?){15,19}\b/g, (m: string) => (luhn(m.replace(/\D/g, '')) ? '[numéro]' : m)],
-  [SECRETS, '[secret]'],
 ];
 
 /** Retire ce qui ressemble à une donnée personnelle ou à un secret dans un texte libre. */

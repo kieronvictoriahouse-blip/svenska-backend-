@@ -69,6 +69,18 @@ test('secrets (Conversion) : clés Resend, clés d’API Google, jetons Google O
   for (const v of ['re_assort', 'pre_commande_2026', 'AIzaBC', 'ya29', 'Le ya29 du rayon']) assert.equal(conf.caviarder(v), v, v);
 });
 
+test('garde de sortie (Conversion) : un morceau de jeton qui forme un IBAN valide ne coupe plus le masque ; 20 000 jetons masqués en entier', () => {
+  const crypto = charger('src/lib/mcp/crypto.ts');
+  // Jeton factice de la sonde de Conversion (jamais émis), reconstitué à l'exécution : « JA74… » forme un IBAN valide.
+  const sonde = ['scr', '8drjURBjT6Qzd-JA749HDPj9agFzSucSpL3pGhFEGZM'].join('_');
+  assert.equal(conf.caviarder(`Bearer ${sonde}.`), 'Bearer [secret].');
+  for (let i = 0; i < 20_000; i++) {
+    const j = ['sca_', 'scr_', 'scc_', 'scs_', 'scp_'][i % 5] + crypto.aleatoire(32);
+    const t = conf.caviarder(`Bearer ${j}.`);
+    if (t !== 'Bearer [secret].') assert.fail(`jeton n° ${i} mal masqué : ${t}`);
+  }
+});
+
 test('garde de sortie (MCP-01) : tout jeton du MCP est masqué en entier, tirets et tirets bas compris', () => {
   const crypto = charger('src/lib/mcp/crypto.ts');
   const jetons = ['sca_-_-abcdefghijklmnopqrstuvwxyz0123456789AB', 'scr__-Zz09-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_-_', 'scp_client_' + 'a-b_c-d_e-f_'];

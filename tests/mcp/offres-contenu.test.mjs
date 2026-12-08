@@ -185,8 +185,8 @@ test('prix groupés (Supply) : baisse refusée quand le coût est inconnu ; haus
   assert.equal(r.isError, false, r.content[0].text);
 });
 
-test('promotion produit : garde-fou rejoué, remise posée, back-office seulement', async () => {
-  const w = monde({ 'execution.active': true });
+test('promotion produit : garde-fou rejoué, remise posée, back-office seulement (même si le réglage conversation est forcé)', async () => {
+  const w = monde({ 'execution.active': true, 'actions.produit.promotion.conversation': true });
   const r = await appel(w, acteur(w.m, 3), 'produits_preparer_promotion', { produits: [P1], pourcentage: 10, du: jour(0), au: jour(14), motif: 'Semaine de la fika' });
   assert.equal(r.isError, false, r.content[0].text);
   assert.equal(r.structuredContent.donnees.garde_fou.simulees, 40);
@@ -247,8 +247,8 @@ test('article : mise en page en sections, liens et gras retirés, texte jamais e
   assert.equal(b[2].title_fr, 'Partie 2');
 });
 
-test('publication : article validé → page hors menu puis brouillon « publié », back-office seulement', async () => {
-  const w = monde({ 'execution.active': true });
+test('publication : article validé → page hors menu puis brouillon « publié », back-office seulement (même si le réglage conversation est forcé)', async () => {
+  const w = monde({ 'execution.active': true, 'actions.redaction.publication.conversation': true });
   const r = await appel(w, acteur(w.m, 3), 'redaction_preparer_publication', { brouillon_id: BR, adresse: 'fika-art-de-vivre' });
   assert.equal(r.isError, false, r.content[0].text);
   assert.equal(w.ecritures.length, 0, 'rien publié à la préparation');
