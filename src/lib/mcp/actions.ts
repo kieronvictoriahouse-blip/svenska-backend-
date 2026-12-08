@@ -15,7 +15,7 @@
    l'objet n'a pas changé depuis la préparation (contrôle de concurrence).
    Tout est coupé tant que le réglage execution.active vaut false.
    ═══════════════════════════════════════════════════════════════════ */
-import { empreinteAction } from './crypto';
+import { empreinte as sha256, empreinteAction } from './crypto';
 import { retirerFinance } from './confidentialite';
 import { texteSansFinance } from './outils/communs';
 import type { Acteur, Action, CanalPolitique, ContexteOutil, Magasin, Pont } from './types';
@@ -243,6 +243,27 @@ function presenter(ctx: ContexteOutil, a: Action, existante: boolean) {
 }
 
 export type ResultatConfirmation = { ok: true; action: Action } | { ok: false; raison: string; code: 'introuvable' | 'refuse' | 'conflit' | 'expiree' | 'coupee' };
+export type RefusConfirmation = { raison: string; code: 'refuse' | 'conflit' | 'expiree' | 'coupee' };
+
+/** Contrôles d'une confirmation, dans l'ordre, SANS rien écrire : ceux de confirmerAction, réutilisés par le
+ *  lot (récapitulatif groupé du 8/12) pour tout vérifier avant la première exécution. */
+export function refusConfirmation(reglages: Record<string, unknown>, a: Action, t: TypeAction, par: Acteur, canal: 'back_office' | 'conversation', maintenantMs: number): RefusConfirmation | null {
+  if (a.statut !== 'en_attente') return { raison: `Action déjà ${a.statut}`, code: 'conflit' };
+  if (Date.parse(a.expire_le) <= maintenantMs) return { raison: 'Action expirée : la préparer de nouveau', code: 'expiree' };
+  if (reglages['arret_urgence'] === true) return { raison: 'Arrêt d’urgence actif', code: 'coupee' };
+  if (reglages['execution.active'] !== true) return { raison: 'Exécution coupée par le titulaire (réglage execution.active)', code: 'coupee' };
+  if (reglages[`actions.${a.type}.active`] === false) return { raison: 'Ce type d’action est désactivé', code: 'coupee' };
+  if (par.userId !== a.user_id) return { raison: 'Seule la personne qui a préparé l’action peut la confirmer', code: 'refuse' };
+  if (par.niveau < t.niveau) return { raison: `Niveau ${t.niveau} requis pour confirmer`, code: 'refuse' };
+  if (t.finance && !par.domaines.has('finance')) return { raison: 'Portée finance requise pour confirmer cette action', code: 'refuse' };
+  if (canal === 'conversation' && !conversationAutorisee(reglages, t, a)) return { raison: 'Confirmation dans la conversation non autorisée pour cette action : confirmer depuis le back-office', code: 'refuse' };
+  return null;
+}
+
+/** Empreinte d'un lot (récapitulatif groupé) : les paires action/empreinte, triées — l'ordre de présentation n'y entre pas. */
+export function empreinteLot(paires: ReadonlyArray<{ action_id: string; empreinte: string }>): string {
+  return sha256(paires.map(p => `${p.action_id}:${p.empreinte}`).sort().join('\n'));
+}
 
 /** Confirme puis exécute. `pontPour` fabrique le pont au nom de la personne qui confirme. */
 export async function confirmerAction(p: {
@@ -253,18 +274,11 @@ export async function confirmerAction(p: {
   if (!a) return { ok: false, raison: 'Action introuvable', code: 'introuvable' };
   const t = typeAction(a.type);
   if (!t) return { ok: false, raison: 'Type d’action retiré du serveur', code: 'refuse' };
-  if (a.statut !== 'en_attente') return { ok: false, raison: `Action déjà ${a.statut}`, code: 'conflit' };
-  if (Date.parse(a.expire_le) <= Date.now()) {
-    await p.magasin.terminerAction(a.id, 'expiree', null, 'expirée avant confirmation');
-    return { ok: false, raison: 'Action expirée : la préparer de nouveau', code: 'expiree' };
+  const refus = refusConfirmation(p.reglages, a, t, p.par, p.canal, Date.now());
+  if (refus) {
+    if (refus.code === 'expiree') await p.magasin.terminerAction(a.id, 'expiree', null, 'expirée avant confirmation');
+    return { ok: false, ...refus };
   }
-  if (p.reglages['arret_urgence'] === true) return { ok: false, raison: 'Arrêt d’urgence actif', code: 'coupee' };
-  if (p.reglages['execution.active'] !== true) return { ok: false, raison: 'Exécution coupée par le titulaire (réglage execution.active)', code: 'coupee' };
-  if (p.reglages[`actions.${a.type}.active`] === false) return { ok: false, raison: 'Ce type d’action est désactivé', code: 'coupee' };
-  if (p.par.userId !== a.user_id) return { ok: false, raison: 'Seule la personne qui a préparé l’action peut la confirmer', code: 'refuse' };
-  if (p.par.niveau < t.niveau) return { ok: false, raison: `Niveau ${t.niveau} requis pour confirmer`, code: 'refuse' };
-  if (t.finance && !p.par.domaines.has('finance')) return { ok: false, raison: 'Portée finance requise pour confirmer cette action', code: 'refuse' };
-  if (p.canal === 'conversation' && !conversationAutorisee(p.reglages, t, a)) return { ok: false, raison: 'Confirmation dans la conversation non autorisée pour cette action : confirmer depuis le back-office', code: 'refuse' };
 
   const prise = await p.magasin.prendreAction(a.id, p.empreinte, p.par.userId, p.canal);
   // I5 : mcp.prendre_action refuse aussi quand une action IDENTIQUE (même empreinte) est en cours ou a été exécutée

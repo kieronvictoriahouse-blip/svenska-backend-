@@ -1,4 +1,5 @@
-import { confirmerAction, conversationAutorisee, lienConfirmation, typeAction, vueLecteur } from '../actions';
+import { confirmerAction, conversationAutorisee, empreinteLot, lienConfirmation, refusConfirmation, typeAction, vueLecteur } from '../actions';
+import { egalConstant } from '../crypto';
 import { texteSansFinance, voirFinance } from './communs';
 import { S } from '../schema';
 import type { Action, ContexteOutil, Outil } from '../types';
@@ -7,8 +8,17 @@ import { ErreurOutil } from '../types';
 /* Actions en deux étapes : consultation, confirmation dans la conversation
    (seulement pour les types que le titulaire y autorise, jamais pour un
    remboursement), annulation, et propositions enregistrées. Chacun ne voit
-   que ses propres actions. */
+   que ses propres actions.
 
+   Récapitulatif groupé (titulaire, 8/12) : plusieurs actions préparées une
+   par une (une ligne mcp.actions chacune, avec son empreinte) sont
+   présentées ensemble, puis confirmées d'un seul oui. Rien n'est fusionné :
+   chaque action garde son statut, son résultat, son canal et sa ligne de
+   journal. Tout est contrôlé avant la première exécution ; le premier
+   échec arrête le lot. */
+
+const LOT_MAX = 20;
+const HEX64 = { pattern: '^[0-9a-f]{64}$' };
 function presenter(ctx: ContexteOutil, a: Action) {
   const t = typeAction(a.type);
   // Filtre selon la portée du LECTEUR (I1), jamais celle de qui a préparé : même vue en liste, détail, confirmation.
@@ -77,6 +87,120 @@ export const outilsActions: Outil[] = [
       });
       if (!r.ok) throw new ErreurOutil(r.raison, r.code === 'introuvable' ? 'introuvable' : r.code === 'conflit' || r.code === 'expiree' ? 'conflit' : 'refuse');
       return { donnees: presenter(ctx, r.action), statut_donnees: 'reel', sources: ['mcp.actions'] };
+    },
+  },
+  {
+    nom: 'actions_recapitulatif',
+    titre: 'Récapitulatif de plusieurs actions préparées',
+    domaine: 'actions',
+    niveau: 2,
+    lectureSeule: true,
+    description: 'Présente en un seul récapitulatif plusieurs actions préparées une par une (par exemple plusieurs réglages Supply) : pour chacune son résumé, ses conséquences, son statut, son expiration, son empreinte et si elle se confirme ici ou au back-office ; plus l’empreinte_lot des actions confirmables ici. Chaque action reste distincte et tracée. Montrer le récapitulatif tel quel à l’utilisateur, puis, seulement après son oui explicite à CE récapitulatif, appeler actions_confirmer_lot avec empreinte_lot et la liste lot. Les actions « au back-office » se confirment une par une depuis leur lien.',
+    entree: S.objet({ action_ids: S.liste('Actions préparées (action_id), dans l’ordre de présentation', S.uuid('Action'), LOT_MAX, 1) }, ['action_ids']),
+    async executer(ctx, a) {
+      const ids = a.action_ids as string[];
+      if (new Set(ids).size !== ids.length) throw new ErreurOutil('Une action figure deux fois dans la liste.');
+      const lues: Action[] = [];
+      for (const id of ids) lues.push(await maMienne(ctx, id));
+      const n = Date.now();
+      const vues = lues.map((x, i) => {
+        const t = typeAction(x.type);
+        const v = presenter(ctx, x);
+        // Même contrôle que la confirmation (expiration, coupe-circuits, portée, réglage du type), sans rien écrire.
+        const refus = t ? refusConfirmation(ctx.reglages, x, t, ctx.acteur, 'conversation', n) : { raison: 'Type d’action retiré du serveur', code: 'refuse' as const };
+        return { rang: i + 1, ...v, confirmable_ici: !refus, raison_non_confirmable: refus?.raison ?? null };
+      });
+      const ici = vues.filter(v => v.confirmable_ici);
+      const lot = ici.map(v => ({ action_id: v.action_id, empreinte: v.empreinte as string }));
+      const expirations = ici.map(v => v.expire_le).sort();
+      return {
+        donnees: {
+          nombre: vues.length,
+          confirmables_ici: ici.length,
+          ailleurs: vues.length - ici.length,
+          execution_active: ctx.reglages['execution.active'] === true,
+          expire_le_plus_tot: expirations[0] ?? null,
+          empreinte_lot: lot.length ? empreinteLot(lot) : null,
+          lot,
+          actions: vues,
+          consigne: lot.length
+            ? `Après un oui explicite de l’utilisateur à ce récapitulatif : actions_confirmer_lot avec empreinte_lot et lot (${lot.length} action(s)), sans les modifier. Avant ${expirations[0]}.`
+            : 'Aucune action confirmable ici : voir raison_non_confirmable et le lien du back-office de chaque action.',
+        },
+        statut_donnees: 'reel',
+        sources: ['mcp.actions'],
+      };
+    },
+  },
+  {
+    nom: 'actions_confirmer_lot',
+    titre: 'Confirmer et exécuter le lot d’un récapitulatif',
+    domaine: 'actions',
+    niveau: 3,
+    lectureSeule: false,
+    destructif: true,
+    idempotent: false,
+    description: 'Exécute l’une après l’autre les actions d’un récapitulatif (actions_recapitulatif), UNIQUEMENT après que l’utilisateur a explicitement dit oui à CE récapitulatif dans ce message-ci. Passer empreinte_lot et lot tels que renvoyés, sans les modifier. Tout est contrôlé avant la première exécution : si une seule action n’est pas confirmable ici (type non autorisé en conversation, expirée, changée, déjà prise, exécution coupée), rien n’est exécuté. Pendant l’exécution, le premier échec arrête le lot : les actions suivantes restent en attente. Chaque action garde sa propre trace (statut, résultat, relecture, journal). Jamais pour un remboursement.',
+    entree: S.objet({
+      empreinte_lot: S.texte('empreinte_lot renvoyée par actions_recapitulatif', 64, HEX64),
+      lot: S.liste('lot renvoyé par actions_recapitulatif', S.objet({
+        action_id: S.uuid('Action'),
+        empreinte: S.texte('Empreinte de l’action', 64, HEX64),
+      }, ['action_id', 'empreinte']), LOT_MAX, 1),
+    }, ['empreinte_lot', 'lot']),
+    async executer(ctx, a) {
+      const lot = a.lot as Array<{ action_id: string; empreinte: string }>;
+      if (new Set(lot.map(x => x.action_id)).size !== lot.length) throw new ErreurOutil('Une action figure deux fois dans le lot.');
+      if (!egalConstant(empreinteLot(lot), String(a.empreinte_lot))) throw new ErreurOutil('Le lot ne correspond pas au récapitulatif présenté : rien exécuté. Refaire actions_recapitulatif et le présenter de nouveau.', 'conflit');
+      const fin = voirFinance(ctx);
+      const masque = (s: string) => (fin ? s : texteSansFinance(s) ?? '');
+
+      // 1. Tout contrôler avant d'exécuter quoi que ce soit.
+      const lues: Action[] = [];
+      for (const x of lot) lues.push(await maMienne(ctx, x.action_id));
+      const n = Date.now();
+      const refus: string[] = [];
+      let conflit = false;
+      lues.forEach((x, i) => {
+        const t = typeAction(x.type);
+        const r = !t ? { raison: 'Type d’action retiré du serveur', code: 'refuse' }
+          : !egalConstant(x.empreinte, lot[i].empreinte) ? { raison: 'Empreinte différente : l’action a changé depuis le récapitulatif', code: 'conflit' }
+          : refusConfirmation(ctx.reglages, x, t, ctx.acteur, 'conversation', n);
+        if (r) { refus.push(`n° ${i + 1} (${x.type}) : ${masque(r.raison)}`); if (r.code !== 'refuse' && r.code !== 'coupee') conflit = true; }
+      });
+      if (refus.length) throw new ErreurOutil(`Rien exécuté : ${refus.join(' ; ')}.`, conflit ? 'conflit' : 'refuse');
+
+      // 2. Exécuter dans l'ordre du récapitulatif ; le premier échec arrête le lot.
+      const resultats: Array<Record<string, unknown>> = [];
+      let arret: number | null = null;
+      for (let i = 0; i < lues.length; i++) {
+        const x = lues[i];
+        const t = typeAction(x.type)!;
+        if (arret !== null) {
+          resultats.push({ rang: i + 1, action_id: x.id, type: x.type, statut: 'en_attente', note: `non tentée : le lot s’est arrêté sur l’échec du n° ${arret}` });
+          continue;
+        }
+        const r = await confirmerAction({
+          magasin: ctx.magasin, reglages: ctx.reglages, id: x.id, empreinte: lot[i].empreinte,
+          par: ctx.acteur, canal: 'conversation', pontPour: () => ctx.pont, db: ctx.db,
+        });
+        const apres = r.ok ? r.action : (await ctx.magasin.action(x.id)) ?? x;
+        await ctx.magasin.journaliser({
+          user_id: ctx.acteur.userId, client_id: ctx.acteur.clientId, methode: 'conversation_lot', outil: t.type, niveau: t.niveau,
+          resultat: r.ok ? 'ok' : 'erreur', duree_ms: null, octets: null,
+          detail: `lot ${String(a.empreinte_lot).slice(0, 12)} · ${i + 1}/${lues.length} : ${r.ok ? 'exécutée' : 'échec'}`, action_id: x.id,
+        });
+        const v = presenter(ctx, apres);
+        resultats.push({ rang: i + 1, action_id: x.id, type: x.type, titre: v.titre, statut: apres.statut, resume: v.resume, resultat: v.resultat, erreur: r.ok ? null : (v.erreur ?? masque(r.raison)) });
+        if (!r.ok) arret = i + 1;
+      }
+      const executees = resultats.filter(r => r.statut === 'executee').length;
+      return {
+        donnees: { empreinte_lot: a.empreinte_lot, executees, echec: arret === null ? 0 : 1, non_tentees: arret === null ? 0 : lues.length - arret, resultats },
+        statut_donnees: 'reel',
+        sources: ['mcp.actions', 'mcp.journal'],
+        avertissements: arret === null ? undefined : [`Lot arrêté sur le n° ${arret} : ${executees} action(s) exécutée(s) avant, les suivantes restent en attente (à confirmer une par une ou dans un nouveau récapitulatif).`],
+      };
     },
   },
   {
