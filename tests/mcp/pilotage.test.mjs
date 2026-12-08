@@ -280,10 +280,20 @@ test('voyage : l’objet entier est relu, le jour ajouté, les autres voyages co
   assert.deepEqual(w.appels[0].corps.valeur[HIER], { type: 'mixte', transport: 'vehicule' });
 });
 
-test('voyage : date future refusée, retrait d’un jour absent refusé, ajout concurrent → rien écrit', async () => {
+// Jours calendaires à Paris, calculés sur la date (pas en millisecondes) : pas de bascule à minuit ni au changement d'heure.
+const AUJ = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+const jourPlus = (n) => new Date(Date.parse(AUJ + 'T00:00:00Z') + n * 86_400_000).toISOString().slice(0, 10);
+
+test('voyage (Supply 8/12) : départ prévu accepté jusqu’à J+180, refusé à J+181 ; retrait d’un jour absent refusé ; ajout concurrent → rien écrit', async () => {
   const w = monde();
-  const f = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: DEMAIN, type: 'professionnel', transport: 'colis', motif: 'Essai' });
-  assert.match(f.content[0].text, /Voyage refusé par Supply : date de voyage invalide ou future/);
+  const prevu = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: DEMAIN, type: 'professionnel', transport: 'colis', motif: 'Essai' });
+  assert.equal(prevu.isError, false, prevu.content[0].text);
+  assert.match(JSON.stringify(prevu.structuredContent.donnees), /Départ prévu : le voyage sera rattaché à la tournée/);
+  const limite = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: jourPlus(180), type: 'professionnel', transport: 'colis', motif: 'Essai' });
+  assert.equal(limite.isError, false, limite.content[0].text);
+  const f = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: jourPlus(181), type: 'professionnel', transport: 'colis', motif: 'Essai' });
+  assert.equal(f.isError, true);
+  assert.match(f.content[0].text, /Voyage refusé par Supply : date de voyage invalide ou à plus de 180 jours/);
   const x = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: HIER, retirer: true, motif: 'Essai' });
   assert.match(x.content[0].text, /rien à retirer/);
   const d = (await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: HIER, type: 'professionnel', transport: 'colis', motif: 'Essai' })).structuredContent.donnees;
@@ -292,24 +302,33 @@ test('voyage : date future refusée, retrait d’un jour absent refusé, ajout c
   assert.equal(w.appels.length, 0);
 });
 
-test('voyage (Supply F3) : rattaché à la date de DÉBUT de tournée ; un jour de trajet hors tournée est refusé avec les dates possibles ; retirer reste permis', async () => {
+test('voyage (Supply F3, 8/12) : règle voyageAccepte de Supply ; une date passée de plus de 30 jours hors tournée est refusée avec les tournées connues ; retirer reste permis', async () => {
   const w = monde({ parametres: [{ cle: 'transport.voyages', valeur: { '2026-11-01': { type: 'professionnel', transport: 'vehicule' } } }] });
   w.tournees.splice(1, 1);   // une seule tournée connue : celle qui commence hier
-  const jourTrajet = new Date(Date.now() - 4 * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
-  const ko = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: jourTrajet, type: 'professionnel', transport: 'vehicule', motif: 'Trajet Gekås' });
+  // Jour de trajet à J−4 avant une tournée de J−1 : dans les 30 jours (bons pas encore rattachés) → accepté.
+  const jourTrajet = jourPlus(-4);
+  const trajet = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: jourTrajet, type: 'professionnel', transport: 'vehicule', motif: 'Trajet Gekås' });
+  assert.equal(trajet.isError, false, trajet.content[0].text);
+  const nActions = w.m.t.actions.size;
+  // Plus de 30 jours en arrière, hors de toute tournée → refusé, avec la liste des tournées et le rappel des 180 jours.
+  const ancien = jourPlus(-45);
+  const ko = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: ancien, type: 'professionnel', transport: 'vehicule', motif: 'Trajet Gekås' });
   assert.equal(ko.isError, true);
-  assert.match(ko.content[0].text, new RegExp(`Aucune tournée ne commence le ${jourTrajet}.*Dates possibles : ${HIER} \\(GEKAS\\)`));
-  assert.equal(w.m.t.actions.size, 0);
+  assert.match(ko.content[0].text, new RegExp(`Voyage du ${ancien} refusé par Supply : aucune tournée à cette date \\(plus de 30 jours\\).*accepté jusqu’à 180 jours.*Tournées connues : ${HIER} \\(GEKAS\\)`));
+  assert.equal(w.m.t.actions.size, nActions, 'rien de préparé');
   const ok = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: HIER, type: 'professionnel', transport: 'vehicule', motif: 'Trajet Gekås' });
   assert.equal(ok.isError, false, ok.content[0].text);
-  assert.equal(w.lectures.length, 2, 'la lecture transport passe par la route (GET), sans écriture');
+  assert.equal(w.lectures.length, 3, 'la lecture transport passe par la route (GET), sans écriture');
   // Un voyage ancien, hors des tournées lues, se retire quand même (sans relire les tournées).
   const r = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: '2026-11-01', retirer: true, motif: 'Saisi par erreur' });
   assert.equal(r.isError, false, r.content[0].text);
-  assert.equal(w.lectures.length, 2);
-  // Tournées illisibles : rien de préparé.
+  assert.equal(w.lectures.length, 3);
+  // Aucune tournée : une date récente reste acceptée (bons pas encore saisis), une date ancienne est refusée.
   w.tournees.length = 0;
-  const vide = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: AVANT_HIER, type: 'personnel', transport: 'colis', motif: 'Essai' });
+  const recent = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: AVANT_HIER, type: 'personnel', transport: 'colis', motif: 'Essai' });
+  assert.equal(recent.isError, false, recent.content[0].text);
+  assert.match(JSON.stringify(recent.structuredContent.donnees), /Date récente sans bon d’achat encore saisi/);
+  const vide = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: ancien, type: 'personnel', transport: 'colis', motif: 'Essai' });
   assert.match(vide.content[0].text, /aucune tournée enregistrée/);
   w.pont.appeler = async () => ({ statut: 200, json: {} });
   const illisible = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: AVANT_HIER, type: 'personnel', transport: 'colis', motif: 'Essai' });
@@ -317,14 +336,20 @@ test('voyage (Supply F3) : rattaché à la date de DÉBUT de tournée ; un jour 
   assert.equal(w.appels.length, 0);
 });
 
-test('voyage (Supply F3d) : tournée sur deux jours → seule sa date de DÉBUT est acceptée, jamais sa date de fin', async () => {
+test('voyage (Supply F3d, 8/12) : tournée ancienne sur trois jours → sa date de fin et 3 jours avant son premier achat sont acceptés, pas au-delà', async () => {
   const w = monde();
-  w.tournees.splice(0, w.tournees.length, { du: AVANT_HIER, au: HIER, bons: ['PO-0', 'PO-1'], magasins: ['GEKAS', 'Willys'] });
-  const fin = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: HIER, type: 'professionnel', transport: 'vehicule', motif: 'Trajet' });
-  assert.equal(fin.isError, true);
-  assert.match(fin.content[0].text, new RegExp(`Aucune tournée ne commence le ${HIER}.*Dates possibles : ${AVANT_HIER} \\(GEKAS, Willys\\)`));
-  const debut = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: AVANT_HIER, type: 'professionnel', transport: 'vehicule', motif: 'Trajet' });
-  assert.equal(debut.isError, false, debut.content[0].text);
+  // Tournée à plus de 30 jours : seule la fenêtre de la tournée peut justifier la date.
+  w.tournees.splice(0, w.tournees.length, { du: jourPlus(-50), au: jourPlus(-48), achatDu: jourPlus(-50), achatAu: jourPlus(-48), bons: ['PO-0', 'PO-1'], magasins: ['GEKAS', 'Willys'] });
+  for (const j of [-48, -50, -53]) {
+    const r = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: jourPlus(j), type: 'professionnel', transport: 'vehicule', motif: 'Trajet' });
+    assert.equal(r.isError, false, `J${j} : ` + r.content[0].text);
+    assert.doesNotMatch(JSON.stringify(r.structuredContent.donnees), /Départ prévu|Date récente/, 'rattaché à la tournée, pas de mention d’attente');
+  }
+  for (const j of [-54, -47]) {
+    const r = await appel(w, acteur(w.m, FIN), 'logistique_preparer_voyage', { jour: jourPlus(j), type: 'professionnel', transport: 'vehicule', motif: 'Trajet' });
+    assert.equal(r.isError, true, `J${j} doit être refusé`);
+    assert.match(r.content[0].text, new RegExp(`Tournées connues : ${jourPlus(-50)} \\(GEKAS, Willys\\)`));
+  }
 });
 
 /* Sondes Supply A et C (contre-audit métier du point 3) : fiche « GEKAS » sans accent, comme en production. */

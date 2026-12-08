@@ -8,6 +8,7 @@ import { GET as routeTransport } from '@/app/api/supply/transport/route';
 import { REGLE_VERSION } from '@/lib/supply/commun';
 import { choisirFournisseurs } from '@/lib/supply/fournisseurs/nom';
 import { validerParametre } from '@/lib/supply/parametres';
+import { voyageAccepte } from '@/lib/supply/transport/reel';
 import { declarerTypeAction, preparerAction } from '../actions';
 import { canonique, empreinte } from '../crypto';
 import { S, type Schema } from '../schema';
@@ -289,9 +290,9 @@ export const outilsPilotage: Outil[] = [
     domaine: 'finance',
     niveau: 3,
     lectureSeule: false,
-    description: 'Prépare l’ajout, la modification ou le retrait d’un voyage dans transport.voyages (Supply) : type professionnel, personnel ou mixte, transport véhicule ou colis, part professionnelle (mixte seulement, entre 0 et 1 ; absente = coût du trajet « manquant », jamais supposé). Le voyage se rattache à une TOURNÉE par sa date de début (date du premier bon d’achat de la tournée, champ « du » des tournées de finance_transport), pas au jour du trajet : une date qui n’ouvre aucune tournée connue est refusée, avec la liste des dates possibles. Les autres voyages sont conservés tels quels. Relu à la confirmation. Portée finance requise.',
+    description: 'Prépare l’ajout, la modification ou le retrait d’un voyage dans transport.voyages (Supply) : type professionnel, personnel ou mixte, transport véhicule ou colis, part professionnelle (mixte seulement, entre 0 et 1 ; absente = coût du trajet « manquant », jamais supposé). La date est celle du départ du voyage : un départ prévu est accepté jusqu’à 180 jours à l’avance ; une date passée doit tomber dans une tournée de finance_transport (son « du », ou de 3 jours avant son premier bon d’achat jusqu’au dernier), ou dater de moins de 30 jours (bons pas encore saisis). Hors de ces cas, refus avec la liste des tournées connues. Les autres voyages sont conservés tels quels. Relu à la confirmation. Portée finance requise.',
     entree: S.objet({
-      jour: S.date('Date de début de la tournée (champ « du » des tournées de la lecture transport), pas le jour du trajet'),
+      jour: S.date('Date de départ du voyage (prévue, jusqu’à 180 jours, ou passée), ou date de début de la tournée (champ « du » de la lecture transport)'),
       retirer: S.booleen('Retirer ce voyage', false),
       type: S.choix('Type de voyage', ['professionnel', 'personnel', 'mixte']),
       transport: S.choix('Transport', ['vehicule', 'colis']),
@@ -307,21 +308,28 @@ export const outilsPilotage: Outil[] = [
       if (!voyage && !existe) throw new ErreurOutil(`Aucun voyage enregistré le ${a.jour} : rien à retirer.`, 'introuvable');
       const v = validerParametre(VOYAGES, fusionVoyages(courant, a.jour, voyage), jourParis(ctx.maintenant));
       if (!v.ok) throw new ErreurOutil(`Voyage refusé par Supply : ${v.erreur}`);
-      // Supply F3 : lireTransport rattache un voyage à la tournée par sa date de DÉBUT (premier bon d'achat). Un jour
-      // de trajet qui n'ouvre aucune tournée serait enregistré sans jamais apparaître. Retirer reste permis pour toute clé.
+      // Supply (8/12, efc8513) : un voyage se saisit à l'avance (départ prévu jusqu'à J+180), ou à une date récente
+      // (30 j) dont les bons ne sont pas encore saisis, ou à une date couverte par une tournée (son « du », ou sa
+      // fenêtre d'achat : 3 j avant le premier achat jusqu'au dernier). La règle est celle de Supply (voyageAccepte),
+      // jamais recopiée ici. Retirer reste permis pour toute clé.
+      let rattachement: string | null = null;
       if (voyage) {
         const t = await viaRoute(ctx, routeTransport, { chemin: '/api/supply/transport' });
-        const tournees = Array.isArray(t?.entrant?.tournees) ? (t.entrant.tournees as Array<{ du?: string; magasins?: string[] }>) : null;
+        const tournees = Array.isArray(t?.entrant?.tournees) ? (t.entrant.tournees as Array<{ du: string; au: string; achatDu?: string; achatAu?: string; magasins?: string[] }>) : null;
         if (!tournees) throw new ErreurOutil('Tournées illisibles (lecture transport) : rien à préparer.', 'indisponible');
-        if (!tournees.some(x => x.du === a.jour)) {
+        const ok = voyageAccepte(tournees, a.jour, jourParis(ctx.maintenant));
+        if (!ok.ok) {
           const dates = tournees.slice(0, 12).map(x => `${x.du} (${(x.magasins || []).join(', ').slice(0, 60) || '—'})`).join(' ; ');
-          throw new ErreurOutil(`Aucune tournée ne commence le ${a.jour} : un voyage se rattache à la date de début de tournée (premier bon d’achat), pas au jour du trajet. Dates possibles : ${dates || 'aucune tournée enregistrée'}.`, 'introuvable');
+          throw new ErreurOutil(`Voyage du ${a.jour} refusé par Supply : ${ok.erreur}. Une date passée doit tomber dans une tournée (son début, ou de 3 jours avant son premier achat à son dernier achat) ; un départ prévu est accepté jusqu’à 180 jours. Tournées connues : ${dates || 'aucune tournée enregistrée'}.`, 'introuvable');
         }
+        rattachement = ok.motif === 'prevu' ? 'Départ prévu : le voyage sera rattaché à la tournée dès que ses bons d’achat seront saisis (jusqu’à 3 jours avant le premier achat).'
+          : ok.motif === 'recent' ? 'Date récente sans bon d’achat encore saisi : le voyage sera rattaché à la tournée dès que ses bons seront enregistrés.'
+          : null;
       }
       const r = await preparerAction(ctx, {
         type: 'logistique.voyage', params: { jour: a.jour, voyage },
         resume: voyage ? `Voyage du ${a.jour} : ${voyage.type}, ${voyage.transport}${a.part_pro != null ? `, part professionnelle ${a.part_pro}` : ''}${existe ? ' (remplace l’existant)' : ''}` : `Voyage du ${a.jour} retiré`,
-        consequences: ['Les autres voyages enregistrés sont conservés tels quels.', 'Refusé à la confirmation si les voyages ont changé depuis cette préparation.', String(a.motif).slice(0, 200)],
+        consequences: ['Les autres voyages enregistrés sont conservés tels quels.', 'Refusé à la confirmation si les voyages ont changé depuis cette préparation.', ...(rattachement ? [rattachement] : []), String(a.motif).slice(0, 200)],
         versionObjet: versionDe(courant),
       });
       return { donnees: { ...r, jour: a.jour, voyage, remplace: existe }, statut_donnees: 'reel', sources: ['supply.parametres (transport.voyages)', 'mcp.actions'] };
